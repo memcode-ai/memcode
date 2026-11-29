@@ -82,6 +82,12 @@ func WithPin(ctx context.Context, label string) context.Context {
 	return context.WithValue(ctx, pinCtxKey{}, label)
 }
 
+// PinFrom returns the session's pinned model stamped by WithPin, or "".
+func PinFrom(ctx context.Context) string {
+	pin, _ := ctx.Value(pinCtxKey{}).(string)
+	return pin
+}
+
 // laneWeb returns the web side channel of the lane that serves the pin stamped
 // on ctx, nil when there is no pin or no lane of its vendor. nil keeps the
 // gateway side channel.

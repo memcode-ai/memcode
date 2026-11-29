@@ -110,6 +110,7 @@ func (r *Registry) track(ctx context.Context, c *exec.Cmd, out stringer, done <-
 	r.next++
 	j := &job{id: r.next, command: command, cwd: cwd, started: started, status: Running, cmd: c, out: out, reportBack: reportBack}
 	r.jobs[j.id] = j
+	v := view(j)
 	r.mu.Unlock()
 
 	go func() {
@@ -136,7 +137,7 @@ func (r *Registry) track(ctx context.Context, c *exec.Cmd, out stringer, done <-
 		}
 	}()
 
-	return view(j)
+	return v
 }
 
 // ForegroundOutcome is the result of RunForegroundOrPromote.

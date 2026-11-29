@@ -114,14 +114,14 @@ func (c *conn) WebSearch(ctx context.Context, query string) (string, error) {
 	if c.side == nil {
 		return "", ErrGatewayOnly
 	}
-	return c.side.WebSearch(ctx, query)
+	return c.side.WebSearchModel(ctx, query, PinFrom(ctx))
 }
 
 func (c *conn) WebFetch(ctx context.Context, url string) (string, error) {
 	if c.side == nil {
 		return "", ErrGatewayOnly
 	}
-	return c.side.WebFetch(ctx, url)
+	return c.side.WebFetchModel(ctx, url, PinFrom(ctx))
 }
 
 func (c *conn) Advise(ctx context.Context, question, effort string) (string, error) {
