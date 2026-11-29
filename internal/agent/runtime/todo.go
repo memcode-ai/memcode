@@ -262,3 +262,42 @@ func (s *Session) noteSeparateRequests(ctx context.Context, activeText, activeTi
 
 	*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: buildSeparateNote(texts)}}})
 }
+
+// settleFinalActiveTodo auto-completes the last active todo when a normal turn
+// finishes cleanly with prose and the model forgot to call todo{action:"done"}
+// on its final step. It respects the same guardrails as todo{action:"done"}:
+// never settles if edits are unverified, a deliverable blocker is open, more
+// than one todo remains pending/blocked, or no item is currently active.
+func (s *Session) settleFinalActiveTodo(ctx context.Context) {
+	if s.planCtl != nil && s.planCtl.IsApplying() {
+		return
+	}
+	if s.unresolvedCompletionBlocker() != "" {
+		return
+	}
+	s.mu.Lock()
+	unverified := s.metrics.didEdit && s.metrics.lastVerifyOKSeq <= s.metrics.lastEditSeq
+	s.mu.Unlock()
+	if unverified {
+		return
+	}
+
+	s.todosMu.Lock()
+	if len(s.todos) == 0 || pendingTodos(s.todos) != 1 {
+		s.todosMu.Unlock()
+		return
+	}
+	idx := todos.ActiveIndex(s.todos)
+	if idx < 0 || s.todos[idx].Status != todos.StatusActive {
+		s.todosMu.Unlock()
+		return
+	}
+	s.todos = todos.MarkDoneAt(s.todos, 0)
+	cur := append(todos.List(nil), s.todos...)
+	s.todosMu.Unlock()
+
+	s.emit(ctx, events.KindTodosUpdated, map[string]any{"action": "done", "auto": true, "items": cur})
+	if s.observer != nil {
+		s.observer.Todos(cur)
+	}
+}

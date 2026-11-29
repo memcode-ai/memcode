@@ -151,6 +151,22 @@ func TestBannerSurvivesVaxisStartup(t *testing.T) {
 	}
 }
 
+// TestBannerModelMatchesFooter locks that the startup banner's ready line uses the same
+// human catalog DisplayName as the footer (e.g. "gemini 4 hydrogen" for label "gemini-flash"),
+// instead of leaking the raw label via ShortModel.
+func TestBannerModelMatchesFooter(t *testing.T) {
+	theme.Set("aurora")
+	sess := newTestSession(t)
+	sess.SetPin("gemini-flash", 0)
+	banner := bannerString(context.Background(), sess, theme.Active().Palette)
+	if !strings.Contains(banner, "gemini 4 hydrogen") {
+		t.Fatalf("banner ready line missing display name %q:\n%s", "gemini 4 hydrogen", banner)
+	}
+	if strings.Contains(banner, "gemini-flash") {
+		t.Fatalf("banner ready line leaked raw label %q:\n%s", "gemini-flash", banner)
+	}
+}
+
 // TestSubmitEchoVisibleOnRealRender drives a real submit through the genuine vaxis primary-screen
 // render path and asserts the user echo AND the reply are VISIBLE in the rendered grid (not just
 // emitted) — catching write-then-erase bugs that the recording backend can't see.

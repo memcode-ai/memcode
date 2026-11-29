@@ -364,3 +364,32 @@ func TestSynthTitle(t *testing.T) {
 		}
 	}
 }
+
+func TestSettleFinalActiveTodo(t *testing.T) {
+	ctx := context.Background()
+
+	// Multiple pending items → left untouched.
+	s := newTodoSession(t)
+	s.todo(t, `{"action":"create","items":[{"title":"step 1"},{"title":"step 2"}]}`)
+	s.settleFinalActiveTodo(ctx)
+	if s.todos[0].Status != todos.StatusActive || s.todos[1].Status != todos.StatusPending {
+		t.Fatalf("multiple pending items should not auto-settle: %+v", s.todos)
+	}
+
+	// Single active item with unverified edit → left active.
+	s.todo(t, `{"action":"done"}`)
+	s.metrics.didEdit = true
+	s.metrics.lastEditSeq = 5
+	s.metrics.lastVerifyOKSeq = 0
+	s.settleFinalActiveTodo(ctx)
+	if s.todos[1].Status != todos.StatusActive {
+		t.Fatalf("unverified edit must block auto-settle: %+v", s.todos)
+	}
+
+	// Once verified → auto-settles the final active item to done.
+	s.metrics.lastVerifyOKSeq = 6
+	s.settleFinalActiveTodo(ctx)
+	if !s.todos.AllSettled() || s.todos[1].Status != todos.StatusDone {
+		t.Fatalf("verified final active item should auto-settle: %+v", s.todos)
+	}
+}

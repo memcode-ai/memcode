@@ -99,7 +99,7 @@ func bannerString(ctx context.Context, sess *runtime.Session, p theme.Palette) s
 	if model == "" {
 		model = sess.Model()
 	}
-	meta := provider.ShortModel(model) + " · " + string(sess.Mode())
+	meta := strings.ToLower(provider.DisplayName(model)) + " · " + string(sess.Mode())
 	if o := sess.Orientation(ctx); o.Branch != "" {
 		meta = o.Branch + " · " + meta
 	}
