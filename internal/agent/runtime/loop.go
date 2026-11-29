@@ -1144,17 +1144,14 @@ func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Re
 		if name == "" {
 			name = resp.Pool
 		}
-		line := "⇄ served by " + name
-		// Say WHOSE credential served the turn, every turn, from the RESPONSE
-		// (per-turn truth — a session can serve claude on the sub and kimi on
-		// the gateway back to back): lane stamps → "via claude"/"via your
-		// anthropic key"; exclusive endpoints by name; else "via memcode".
+		line := "⇄ " + name
+		// Say WHOSE credential served the turn when it isn't the default gateway
+		// ("via claude" / "via your anthropic key" / custom endpoint), omitting
+		// redundant "via memcode".
 		if v := provider.BackendServingLabel(resp.Backend); v != "" {
 			line += " via " + v
 		} else if ep, ok := s.Endpoint(); ok && ep.Name != "" {
 			line += " via " + provider.ServingLabel(ep.Name)
-		} else {
-			line += " via memcode"
 		}
 		// Why this turn isn't on the pool — the dogfooding instrument for the 80/20 flip.
 		// "thinking"/"planner"/"vision" = deterministic policy; "escalate:<reason>" = a
@@ -1178,19 +1175,11 @@ func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Re
 		if lbl := EffortLabel(resp.Model, req.Effort); lbl != "" {
 			line += " · " + lbl
 		}
-		// One line per turn: a turn makes several model calls (tool loop, hidden recall,
-		// final answer) — print it once and re-announce only when routing actually shifts
-		// mid-turn (e.g. a cheap-lane gather that absorbs to the strong tier). s.turn.servedLine is reset
-		// at the top of each user turn (runLoop), so every turn still re-announces.
-		if line != s.turn.servedLine {
+		// Interactive TUI emits the combined turn-end line (duration · timestamp · model · effort)
+		// once per turn in vxui; headless Run() still prints the routing line here.
+		if s.liveChat == nil && line != s.turn.servedLine {
 			s.turn.servedLine = line
-			// Interactive chat wants the trailing blank before the next prompt;
-			// headless Run() (liveChat == nil) is one-shot, so no trailing blank.
-			if s.liveChat == nil {
-				s.printf("%s\n", metaStyle.Render(line))
-			} else {
-				s.printf("%s\n\n", metaStyle.Render(line))
-			}
+			s.printf("%s\n", metaStyle.Render(line))
 		}
 	}
 	if err == nil {

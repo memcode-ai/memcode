@@ -573,6 +573,47 @@ func (s *appState) turnElapsed() time.Duration {
 	return d
 }
 
+// turnEndLine formats the concise turn-completion summary printed to scrollback
+// when a turn finishes: "⇄ 2m 34s · 12:46 · gemini 4 hydrogen · medium effort".
+func (s *appState) turnEndLine(finished time.Time) string {
+	if s.turnStart.IsZero() || s.w == nil || s.w.sess == nil {
+		return ""
+	}
+	model := s.w.sess.ServingModel()
+	if model == "" {
+		model = s.w.sess.DisplayModel()
+	}
+	if model == "" {
+		model = s.w.sess.Model()
+	}
+	return formatTurnEndLine(time.Since(s.turnStart), finished, provider.DisplayName(model), s.w.sess.ReasoningDisplay())
+}
+
+func formatTurnEndLine(d time.Duration, finished time.Time, model, effort string) string {
+	if d < 0 {
+		d = 0
+	}
+	d = d.Round(time.Second)
+	totalSec := int(d.Seconds())
+	var dur string
+	switch {
+	case totalSec < 60:
+		dur = fmt.Sprintf("%ds", totalSec)
+	case totalSec < 3600:
+		dur = fmt.Sprintf("%dm %ds", totalSec/60, totalSec%60)
+	default:
+		dur = fmt.Sprintf("%dh %dm %ds", totalSec/3600, (totalSec%3600)/60, totalSec%60)
+	}
+	parts := []string{dur, finished.Local().Format("15:04")}
+	if m := strings.ToLower(strings.TrimSpace(model)); m != "" {
+		parts = append(parts, m)
+	}
+	if e := strings.TrimSpace(effort); e != "" {
+		parts = append(parts, e)
+	}
+	return "⇄ " + strings.Join(parts, " · ")
+}
+
 // busy reports whether any owner holds the surface (a scheduler turn or an async op).
 func (s *appState) busy() bool { return s.busyOwner != runtime.OwnerNone }
 
@@ -663,6 +704,10 @@ func (s *appState) startTurn() {
 		commitAsk := planReady && !yolo && s.w.sess.CommitGateNeeded(s.w.ctx)
 		s.rt.Dispatch(func() {
 			s.flushAppend()
+			if line := s.turnEndLine(time.Now()); line != "" {
+				s.ectx.AppendTextLn([]ui.TextSpan{{Text: line, Style: s.sty.muted}})
+				s.ectx.AppendString("\n")
+			}
 			s.SetState(func() {
 				s.setBusy(runtime.OwnerNone)
 				if planReady && !yolo {

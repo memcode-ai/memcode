@@ -2,6 +2,7 @@ package vxui
 
 import (
 	"testing"
+	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 )
@@ -62,5 +63,19 @@ func TestCtxPercent(t *testing.T) {
 		if got := ctxPercent(c.tokens, c.window); got != c.want {
 			t.Errorf("ctxPercent(tokens=%d, window=%d) = %d, want %d", c.tokens, c.window, got, c.want)
 		}
+	}
+}
+
+func TestFormatTurnEndLine(t *testing.T) {
+	ts := time.Date(2026, 11, 29, 12, 46, 0, 0, time.Local)
+	if got := formatTurnEndLine(2*time.Minute+34*time.Second, ts, "Gemini 4 Hydrogen", "medium effort"); got != "⇄ 2m 34s · 12:46 · gemini 4 hydrogen · medium effort" {
+		t.Fatalf("got %q", got)
+	}
+	tsEvening := time.Date(2026, 11, 29, 22, 5, 0, 0, time.Local)
+	if got := formatTurnEndLine(8*time.Second, tsEvening, "Sonnet 5", ""); got != "⇄ 8s · 22:05 · sonnet 5" {
+		t.Fatalf("got %q", got)
+	}
+	if got := formatTurnEndLine(1*time.Hour+12*time.Minute+8*time.Second, ts, "Opus 5.5", "high effort"); got != "⇄ 1h 12m 8s · 12:46 · opus 5.5 · high effort" {
+		t.Fatalf("got %q", got)
 	}
 }
