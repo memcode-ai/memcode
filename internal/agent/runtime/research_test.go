@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/sandbox"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -519,5 +522,252 @@ func TestResearchModePreservesPromptCacheAndSkipsMidTurnEviction(t *testing.T) {
 	}
 	if !strings.HasSuffix(req1.SystemVolatile, "[scratchpad: /tmp/sp1]") {
 		t.Fatalf("dynamic scratchpad path must sit at the end of SystemVolatile, got %q", req1.SystemVolatile)
+	}
+}
+
+type scriptedStreamProvider struct {
+	mu    sync.Mutex
+	steps []func(req wire.Request, h wire.StreamHandler) (wire.Response, error)
+	calls int
+	reqs  []wire.Request
+}
+
+func (p *scriptedStreamProvider) Complete(ctx context.Context, req wire.Request) (wire.Response, error) {
+	return p.Stream(ctx, req, wire.StreamHandler{})
+}
+
+func (p *scriptedStreamProvider) Stream(_ context.Context, req wire.Request, h wire.StreamHandler) (wire.Response, error) {
+	p.mu.Lock()
+	idx := p.calls
+	p.calls++
+	p.reqs = append(p.reqs, req)
+	var fn func(wire.Request, wire.StreamHandler) (wire.Response, error)
+	if idx < len(p.steps) {
+		fn = p.steps[idx]
+	}
+	p.mu.Unlock()
+	if fn == nil {
+		return wire.Response{Blocks: []wire.Block{wire.TextBlock("default")}, Model: req.Pin, Backend: "gemini"}, nil
+	}
+	return fn(req, h)
+}
+
+func TestSharedStreamStallRecoveryLifecycle(t *testing.T) {
+	prevBackoff := streamRetryBackoff
+	streamRetryBackoff = func(int) time.Duration { return time.Millisecond }
+	defer func() { streamRetryBackoff = prevBackoff }()
+
+	prevDelays := llm.SetSameModelRetryDelays() // disable runner's 10s/30s backoff so we test complete()'s stall recovery directly
+	defer prevDelays()
+
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "data.txt"), []byte("hello-world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	stallErr := fmt.Errorf("memcode api: gemini stream stalled: no data for 5m0s")
+
+	// 1. Full research turn with stream stalls across tool-use loop, executive reflection, and final synthesis:
+	// - Call 0 (main_loop): returns read_file("data.txt")
+	// - Call 1 (main_loop after tool_result): stalls!
+	// - Call 2 (main_loop retry): succeeds with no tool calls -> enters reflectGate
+	// - Call 3 (reflectGate): stalls!
+	// - Call 4 (reflectGate retry): succeeds with decision="synthesize" -> enters synthesizePlan
+	// - Call 5 (draftPlan synth): emits partial reasoning, then stalls!
+	// - Call 6 (draftPlan synth retry): succeeds with final synthesis report.
+	prov := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			func(req wire.Request, _ wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Model: "gemini-4-neon", Backend: "gemini",
+					Blocks: []wire.Block{{
+						Type:  "tool_use",
+						ID:    "read-1",
+						Name:  tools.ReadFile,
+						Input: json.RawMessage(`{"path":"data.txt"}`),
+					}},
+				}, nil
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{Model: "gemini-4-neon", Backend: "gemini"}, stallErr
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Model: "gemini-4-neon", Backend: "gemini",
+					Blocks: []wire.Block{wire.TextBlock("gathered enough")},
+				}, nil
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{Model: "gemini-4-neon", Backend: "gemini"}, stallErr
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Model: "gemini-4-neon", Backend: "gemini",
+					Blocks: []wire.Block{{
+						Type:  "tool_use",
+						ID:    "refl-1",
+						Name:  "record_reflection",
+						Input: json.RawMessage(`{"sufficient":true,"decision":"synthesize"}`),
+					}},
+				}, nil
+			},
+			func(_ wire.Request, h wire.StreamHandler) (wire.Response, error) {
+				if h.Reasoning != nil {
+					h.Reasoning("partial thought before stall")
+				}
+				return wire.Response{Model: "gemini-4-neon", Backend: "gemini"}, stallErr
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Model: "gemini-4-neon", Backend: "gemini",
+					Blocks: []wire.Block{wire.TextBlock(strings.Repeat("Grounded research synthesis report. ", 15))},
+				}, nil
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	s := newSess(st, prov, root, "gemini-neon", permissions.ModeAsk, &buf)
+	s.EnterResearch(ctx, "analyze data.txt")
+
+	msgs := []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("analyze data.txt")}}}
+	spec := s.planSpec("Subsystems: a").withMode("research")
+	_, completed, err := s.runLoop(ctx, spec, &msgs)
+	if err != nil || !completed {
+		t.Fatalf("runLoop failed to recover from stream stalls: completed=%v err=%v", completed, err)
+	}
+	if prov.calls != 7 {
+		t.Fatalf("expected 7 provider calls across 3 recovered stalls, got %d", prov.calls)
+	}
+	// Verify read_file tool executed only ONCE (not re-executed when subsequent calls stalled).
+	toolResults := 0
+	for _, m := range msgs {
+		for _, b := range m.Blocks {
+			if b.Type == "tool_result" {
+				toolResults++
+			}
+		}
+	}
+	if toolResults != 1 {
+		t.Fatalf("tool must execute exactly once across stall recovery, got %d tool_results", toolResults)
+	}
+	out := buf.String()
+	if !strings.Contains(out, "Grounded research synthesis report.") {
+		t.Fatalf("missing final synthesis in output:\n%s", out)
+	}
+	if strings.Contains(out, "retrying") || strings.Contains(out, "stream stalled") {
+		t.Fatalf("recoverable stream stalls must not pollute scrollback:\n%s", out)
+	}
+
+	// 2. Exhausted recovery attempts surface the terminal error after 1 + maxStreamRetries calls.
+	provExhaust := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) { return wire.Response{}, stallErr },
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) { return wire.Response{}, stallErr },
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) { return wire.Response{}, stallErr },
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) { return wire.Response{}, stallErr },
+		},
+	}
+	sExhaust := newSess(st, provExhaust, root, "gemini-neon", permissions.ModeAsk, io.Discard)
+	_, err = sExhaust.complete(ctx, llm.MainLoop, wire.Request{Messages: msgs}, 0, false)
+	if err == nil || !strings.Contains(err.Error(), "stream stalled") {
+		t.Fatalf("expected terminal stall error after exhausting retries, got %v", err)
+	}
+	if provExhaust.calls != 1+maxStreamRetries {
+		t.Fatalf("exhausted calls = %d, want %d", provExhaust.calls, 1+maxStreamRetries)
+	}
+
+	// 3. Explicit user cancellation aborts immediately without retrying.
+	cctx, cancel := context.WithCancel(ctx)
+	provCancel := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				cancel()
+				return wire.Response{}, stallErr
+			},
+		},
+	}
+	sCancel := newSess(st, provCancel, root, "gemini-neon", permissions.ModeAsk, io.Discard)
+	_, err = sCancel.complete(cctx, llm.MainLoop, wire.Request{Messages: msgs}, 0, false)
+	if err == nil {
+		t.Fatal("expected error on cancelled context")
+	}
+	if provCancel.calls != 1 {
+		t.Fatalf("cancelled context must not retry: calls = %d, want 1", provCancel.calls)
+	}
+}
+
+func TestModelSwitchPropagationInAnalyticalTurns(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	s := newSess(st, captureProviderNil{}, t.TempDir(), "gemini-neon", permissions.ModeAsk, io.Discard)
+	s.EnterResearch(ctx, "investigate scaling")
+	s.recordServed(func(v *servedState) {
+		v.model = "gemini-4-neon"
+		v.backend = "gemini"
+	})
+
+	// User switches model mid-research from Neon to Carbon ("gemini-pro").
+	s.SetPin("gemini-pro", 1_000_000)
+
+	if got := s.ServingModel(); got != "gemini-pro" {
+		t.Fatalf("ServingModel() after SetPin = %q, want gemini-pro (stale neon must be cleared)", got)
+	}
+	if got := s.DisplayModel(); got != "gemini-pro" {
+		t.Fatalf("DisplayModel() after SetPin = %q, want gemini-pro", got)
+	}
+
+	// Exiting research mode must preserve the newly selected model, not revert to gemini-neon.
+	s.ExitPlan(ctx, false)
+	if got := s.Model(); got != "gemini-pro" {
+		t.Fatalf("Model() after ExitPlan = %q, want gemini-pro", got)
+	}
+}
+
+func TestResearchFollowupPromptIsModeAware(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	prov := &scriptedStreamProvider{
+		steps: []func(req wire.Request, _ wire.StreamHandler) (wire.Response, error){
+			func(req wire.Request, _ wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Blocks: []wire.Block{{
+						Type:  "tool_use",
+						ID:    "rel-1",
+						Name:  "record_plan_relevance",
+						Input: json.RawMessage(`{"related":true,"title":""}`),
+					}},
+				}, nil
+			},
+		},
+	}
+	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAsk, io.Discard)
+	s.EnterResearch(ctx, "investigate chart parser complexity")
+	related, _ := s.ClassifyPlanMessage(ctx, "continue?", "investigate chart parser complexity", "draft findings")
+	if !related {
+		t.Fatal("expected continuation to be classified related")
+	}
+	if len(prov.reqs) != 1 {
+		t.Fatalf("expected 1 classify request, got %d", len(prov.reqs))
+	}
+	prompt := prov.reqs[0].Messages[0].Blocks[0].Text
+	if !strings.Contains(prompt, "RESEARCH TOPIC") || !strings.Contains(prompt, "CURRENT RESEARCH FINDINGS") {
+		t.Fatalf("expected research-aware classify prompt headers, got:\n%s", prompt)
 	}
 }

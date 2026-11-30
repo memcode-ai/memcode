@@ -784,7 +784,11 @@ func (s *appState) injectTurn(marker, text string) {
 func (s *appState) acceptAndRoute(full string) {
 	d := s.sched.Accept(full, s.gateInput())
 	if d.Kind == runtime.DecisionAwaitVerdict {
-		s.ectx.AppendTextLn([]ui.TextSpan{{Text: "  ↳ checking relevance to the plan…", Style: s.sty.muted}})
+		msg := "  ↳ checking relevance to the plan…"
+		if s.w.sess.Researching() {
+			msg = "  ↳ checking relevance to the research…"
+		}
+		s.ectx.AppendTextLn([]ui.TextSpan{{Text: msg, Style: s.sty.muted}})
 		s.classifyPlanGate(full)
 		return
 	}

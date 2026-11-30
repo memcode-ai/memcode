@@ -65,12 +65,16 @@ func (s *Session) servingDefaultSnapshot() string {
 	return s.servingDefault
 }
 
-// resetServedBudget clears the learned lane budget + window. Called on a /model pin
-// change: the learned floor belongs to the OLD lane (a 200K haiku budget must not
-// throttle a fresh 1M sol pin) — the next serve re-teaches both.
+// resetServedBudget clears the prior model's served identity and learned lane
+// budget + window on a /model pin change so completion stats and compaction
+// never attribute the next turn to the previous model.
 func (s *Session) resetServedBudget() {
 	s.dispMu.Lock()
 	defer s.dispMu.Unlock()
+	s.served.model = ""
+	s.served.backend = ""
+	s.served.pool = ""
+	s.served.byok = false
 	s.served.inputBudget = 0
 	s.served.ctxWindow = 0
 }

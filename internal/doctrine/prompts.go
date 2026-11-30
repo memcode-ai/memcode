@@ -1122,21 +1122,21 @@ musing or uncertain prose, name the underlying ask ("I'm not sure X should be a 
 // planFollowupIntentDoctrine resolves the same AMBIGUOUS middle as followupIntentDoctrine, but for
 // PLAN MODE: the user typed a message while the agent is drafting/revising an implementation PLAN
 // for a specific task, not while executing one. Cheap (Haiku/Qwen), strict JSON.
-const planFollowupIntentDoctrine = `A coding agent is drafting or revising an implementation PLAN for a specific task.
-The user just typed a message. Decide whether it CONTINUES or STEERS this plan — meaning it should be folded
-into the plan being drafted/revised — versus introducing a SEPARATE, unrelated request that has nothing to do
-with the plan and should be parked to run once the plan is done.
+const planFollowupIntentDoctrine = `A coding agent is in an analytical mode (drafting/revising a PLAN or conducting deep RESEARCH) for a specific task or topic.
+The user just typed a message. Decide whether it CONTINUES or STEERS this plan/research — meaning it should stay
+in the active analytical session — versus introducing a SEPARATE, unrelated request that has nothing to do with
+the current plan/research topic.
 
 Return STRICT JSON ONLY via the forced tool call: {"related": true, "title": ""} or
 {"related": false, "title": "short imperative title"}.
-- true:  the message steers, corrects, narrows, extends, or asks a question about the plan or the task it
-         covers ("also consider the empty case", "actually use Foo instead", "why not just do X", "add a
-         step for tests", "looks good, what about rollback"). title should be empty.
-- false: the message is a new, independent request unrelated to the task being planned ("unrelated but the
-         build is red on main", "noted — separately, can you also look at the flaky CI", "btw the deploy
-         script needs an update"). title must be a short (<=8 word) imperative synthesized title describing
-         the separate request — never the raw verbatim text.
-When unsure, prefer {"related": true, "title": ""} — do not silently drop what might be real plan feedback.`
+- true:  the message continues, resumes ("continue", "try again", "keep going"), steers, corrects, narrows,
+         extends, or asks a follow-up question about the plan or research topic ("also consider the empty case",
+         "actually use Foo instead", "why not just do X", "test k=10 too"). title should be empty.
+- false: the message is a new, independent request unrelated to the task/topic being analyzed ("unrelated but the
+         build is red on main", "noted — separately, can you also look at the flaky CI", "commit and push").
+         title must be a short (<=8 word) imperative synthesized title describing the separate request — never
+         the raw verbatim text.
+When unsure, prefer {"related": true, "title": ""} — do not silently drop what might be real feedback.`
 
 // turnIntentDoctrine is the per-message ROUTING judge: it replaced the CLI's
 // deterministic keyword lists (hardTurnSignals/opusSignals) and the gateway's

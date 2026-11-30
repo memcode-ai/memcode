@@ -313,6 +313,10 @@ func (s *Session) SetModel(model string) { s.model = model }
 func (s *Session) SetPin(label string, window int) {
 	s.pin = label
 	s.pinWindow = window
+	if label != "" {
+		s.model = label
+		s.planCtl.UpdateSavedModel(label)
+	}
 	if s.runner != nil {
 		s.runner.SetPin(label)
 	}
@@ -539,6 +543,9 @@ func (s *Session) Model() string { return s.model }
 func (s *Session) ServingModel() string {
 	if m := s.servedSnapshot().model; m != "" {
 		return m
+	}
+	if s.pin != "" {
+		return s.pin
 	}
 	// Before any turn has served, prefer the gateway's everyday (cheap-lane) model if we
 	// learned it at startup — so the banner/footer don't claim the bootstrap identity.

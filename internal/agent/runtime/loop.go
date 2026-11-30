@@ -1068,15 +1068,19 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 // by the loop's runaway guard); hint, when non-nil, forces a routing path (e.g. escalation).
 // Returns the final response and its trimmed text ("" if the bound was hit before prose landed).
 func isStreamRetryable(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
 	return errors.Is(err, wire.ErrStreamIncomplete) || strings.Contains(err.Error(), "stream stalled")
 }
 
+// streamRetryBackoff returns the wait before retry attempt (1-based). Overridable in tests.
+var streamRetryBackoff = func(attempt int) time.Duration {
+	return time.Duration(attempt*2) * time.Second
+}
+
 func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations *int) (wire.Response, string, error) {
 	var resp wire.Response
-	streamRetries := 0
 	// No routing hint rides this call any more. It used to carry the turn's risk
 	// signal so the plan-WRITING call landed on the same tier as the research
 	// loop — a real inversion bug when it didn't. Both now run on the pinned
@@ -1087,22 +1091,6 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		var err error
 		resp, err = s.complete(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), *committedOut, false) // stream
 		if err != nil {
-			if ctx.Err() == nil && isStreamRetryable(err) && streamRetries < maxStreamRetries {
-				streamRetries++
-				s.emit(ctx, events.KindNote, map[string]any{
-					"note":    "synth_stream_retry",
-					"attempt": streamRetries,
-					"max":     maxStreamRetries,
-					"error":   err.Error(),
-				})
-				select {
-				case <-ctx.Done():
-					return resp, "", ctx.Err()
-				case <-time.After(time.Duration(streamRetries*2) * time.Second):
-				}
-				(*iterations)-- // retry the same synthesis step without burning an iteration
-				continue
-			}
 			return resp, "", err
 		}
 		*committedOut += resp.OutputTokens
@@ -1147,13 +1135,41 @@ func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Re
 	// is visibly alive. Reply text is NOT streamed (no Text handler): it still
 	// renders as one block when the call finishes, and with no text emitted the
 	// fallback walk stays available.
-	s.beginCall()
-	resp, err := s.runner.Stream(ctx, purpose, req, wire.StreamHandler{
-		Reasoning: s.onReasoning,
-		Usage:     s.onCallUsage,
-	})
-	s.endCall()
-	s.traceWire(purpose, req, resp, err) // env-gated (MEMCODE_TRACE) end-to-end wire capture
+	var resp wire.Response
+	var err error
+	for streamRetries := 0; ; {
+		s.beginCall()
+		resp, err = s.runner.Stream(ctx, purpose, req, wire.StreamHandler{
+			Reasoning: s.onReasoning,
+			Usage:     s.onCallUsage,
+		})
+		s.endCall()
+		s.traceWire(purpose, req, resp, err) // env-gated (MEMCODE_TRACE) end-to-end wire capture
+		if err != nil && ctx.Err() == nil && isStreamRetryable(err) && streamRetries < maxStreamRetries {
+			streamRetries++
+			s.emit(ctx, events.KindNote, map[string]any{
+				"note":    "stream_incomplete_retry",
+				"purpose": string(purpose),
+				"attempt": streamRetries,
+				"max":     maxStreamRetries,
+				"error":   err.Error(),
+			})
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(streamRetryBackoff(streamRetries)):
+				continue
+			}
+		}
+		break
+	}
+	if err != nil && resp.Model != "" {
+		s.recordServed(func(v *servedState) {
+			if v.model == "" {
+				v.model = resp.Model
+			}
+		})
+	}
 	if err == nil {
 		s.notifyTokens(committedOut + resp.OutputTokens) // snap the ↓ estimate to the real count
 		if !suppressText {

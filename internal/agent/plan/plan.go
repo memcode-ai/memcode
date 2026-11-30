@@ -372,6 +372,19 @@ func (c *Controller) clearApply() {
 	c.applyText = ""
 }
 
+// UpdateSavedModel updates the model to restore when exiting analytical mode,
+// so an explicit mid-plan or mid-research /model change persists across exit.
+func (c *Controller) UpdateSavedModel(model string) {
+	if c == nil || model == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.savedModel != "" {
+		c.savedModel = model
+	}
+}
+
 // RecordSaveSlug records the saved-plan filename slug minted when the plan was
 // first written to the plans store — reused across revisions so one plan
 // session is one file.
