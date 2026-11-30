@@ -270,3 +270,27 @@ func TestObstacleDoctrineInActingModes(t *testing.T) {
 		t.Error("plan: obstacleDoctrine must not ride the read-only planner")
 	}
 }
+
+func TestImplementationAutonomyAndReadOnlyBoundaries(t *testing.T) {
+	for _, mode := range []string{"chat", "exec", "apply"} {
+		stable, _, err := Compose(mode, factsFull(), "", "", false)
+		if err != nil {
+			t.Fatalf("Compose(%s): %v", mode, err)
+		}
+		if !strings.Contains(stable, "finding a root cause is not finishing the task") {
+			t.Errorf("%s: missing implementation autonomy guidance in coreLaws", mode)
+		}
+		if strings.Contains(stable, "Confirm intent before you act. Don't edit files") {
+			t.Errorf("%s: still contains legacy premature-permission-seeking wording", mode)
+		}
+	}
+	for _, mode := range []string{"plan", "research"} {
+		stable, _, err := Compose(mode, factsFull(), "", "", false)
+		if err != nil {
+			t.Fatalf("Compose(%s): %v", mode, err)
+		}
+		if !strings.Contains(stable, "never mutate production") && !strings.Contains(stable, "never touch production files") {
+			t.Errorf("%s: analytical mode must preserve project-read-only restriction", mode)
+		}
+	}
+}
