@@ -301,7 +301,7 @@ const (
 	maxRetries  = 4
 	retryBaseMs = 1000  // base backoff: 1s
 	retryFactor = 2     // exponential factor
-	retryCapMs  = 15000 // backoff cap: 15s
+	retryCapMs  = 60000 // backoff cap: 60s
 )
 
 // newRequest builds one attempt: body, auth, accept. Everything the backend
@@ -451,7 +451,7 @@ func retryAfterDelay(resp *http.Response) (time.Duration, bool) {
 }
 
 // backoffDelay computes exponential backoff with equal jitter: a wait in
-// [base/2, base) for base = 1s·2^attempt, capped at 15s, so retries spread out
+// [base/2, base) for base = 1s·2^attempt, capped at 60s, so retries spread out
 // without ever firing almost immediately.
 func backoffDelay(attempt int) time.Duration {
 	base := time.Duration(retryBaseMs) * time.Millisecond

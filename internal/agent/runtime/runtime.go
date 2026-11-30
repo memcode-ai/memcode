@@ -296,14 +296,18 @@ func New(st store.Store, runner *llm.Runner, root, model string, mode permission
 		// interactive. The user changes it with /effort; it is never auto-picked.
 		effortOverride: wire.EffortMedium,
 	}
-	// Wire the gateway client's retry-notify into the session's output, so transient
-	// HTTP failures (Cloud Run cold-start 502, 429, a dropped connection) surface a
-	// "⊙ retrying…" line in the TUI instead of killing the turn silently. The provider
-	// is the SDK's *client.Client in production; SetRetryNotify is a no-op for any
-	// provider that doesn't support it (test fakes, a future local backend).
+	// Record transient transport retries in the event log rather than printing to
+	// scrollback: background classifiers and silent retries would otherwise spam
+	// the transcript with raw HTTP errors even when the retry succeeds. Real
+	// failures still surface if all retries are exhausted.
 	provider.SetRetryNotify(s.prov, func(attempt int, err error, delay time.Duration) {
-		s.printf("  ⊙ transient gateway error (%v) — retrying (%d/%d, in %s)\n",
-			err, attempt, maxRetriesClientVisible, delay.Round(time.Second))
+		s.emit(s.bgCtx, events.KindNote, map[string]any{
+			"note":    "transient_gateway_retry",
+			"attempt": attempt,
+			"max":     maxRetriesClientVisible,
+			"delay":   delay.Round(time.Second).String(),
+			"error":   err.Error(),
+		})
 	})
 	// Same-model retries after the transport's own are spent: the pinned model
 	// is retried, never swapped, and the user sees which model and why.
