@@ -114,3 +114,123 @@ func TestResolveAffectedTestRoots(t *testing.T) {
 		t.Fatalf("got %v, want [%s %s]", roots, projA, projB)
 	}
 }
+
+func TestRunTestsMultiRepoAndNestedResolution(t *testing.T) {
+	parent := t.TempDir()
+	goProj := filepath.Join(parent, "app-go")
+	goPkg := filepath.Join(goProj, "internal", "core")
+	pyProj := filepath.Join(parent, "app-py")
+	pyTests := filepath.Join(pyProj, "tests")
+	nestedGo := filepath.Join(goProj, "submod", "pkg")
+
+	for _, d := range []string{goPkg, pyTests, nestedGo} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(goProj, "go.mod"), []byte("module example.com/app\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goPkg, "core.go"), []byte("package core\nfunc Val() int { return 1 }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(goPkg, "core_test.go"), []byte("package core\nimport \"testing\"\nfunc TestVal(t *testing.T) { if Val() != 1 { t.Fatal() } }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Sibling Python project with test_*.py in tests/ (previously triggered parent-level Python detection).
+	if err := os.WriteFile(filepath.Join(pyTests, "test_sample.py"), []byte("def test_ok():\n    assert 1 == 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Nested Go module inside app-go.
+	nestedRoot := filepath.Join(goProj, "submod")
+	if err := os.WriteFile(filepath.Join(nestedRoot, "go.mod"), []byte("module example.com/sub\n\ngo 1.22\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nestedGo, "sub_test.go"), []byte("package pkg\nimport \"testing\"\nfunc TestSub(t *testing.T) {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Explicit Go package target under multi-repo parent must select app-go + go runner.
+	dir, rel, runner, err := resolveTestTarget(parent, "app-go/internal/core")
+	if err != nil || dir != goProj || rel != "./internal/core" || runner != "go" {
+		t.Fatalf("explicit Go dir = (%q, %q, %q, %v)", dir, rel, runner, err)
+	}
+
+	// 2. Explicit Go file target resolves to its package dir so go test runs cleanly.
+	dir, rel, runner, err = resolveTestTarget(parent, "app-go/internal/core/core_test.go")
+	if err != nil || dir != goProj || rel != "./internal/core" || runner != "go" {
+		t.Fatalf("explicit Go file = (%q, %q, %q, %v)", dir, rel, runner, err)
+	}
+
+	// 3. Explicit Python test target under multi-repo parent selects app-py + python runner.
+	dir, rel, runner, err = resolveTestTarget(parent, "app-py/tests/test_sample.py")
+	if err != nil || dir != pyProj || rel != "tests/test_sample.py" || (runner != "pytest" && runner != "unittest") {
+		t.Fatalf("explicit Python file = (%q, %q, %q, %v)", dir, rel, runner, err)
+	}
+
+	// 4. Nested Go module resolves to submod, not outer app-go.
+	dir, rel, runner, err = resolveTestTarget(parent, "app-go/submod/pkg")
+	if err != nil || dir != nestedRoot || rel != "./pkg" || runner != "go" {
+		t.Fatalf("nested Go module = (%q, %q, %q, %v)", dir, rel, runner, err)
+	}
+
+	// 5. Invalid and out-of-root targets return errors.
+	if _, _, _, err := resolveTestTarget(parent, "nonexistent/pkg"); err == nil {
+		t.Fatal("expected error for nonexistent target")
+	}
+	if _, _, _, err := resolveTestTarget(parent, "../outside"); err == nil {
+		t.Fatal("expected error for outside-root target")
+	}
+
+	// 6. End-to-end RunTests from multi-repo parent executes Go tests & reports metadata.
+	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	s := newSess(st, captureProviderNil{}, parent, "auto", permissions.ModeAuto, io.Discard)
+
+	in, _ := json.Marshal(tools.RunTestsInput{Path: "app-go/internal/core"})
+	res := s.runTestsTool(context.Background(), in)
+	if res.isError {
+		t.Fatalf("RunTests Go under multi-repo parent failed: %s", res.text())
+	}
+	for _, want := range []string{"project_root: " + goProj, "runner: go", "working_dir: " + goProj, "command: go test -json ./internal/core", "1 passed, 0 failed"} {
+		if !strings.Contains(res.text(), want) {
+			t.Errorf("missing %q in output:\n%s", want, res.text())
+		}
+	}
+
+	// 7. No-target RunTests under ambiguous multi-repo parent reports ambiguity.
+	emptyIn, _ := json.Marshal(tools.RunTestsInput{})
+	ambig := s.runTestsTool(context.Background(), emptyIn)
+	if !ambig.isError || !strings.Contains(ambig.text(), "multiple independent projects") {
+		t.Fatalf("expected ambiguity error, got isError=%v: %s", ambig.isError, ambig.text())
+	}
+}
+
+func TestResolveTestTargetMixedLanguage(t *testing.T) {
+	repo := t.TempDir()
+	for _, d := range []string{filepath.Join(repo, "pkg"), filepath.Join(repo, "pytests")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.com/mix\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "pyproject.toml"), []byte("[tool.pytest.ini_options]\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "pkg", "a_test.go"), []byte("package pkg\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "pytests", "test_a.py"), []byte("def test_a(): pass\n"), 0o644)
+
+	_, _, rGo, err := resolveTestTarget(repo, "pkg/a_test.go")
+	if err != nil || rGo != "go" {
+		t.Fatalf("mixed-lang Go file = (%q, %v), want go", rGo, err)
+	}
+	_, _, rPy, err := resolveTestTarget(repo, "pytests/test_a.py")
+	if err != nil || rPy != "pytest" {
+		t.Fatalf("mixed-lang Python file = (%q, %v), want pytest", rPy, err)
+	}
+	_, _, rPyDir, err := resolveTestTarget(repo, "pytests")
+	if err != nil || rPyDir != "pytest" {
+		t.Fatalf("mixed-lang Python dir = (%q, %v), want pytest", rPyDir, err)
+	}
+}

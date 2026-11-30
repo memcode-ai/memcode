@@ -12,24 +12,27 @@ import (
 
 // AnalysisPolicy governs shared analytical behavior for plan and research modes.
 type AnalysisPolicy struct {
-	Mode              string
-	ReflectionMode    string
-	AllowScratchpad   bool
-	ExecutionApproval bool
+	Mode               string
+	ReflectionMode     string
+	AllowScratchpad    bool
+	ExecutionApproval  bool
+	AskBeforeSynthesis bool
 }
 
 var (
 	PlanPolicy = AnalysisPolicy{
-		Mode:              "plan",
-		ReflectionMode:    "reflect",
-		AllowScratchpad:   true,
-		ExecutionApproval: true,
+		Mode:               "plan",
+		ReflectionMode:     "reflect",
+		AllowScratchpad:    true,
+		ExecutionApproval:  true,
+		AskBeforeSynthesis: true,
 	}
 	ResearchPolicy = AnalysisPolicy{
-		Mode:              "research",
-		ReflectionMode:    "research_reflect",
-		AllowScratchpad:   true,
-		ExecutionApproval: false,
+		Mode:               "research",
+		ReflectionMode:     "research_reflect",
+		AllowScratchpad:    true,
+		ExecutionApproval:  false,
+		AskBeforeSynthesis: false,
 	}
 )
 
@@ -129,6 +132,83 @@ func sanitizedAnalyticalEnv(scratchpad string) []string {
 		env = append(env, "MEMCODE_SCRATCHPAD="+scratchpad)
 	}
 	return env
+}
+
+func isWithinDir(path, dir string) bool {
+	if path == "" || dir == "" {
+		return false
+	}
+	cleanPath := filepath.Clean(path)
+	cleanDir := filepath.Clean(dir)
+	if cleanPath == cleanDir {
+		return true
+	}
+	rel, err := filepath.Rel(cleanDir, cleanPath)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+func scratchpadRel(sp, abs string) string {
+	if rel, err := filepath.Rel(filepath.Clean(sp), filepath.Clean(abs)); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	return filepath.Base(abs)
+}
+
+func expandScratchpadEnv(sp, s string) string {
+	if sp == "" || s == "" {
+		return s
+	}
+	s = strings.ReplaceAll(s, "${MEMCODE_SCRATCHPAD}", sp)
+	s = strings.ReplaceAll(s, "$MEMCODE_SCRATCHPAD", sp)
+	return s
+}
+
+func shortenScratchpadCmd(sp, cmd string) string {
+	if sp != "" {
+		cmd = strings.ReplaceAll(cmd, sp+string(filepath.Separator), "")
+		cmd = strings.ReplaceAll(cmd, sp, ".")
+	}
+	cmd = strings.ReplaceAll(cmd, "${MEMCODE_SCRATCHPAD}/", "")
+	cmd = strings.ReplaceAll(cmd, "$MEMCODE_SCRATCHPAD/", "")
+	return cmd
+}
+
+func commandTargetsScratchpad(sp, dir, command string) bool {
+	if isWithinDir(dir, sp) {
+		return true
+	}
+	if sp == "" {
+		return false
+	}
+	for _, tok := range strings.Fields(command) {
+		tok = strings.Trim(tok, `"'()[]{};,&|`)
+		if tok == "" {
+			continue
+		}
+		expanded := expandScratchpadEnv(sp, tok)
+		if filepath.IsAbs(expanded) && isWithinDir(expanded, sp) {
+			return true
+		}
+	}
+	return false
+}
+
+func diffSummary(diff string) string {
+	var added, deleted int
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "+++") || strings.HasPrefix(line, "---") {
+			continue
+		}
+		if strings.HasPrefix(line, "+") {
+			added++
+		} else if strings.HasPrefix(line, "-") {
+			deleted++
+		}
+	}
+	if added == 0 && deleted == 0 {
+		return "edited"
+	}
+	return fmt.Sprintf("+%d/-%d", added, deleted)
 }
 
 // AnnounceResearch prints the /research turn header to scrollback.

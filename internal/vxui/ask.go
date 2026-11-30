@@ -24,9 +24,13 @@ func (s *appState) askCard() ui.Widget {
 		rows = append(rows, ui.SizedBox{Height: 1})
 		rows = append(rows, s.optionList(opts, s.askChoice, true)...)
 	}
+	hint := "Enter to submit · Esc to skip"
+	if len(q.Options) > 0 {
+		hint = "↑↓ select · Enter · or type your own answer · Esc to skip"
+	}
 	rows = append(rows,
 		ui.SizedBox{Height: 1},
-		s.hintRow("↑↓ select · Enter · or type your own answer · Esc to skip"),
+		s.hintRow(hint),
 	)
 	return s.card(rows...)
 }

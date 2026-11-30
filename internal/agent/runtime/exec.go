@@ -1187,7 +1187,24 @@ func (s *Session) readFile(ctx context.Context, raw json.RawMessage) toolResult 
 	if err := json.Unmarshal(raw, &in); err != nil {
 		return errResult(err.Error())
 	}
+	pol := s.analysisPolicy(ctx)
+	var sp string
+	if pol != nil && pol.AllowScratchpad {
+		if dir, err := s.ScratchpadDir(); err == nil {
+			sp = dir
+			in.Path = expandScratchpadEnv(sp, in.Path)
+		}
+	}
 	abs := resolveReadPath(s.root, in.Path) // reads may reach outside the repo (mirrors cat); writes stay scoped
+	if sp != "" && !filepath.IsAbs(in.Path) {
+		if _, err := os.Stat(abs); err != nil {
+			if spAbs, err := resolveScratchpadPath(sp, in.Path); err == nil {
+				if _, err := os.Stat(spAbs); err == nil {
+					abs = spAbs
+				}
+			}
+		}
+	}
 	s.markRead()
 	secret := secrets.IsSecretPath(in.Path) || secrets.IsSecretPath(abs)
 	if real, err := filepath.EvalSymlinks(abs); err == nil && secrets.IsSecretPath(real) {
@@ -1272,7 +1289,12 @@ func (s *Session) readFile(ctx context.Context, raw json.RawMessage) toolResult 
 	if secret {
 		status += ", masked"
 	}
-	s.toolLine(false, "Read", in.Path, status, false)
+	if sp != "" && isWithinDir(abs, sp) {
+		s.toolLine(true, "Scratchpad", "read", scratchpadRel(sp, abs), false)
+		s.toolResult([]string{status})
+	} else {
+		s.toolLine(false, "Read", in.Path, status, false)
+	}
 	return textResult(header + content)
 }
 
@@ -1546,8 +1568,13 @@ func (s *Session) editFile(ctx context.Context, input json.RawMessage) toolResul
 		if err != nil {
 			return errResult(err.Error())
 		}
-		_ = res
-		s.toolLine(true, "Edit", rel, "scratchpad", false)
+		if res.Created {
+			s.toolLine(true, "Scratchpad", "write", rel, false)
+			s.toolResult([]string{fmt.Sprintf("Created · %s", countNoun(lineCount(in.NewString), "line", "lines"))})
+		} else {
+			s.toolLine(true, "Scratchpad", "edit", rel, false)
+			s.toolResult([]string{diffSummary(res.Diff)})
+		}
 		return textResult(fmt.Sprintf("edited %s (scratchpad)", rel))
 	}
 	// Resolve to a root-relative path ONCE (safeJoin validates + canonicalizes): edit.Apply
@@ -1887,7 +1914,7 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 	// In research contexts (plan/explore), resolve the AMBIGUOUS middle (Medium) with
 	// a cheap classify-lane check — it can confirm read-only (→ auto-run) or flag a likely
 	// mutation (→ confirm). Deterministic Safe/Dangerous are trusted as-is.
-	if !catastrophic && (s.planCtl.Planning() || s.readOnly || s.chatReadOnly) {
+	if !catastrophic && (s.planCtl.Planning() || isResearchTurn(ctx) || s.readOnly || s.chatReadOnly) {
 		risk = s.refineRisk(ctx, in.Command, risk)
 	}
 	// Research contexts are READ-ONLY for bash too. A read-only explorer runs headless (no
@@ -1928,6 +1955,11 @@ func (s *Session) runGatedCommand(ctx context.Context, command, cwd string, back
 func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, background, outside bool) toolResult {
 	dir := s.root
 	if cwd != "" {
+		if pol := s.analysisPolicy(ctx); pol != nil && pol.AllowScratchpad {
+			if sp, err := s.ScratchpadDir(); err == nil {
+				cwd = expandScratchpadEnv(sp, cwd)
+			}
+		}
 		// Bash is the explicit, permission-gated escape hatch: an ABSOLUTE cwd is
 		// honored anywhere on disk (equivalent to `cd /x && …`, which the classifier
 		// sees whole) — it used to be silently joined under root into a fabricated
@@ -1978,10 +2010,12 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 		execCommand, sandboxed = wrapped, true
 		runCtx, cancel := context.WithTimeout(ctx, bashTimeout)
 		defer cancel()
+		start := time.Now()
 		c := exec.CommandContext(runCtx, "/bin/sh", "-c", execCommand)
 		c.Dir = dir
 		c.Env = sanitizedAnalyticalEnv(sp)
 		out, err := c.CombinedOutput()
+		dur := time.Since(start).Round(time.Millisecond)
 		exitCode := 0
 		if err != nil {
 			if ee, ok := err.(*exec.ExitError); ok {
@@ -1992,8 +2026,15 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 		}
 		safe := s.redactor.Redact(command)
 		s.logShell(command, string(out), exitCode)
-		s.toolLine(exitCode == 0, "Bash", safe, fmt.Sprintf("exit %d", exitCode), false)
-		s.flushAllowNote()
+		if pol.AllowScratchpad && sandboxed && spPolicy.StrictScratchpad && commandTargetsScratchpad(sp, dir, command) {
+			s.allowPending = ""
+			conciseCmd := shortenScratchpadCmd(sp, safe)
+			s.toolLine(exitCode == 0, "Scratchpad", "run", conciseCmd, exitCode != 0)
+			s.toolResult([]string{fmt.Sprintf("exit %d · %s · isolated", exitCode, dur)})
+		} else {
+			s.toolLine(exitCode == 0, "Bash", safe, fmt.Sprintf("exit %d", exitCode), false)
+			s.flushAllowNote()
+		}
 		if exitCode != 0 {
 			return errResult(fmt.Sprintf("exit %d\n%s", exitCode, string(out)))
 		}

@@ -117,3 +117,63 @@ func TestSanitizedAnalyticalEnv(t *testing.T) {
 		t.Error("MEMCODE_SCRATCHPAD not set in sanitizedAnalyticalEnv")
 	}
 }
+
+func TestResearchPolicyFlags(t *testing.T) {
+	if ResearchPolicy.AskBeforeSynthesis {
+		t.Error("ResearchPolicy.AskBeforeSynthesis should be false")
+	}
+	if ResearchPolicy.ExecutionApproval {
+		t.Error("ResearchPolicy.ExecutionApproval should be false")
+	}
+	if !ResearchPolicy.AllowScratchpad {
+		t.Error("ResearchPolicy.AllowScratchpad should be true")
+	}
+	if !PlanPolicy.AskBeforeSynthesis {
+		t.Error("PlanPolicy.AskBeforeSynthesis should be true")
+	}
+}
+
+func TestResearchUncertaintiesNote(t *testing.T) {
+	refl := reflection{
+		Unknowns: []unknown{
+			{Question: "Which DB?", Kind: "user_only"},
+			{Question: "Latency under 10k rps", Kind: "non_blocking"},
+			{Question: "Check go.mod", Kind: "tool_answerable"},
+		},
+	}
+	note := researchUncertaintiesNote(refl)
+	if !strings.Contains(note, "Which DB?") || !strings.Contains(note, "Latency under 10k rps") {
+		t.Errorf("expected user_only and non_blocking in note, got %q", note)
+	}
+	if strings.Contains(note, "Check go.mod") {
+		t.Errorf("tool_answerable should not be in uncertainties note, got %q", note)
+	}
+}
+
+func TestScratchpadHelpers(t *testing.T) {
+	sp := "/tmp/memcode/proj/sess/scratchpad"
+	if !isWithinDir(sp+"/exp.py", sp) {
+		t.Error("expected exp.py to be within scratchpad")
+	}
+	if isWithinDir("/tmp/other/exp.py", sp) {
+		t.Error("expected /tmp/other/exp.py to be outside scratchpad")
+	}
+	if got := scratchpadRel(sp, sp+"/sub/data.json"); got != "sub/data.json" {
+		t.Errorf("scratchpadRel = %q, want sub/data.json", got)
+	}
+	if got := expandScratchpadEnv(sp, "$MEMCODE_SCRATCHPAD/run.sh"); got != sp+"/run.sh" {
+		t.Errorf("expandScratchpadEnv = %q", got)
+	}
+	if got := shortenScratchpadCmd(sp, "python3 "+sp+"/exp.py"); got != "python3 exp.py" {
+		t.Errorf("shortenScratchpadCmd = %q", got)
+	}
+	if !commandTargetsScratchpad(sp, "/repo", "python3 $MEMCODE_SCRATCHPAD/exp.py") {
+		t.Error("expected commandTargetsScratchpad to detect $MEMCODE_SCRATCHPAD/exp.py")
+	}
+	if commandTargetsScratchpad(sp, "/repo", "git status") {
+		t.Error("expected git status not to target scratchpad")
+	}
+	if got := diffSummary("--- a\n+++ b\n+one\n+two\n-old\n"); got != "+2/-1" {
+		t.Errorf("diffSummary = %q, want +2/-1", got)
+	}
+}

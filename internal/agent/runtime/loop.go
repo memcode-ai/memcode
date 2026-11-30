@@ -434,16 +434,23 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// (maxIterations, above — plan mode hard-stops there) is the sole backstop against
 			// a model that never converges.
 			pol := s.analysisPolicy(ctx)
+			if pol.Mode == "research" {
+				s.toolLine(true, "Reflect", "research", "", false)
+				s.toolResult([]string{"Reviewing evidence and conclusions"})
+			}
 			refl := s.reflectGate(ctx, *messages, &committedOut, pol.ReflectionMode)
 			if refl.wantsMoreResearch() {
 				var round int
+				var msg string
 				if s.planCtl.Planning() {
 					round = s.planCtl.NoteReflect()
+					msg = fmt.Sprintf("  ⓘ reflecting — gathering more before planning (round %d)", round)
 				} else {
 					s.turn.researchReflectRounds++
 					round = s.turn.researchReflectRounds
+					msg = fmt.Sprintf("  ⓘ reflecting — gathering more evidence (round %d)", round)
 				}
-				s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ reflecting — gathering more before planning (round %d)", round)))
+				s.printf("%s\n", metaStyle.Render(msg))
 				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
 				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: refl.researchNudge()}}})
 				continue
@@ -851,7 +858,9 @@ func stripToolBlocks(msgs []wire.Message) []wire.Message {
 // Under yolo, HITL questions are auto-resolved as assumptions instead of asking.
 func (s *Session) finishPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations int, refl reflection, pol *AnalysisPolicy) (int, bool, error) {
 	var decisions string
-	if s.planCtl.Yolo() {
+	if pol != nil && !pol.AskBeforeSynthesis {
+		decisions = researchUncertaintiesNote(refl)
+	} else if s.planCtl.Yolo() {
 		decisions = s.autoResolveUnknowns(ctx, refl)
 	} else {
 		decisions = s.askUserOnly(ctx, refl)
@@ -861,6 +870,23 @@ func (s *Session) finishPlan(ctx context.Context, sys promptSpec, messages *[]wi
 		return iterations, false, nil
 	}
 	return s.synthesizePlan(ctx, sys.withExtra(decisions), messages, committedOut, iterations)
+}
+
+func researchUncertaintiesNote(refl reflection) string {
+	var b strings.Builder
+	var wrote bool
+	for _, u := range refl.Unknowns {
+		q := strings.TrimSpace(u.Question)
+		if q == "" || (u.Kind != "user_only" && u.Kind != "non_blocking") {
+			continue
+		}
+		if !wrote {
+			b.WriteString("\n\n[Remaining uncertainties / trade-offs — report these honestly in your findings rather than making plan assumptions or asking implementation-decision questions]:\n")
+			wrote = true
+		}
+		fmt.Fprintf(&b, "- %s\n", q)
+	}
+	return b.String()
 }
 
 // askUserOnly drives an ask card for each user-only unknown (HITL) and returns a block
@@ -979,7 +1005,11 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 	// which is the only honest thing left to do — and still worth doing, since the
 	// failure it catches is an empty draft, not a too-weak one.
 	if len(plan) < minPlanLen && ctx.Err() == nil {
-		s.printf("\n%s\n", metaStyle.Render("(plan came back empty — retrying synthesis…)"))
+		emptyMsg := "(plan came back empty — retrying synthesis…)"
+		if pol := s.analysisPolicy(ctx); pol != nil && pol.Mode == "research" {
+			emptyMsg = "(research came back empty — retrying synthesis…)"
+		}
+		s.printf("\n%s\n", metaStyle.Render(emptyMsg))
 		resp3, err3 := s.complete(ctx, llm.Synth, sys.withFact("nudge", "force").request(wire.Request{
 			Messages: *messages, Tools: nil, Effort: s.effortOverride, MaxTokens: planMaxTokens,
 		}), committedOut, false)

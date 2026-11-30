@@ -1,6 +1,9 @@
 package doctrine
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Ported verbatim from api/internal/server/prompts_size_test.go (one-wire
 // Phase B) — same budgets, same inputs; the gateway copy keeps its own until
@@ -66,7 +69,7 @@ func TestDoctrineBudgets(t *testing.T) {
 		// after review, a model that PASTES the block. Its labels and run ids
 		// are internal plumbing; shown to a user they are unreadable noise, and
 		// nothing but this rule stops "mention it" being read as "print it".
-		"chat": 19_400, "exec": 17_200, "plan": 11_100, "research": 11_100, "apply": 13_900,
+		"chat": 19_400, "exec": 17_200, "plan": 11_100, "research": 11_100, "research_reflect": 2_000, "apply": 13_900,
 		"review": 2_400, "compact": 1_700, "distill": 1_600,
 		// task_shape is the largest judge on purpose: it makes THREE independent
 		// judgements (is this automatable, is there a causal reason it will
@@ -86,6 +89,19 @@ func TestDoctrineBudgets(t *testing.T) {
 		}
 		if len(stable) > budget {
 			t.Errorf("%s doctrine = %dB (~%d tokens) — over its %dB budget", mode, len(stable), len(stable)/4, budget)
+		}
+	}
+}
+
+func TestResearchNudges(t *testing.T) {
+	for _, nudge := range []string{"wrapup", "force"} {
+		f := map[string]string{"root": "/tmp", "platform": "darwin", "nudge": nudge}
+		_, varPart, err := Compose("research", f, "", "gpt-5.6-sol", false)
+		if err != nil {
+			t.Fatalf("Compose(research, %s): %v", nudge, err)
+		}
+		if strings.Contains(varPart, "Write the FINAL plan NOW") || strings.Contains(varPart, "did NOT produce a plan") {
+			t.Errorf("research mode with nudge=%s leaked plan nudge: %s", nudge, varPart)
 		}
 	}
 }

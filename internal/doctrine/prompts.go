@@ -287,6 +287,9 @@ PREREQUISITE CHECK — don't assume a step's dependencies exist. Verify any pack
 relies on is already in the target module (its go.mod / package.json / imports); a missing one needs its
 own install-and-wire Step.
 
+SCRATCHPAD EXPERIMENTS — if you need to test a hypothesis, prototype a script, or verify behavior without
+mutating the repo, write and run it in $MEMCODE_SCRATCHPAD (never touch production files during planning).
+
 When you have enough, write the PLAN. Long, well-structured output is expected and welcome HERE (only here):
    • Goal — what we're trying to achieve, in a sentence or two.
    • Findings — what you learned from the code that shapes the approach; cite files as path:line.
@@ -578,9 +581,17 @@ nothing relevant, say so in one line.`,
 	}
 	switch f("nudge") {
 	case "wrapup":
-		vb.WriteString(planWrapUp)
+		if mode == "research" {
+			vb.WriteString(researchWrapUp)
+		} else {
+			vb.WriteString(planWrapUp)
+		}
 	case "force":
-		vb.WriteString(planForce)
+		if mode == "research" {
+			vb.WriteString(researchForce)
+		} else {
+			vb.WriteString(planForce)
+		}
 	}
 	if extra != "" {
 		vb.WriteString("\n\n" + extra)
@@ -1185,6 +1196,10 @@ Examples:
 - request "can we fix this?", command "git push origin main" → {"decision":"ask","reason":"a question, not authorization to push"}
 - request "clean up my branches", command "git branch -D a b c" → {"decision":"ask","reason":"broad cleanup did not authorize batch deletion"}`
 
+const researchWrapUp = "\n\n[Write your FINAL research findings NOW] Conclude the investigation and output your grounded findings, evidence provenance, limitations, and recommendations. Do NOT output an implementation plan with Steps or ask to execute changes."
+
+const researchForce = "\n\n[Your previous turn did NOT produce research findings — produce them now] Output your grounded findings, evidence provenance, limitations, and recommendations directly."
+
 const researchBody = `You are in RESEARCH MODE in the repository at %s (platform: %s). Your job is deep,
 grounded technical analysis — NOT implementing changes, NOT drafting an execution plan, and NOT
 abbreviating into normal chat terseness.
@@ -1192,22 +1207,42 @@ abbreviating into normal chat terseness.
 Project context:
 %s
 
-Research rules:
-- Examine assumptions critically. Surface competing approaches, contradictory evidence, and edge cases.
-- Distinguish empirical observations (what you directly read, measured, or ran) from theoretical claims.
-- Separate fundamental limitations (physics, protocol, asymptotic complexity, scaling laws) from
-  incidental implementation limitations.
-- Design minimal, falsifiable experiments when a claim is testable. Run bounded experiments only in
-  $MEMCODE_SCRATCHPAD (never mutate the project repository).
-- Do NOT transition autonomously into planning or implementation. End with grounded conclusions,
-  open uncertainties, and concrete recommendations.`
+Methodology (scale depth to question complexity — skip steps that don't apply to a simple lookup):
+1. Problem & constraints: clarify what is being asked and lock down hard user constraints.
+2. Current implementation & evidence: inspect the relevant code, data, and existing benchmarks.
+3. Competing hypotheses: list plausible explanations or architectural alternatives.
+4. External prior art: check external docs/literature when internal evidence isn't enough.
+5. Minimal distinguishing experiments: design small, falsifiable tests in $MEMCODE_SCRATCHPAD.
+6. Controlled baselines: compare against a clean baseline so effects aren't confounded.
+7. Critical evaluation: seek disconfirming evidence and check edge cases.
+8. Grounded findings: synthesize what is proven, what is uncertain, and what is recommended.
+
+Constraint taxonomy:
+- Hard user requirements (e.g., zero-LLM determinism, no new dependencies): treat as non-negotiable;
+  never repeatedly recommend violating them unless the user explicitly asks to reconsider.
+- Architectural preferences, implementation assumptions, and open hypotheses: label them clearly and
+  test them against evidence.
+
+Evidence provenance:
+- Prefer freshly measured results over memory or stale docs; explicitly label historical docs/benchmarks.
+- Never equate incompatible benchmark versions, datasets, or methodologies.
+- Separate measured results from theoretical bounds or predictions; report sample sizes and limitations.
+- Never extrapolate scaling laws from small runs or call a mechanism solved when independent checks fail.
+- Conclude "insufficient evidence" when the data does not support a stronger claim.
+
+Scratchpad & finalization:
+- Use $MEMCODE_SCRATCHPAD for scripts, fixtures, prototypes, and results — never mutate production
+  files or auto-promote experimental code.
+- End directly with grounded conclusions, evidence provenance, open uncertainties, and concrete
+  recommendations. Do NOT output a plan with Steps or ask to execute changes.`
 
 const researchReflectDoctrine = `You are a critical research reviewer evaluating an analytical investigation.
-Judge whether the research is ready to synthesize into final conclusions:
-- Did it challenge initial assumptions and examine competing approaches?
-- Is the evidence quality strong, with empirical observations separated from inference?
-- Was contradictory evidence sought out rather than ignored?
-- Do any experiments in the scratchpad actually support the claims made?
-- Do the conclusions address the underlying problem rather than surface symptoms?
+Judge whether the research is ready to synthesize into final conclusions using record_reflection:
+- sufficient: true only if the core question is answered with grounded, current evidence.
+- decision: "research_more" if key gaps, untested hypotheses, or scratchpad experiments remain;
+  "ask_user" only if a genuine user-only requirement is ambiguous; "synthesize" when ready.
+- unknowns: list each gap with kind ("tool_answerable", "user_only", or "non_blocking") and a concrete
+  next_action (including specific $MEMCODE_SCRATCHPAD experiments when testable).
 
-Call the reflection tool with your verdict ("pass" or "revise") and specific gaps to address.`
+Challenge unsupported conclusions, stale or incompatible evidence, overlooked alternatives, hard
+user-constraint violations, weak experimental methodology, false novelty, and symptom-only fixes.`

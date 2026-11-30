@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 )
@@ -26,43 +27,68 @@ func (s *Session) runTestsTool(ctx context.Context, input json.RawMessage) toolR
 	cctx, cancel := context.WithTimeout(ctx, bashTimeout)
 	defer cancel()
 
-	if in.Path == "" && detectTestRunner(s.root) == "" {
-		if roots := resolveAffectedTestRoots(s.root, s.turn.editedPaths); len(roots) > 0 {
-			if len(roots) == 1 {
-				return s.runTestsInDir(cctx, roots[0], in)
-			}
-			var out strings.Builder
-			anyErr := false
-			for i, dir := range roots {
-				if i > 0 {
-					out.WriteString("\n\n")
+	if in.Path == "" {
+		if detectExplicitRunner(s.root) == "" {
+			if roots := resolveAffectedTestRoots(s.root, s.turn.editedPaths); len(roots) > 0 {
+				if len(roots) == 1 {
+					return s.runTestsInDir(cctx, roots[0], "", in)
 				}
-				rel, err := filepath.Rel(s.root, dir)
-				if err != nil || rel == "." {
-					rel = dir
+				var out strings.Builder
+				anyErr := false
+				for i, dir := range roots {
+					if i > 0 {
+						out.WriteString("\n\n")
+					}
+					rel, err := filepath.Rel(s.root, dir)
+					if err != nil || rel == "." {
+						rel = dir
+					}
+					fmt.Fprintf(&out, "== %s ==\n", filepath.ToSlash(rel))
+					res := s.runTestsInDir(cctx, dir, "", in)
+					if res.isError {
+						anyErr = true
+					}
+					out.WriteString(res.text())
 				}
-				fmt.Fprintf(&out, "== %s ==\n", filepath.ToSlash(rel))
-				res := s.runTestsInDir(cctx, dir, in)
-				if res.isError {
-					anyErr = true
+				s.markVerified(!anyErr)
+				if anyErr {
+					return errResult(out.String())
 				}
-				out.WriteString(res.text())
+				return textResult(out.String())
 			}
-			s.markVerified(!anyErr)
-			if anyErr {
-				return errResult(out.String())
+			subprojects := discoverSubprojects(s.root)
+			if len(subprojects) > 1 {
+				var names []string
+				for _, sp := range subprojects {
+					rel, err := filepath.Rel(s.root, sp.dir)
+					if err != nil {
+						rel = sp.dir
+					}
+					names = append(names, fmt.Sprintf("%s (%s)", filepath.ToSlash(rel), sp.runner))
+				}
+				return errResult("multiple independent projects found under workspace root (" +
+					strings.Join(names, ", ") + "); specify path to target one project.")
 			}
-			return textResult(out.String())
+			if len(subprojects) == 1 {
+				return s.runTestsInDir(cctx, subprojects[0].dir, subprojects[0].runner, in)
+			}
 		}
+		return s.runTestsInDir(cctx, s.root, "", in)
 	}
 
-	workDir, relPath := resolveTestRoot(s.root, in.Path)
+	workDir, relPath, runner, err := resolveTestTarget(s.root, in.Path)
+	if err != nil {
+		return errResult(err.Error())
+	}
 	in.Path = relPath
-	return s.runTestsInDir(cctx, workDir, in)
+	return s.runTestsInDir(cctx, workDir, runner, in)
 }
 
-func (s *Session) runTestsInDir(ctx context.Context, workDir string, in tools.RunTestsInput) toolResult {
-	switch runner := detectTestRunner(workDir); runner {
+func (s *Session) runTestsInDir(ctx context.Context, workDir, runner string, in tools.RunTestsInput) toolResult {
+	if runner == "" {
+		runner = detectTestRunner(workDir)
+	}
+	switch runner {
 	case "go":
 		return s.runGoTests(ctx, workDir, in)
 	case "pytest":
@@ -78,7 +104,7 @@ func (s *Session) runTestsInDir(ctx context.Context, workDir string, in tools.Ru
 	case "make":
 		return s.runGenericTests(ctx, workDir, "make", []string{"test"}, in)
 	default:
-		return errResult("run_tests couldn't detect a test runner here (go.mod, Python test files, package.json, Cargo.toml or a Makefile test target). " +
+		return errResult("run_tests couldn't detect a test runner here (go.mod, pyproject.toml, Python test files, package.json, Cargo.toml or a Makefile test target). " +
 			"Run the project's tests with bash instead: a passing bash test run counts as verification, including for completing the final todo.")
 	}
 }
@@ -102,54 +128,269 @@ func resolveAffectedTestRoots(root string, edited map[string]bool) []string {
 	return roots
 }
 
-// resolveTestRoot finds the nearest enclosing sub-project root for path when
-// s.root itself is a multi-repo parent with no top-level test marker.
+// resolveTestRoot finds the nearest enclosing project/module root for path.
 func resolveTestRoot(root, path string) (string, string) {
-	if path == "" || detectTestRunner(root) != "" {
+	dir, rel, _, err := resolveTestTarget(root, path)
+	if err != nil {
+		// Synthetic/deleted paths (e.g. from editedPaths) still map to their enclosing manifest.
+		cleanRoot := filepath.Clean(root)
+		cand := filepath.Clean(filepath.Join(cleanRoot, strings.TrimSuffix(strings.TrimSuffix(path, "/..."), "...")))
+		for d := cand; len(d) >= len(cleanRoot) && (d == cleanRoot || strings.HasPrefix(d, cleanRoot+string(filepath.Separator))); d = filepath.Dir(d) {
+			if detectExplicitRunner(d) != "" {
+				return d, formatTargetRel(d, cand, false, path, detectExplicitRunner(d))
+			}
+			if d == cleanRoot {
+				break
+			}
+		}
 		return root, path
+	}
+	return dir, rel
+}
+
+func resolveTestTarget(root, path string) (string, string, string, error) {
+	cleanRoot := filepath.Clean(root)
+	if path == "" {
+		return cleanRoot, "", detectTestRunner(cleanRoot), nil
 	}
 	trimmed := strings.TrimSuffix(path, "/...")
 	trimmed = strings.TrimSuffix(trimmed, "...")
-	cand := filepath.Clean(filepath.Join(root, trimmed))
-	if st, err := os.Stat(cand); err != nil || !st.IsDir() {
-		cand = filepath.Dir(cand)
+	if trimmed == "" {
+		trimmed = "."
 	}
-	cleanRoot := filepath.Clean(root)
-	for d := cand; len(d) > len(cleanRoot) && strings.HasPrefix(d, cleanRoot+string(filepath.Separator)); d = filepath.Dir(d) {
-		if detectTestRunner(d) != "" {
-			rel, err := filepath.Rel(d, filepath.Clean(filepath.Join(root, trimmed)))
-			if err != nil || rel == "." {
-				if strings.HasSuffix(path, "/...") || strings.HasSuffix(path, "...") {
-					return d, "./..."
-				}
-				return d, ""
+	var absTarget string
+	if filepath.IsAbs(trimmed) {
+		absTarget = filepath.Clean(trimmed)
+	} else {
+		absTarget = filepath.Clean(filepath.Join(cleanRoot, trimmed))
+	}
+	if absTarget != cleanRoot && !strings.HasPrefix(absTarget, cleanRoot+string(filepath.Separator)) {
+		return "", "", "", fmt.Errorf("test target %q is outside workspace root %q", path, cleanRoot)
+	}
+	st, err := os.Stat(absTarget)
+	if err != nil {
+		return "", "", "", fmt.Errorf("test target %q does not exist", path)
+	}
+	startDir := absTarget
+	if !st.IsDir() {
+		startDir = filepath.Dir(absTarget)
+	}
+	lang := inferTargetLanguage(absTarget, st.IsDir(), path)
+
+	// Pass 1: walk upward looking for explicit project manifests, preferring
+	// a manifest that matches the target language if one exists.
+	var firstExplicitDir, firstExplicitRunner string
+	for d := startDir; ; d = filepath.Dir(d) {
+		if r := matchingExplicitRunner(d, lang); r != "" {
+			return d, formatTargetRel(d, absTarget, st.IsDir(), path, r), r, nil
+		}
+		if firstExplicitDir == "" {
+			if r := detectExplicitRunner(d); r != "" {
+				firstExplicitDir, firstExplicitRunner = d, r
 			}
-			rel = "./" + filepath.ToSlash(rel)
-			if strings.HasSuffix(path, "/...") {
-				rel += "/..."
-			}
-			return d, rel
+		}
+		if d == cleanRoot || len(d) <= len(cleanRoot) {
+			break
 		}
 	}
-	return root, path
+	if firstExplicitDir != "" && (lang == "" || lang == runnerLanguage(firstExplicitRunner)) {
+		return firstExplicitDir, formatTargetRel(firstExplicitDir, absTarget, st.IsDir(), path, firstExplicitRunner), firstExplicitRunner, nil
+	}
+
+	// Pass 2: no matching explicit manifest; walk upward for heuristic Python
+	// test layout, stopping at the nearest directory (never jumping across
+	// sibling repos via parent-level globbing unless at startDir).
+	for d := startDir; ; d = filepath.Dir(d) {
+		if d != cleanRoot || startDir == cleanRoot {
+			if r := detectPythonRunner(d); r != "" {
+				// If target is inside a conventional tests/ or test/ subdir and its parent
+				// is the enclosing Python project root (not workspace root), anchor at parent.
+				if base := filepath.Base(d); (base == "tests" || base == "test") && d != cleanRoot {
+					parent := filepath.Dir(d)
+					if (parent != cleanRoot || startDir == cleanRoot) && detectPythonRunner(parent) != "" {
+						d = parent
+					}
+				}
+				return d, formatTargetRel(d, absTarget, st.IsDir(), path, r), r, nil
+			}
+		}
+		if d == cleanRoot || len(d) <= len(cleanRoot) {
+			break
+		}
+	}
+
+	if firstExplicitDir != "" {
+		return firstExplicitDir, formatTargetRel(firstExplicitDir, absTarget, st.IsDir(), path, firstExplicitRunner), firstExplicitRunner, nil
+	}
+	return "", "", "", fmt.Errorf("could not detect a project root or test runner for %q", path)
 }
 
-// detectTestRunner picks a runner from repo markers, most specific first: Go,
-// configured pytest, Python test files (pytest when installed, else the
-// standard library's unittest), jest/vitest, an npm test script, cargo, and a
-// Makefile test target. "" when nothing matches.
-func detectTestRunner(root string) string {
-	if exists(filepath.Join(root, "go.mod")) {
+func formatTargetRel(projectDir, absTarget string, isDir bool, origPath, runner string) string {
+	// Go expects package paths, not individual .go files (which exclude sibling files).
+	target := absTarget
+	if runner == "go" && !isDir && strings.HasSuffix(absTarget, ".go") {
+		target = filepath.Dir(absTarget)
+		isDir = true
+	}
+	rel, err := filepath.Rel(projectDir, target)
+	if err != nil || rel == "." {
+		if strings.HasSuffix(origPath, "/...") || strings.HasSuffix(origPath, "...") {
+			return "./..."
+		}
+		return ""
+	}
+	rel = filepath.ToSlash(rel)
+	if runner == "go" {
+		rel = "./" + rel
+		if strings.HasSuffix(origPath, "/...") {
+			rel += "/..."
+		}
+	}
+	return rel
+}
+
+func inferTargetLanguage(absTarget string, isDir bool, origPath string) string {
+	if strings.HasSuffix(origPath, "/...") || strings.HasSuffix(origPath, "...") {
 		return "go"
 	}
-	if exists(filepath.Join(root, "pyproject.toml")) || exists(filepath.Join(root, "pytest.ini")) || exists(filepath.Join(root, "setup.cfg")) {
-		return "pytest"
+	if !isDir {
+		switch filepath.Ext(absTarget) {
+		case ".go":
+			return "go"
+		case ".py":
+			return "python"
+		case ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs":
+			return "js"
+		case ".rs":
+			return "rust"
+		}
+		return ""
 	}
+	entries, err := os.ReadDir(absTarget)
+	if err != nil {
+		return ""
+	}
+	var hasGo, hasPy, hasJS, hasRS bool
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		switch filepath.Ext(e.Name()) {
+		case ".go":
+			hasGo = true
+		case ".py":
+			hasPy = true
+		case ".js", ".jsx", ".ts", ".tsx":
+			hasJS = true
+		case ".rs":
+			hasRS = true
+		}
+	}
+	count := 0
+	lang := ""
+	for _, pair := range []struct {
+		ok   bool
+		name string
+	}{{hasGo, "go"}, {hasPy, "python"}, {hasJS, "js"}, {hasRS, "rust"}} {
+		if pair.ok {
+			count++
+			lang = pair.name
+		}
+	}
+	if count == 1 {
+		return lang
+	}
+	return ""
+}
+
+func runnerLanguage(runner string) string {
+	switch runner {
+	case "go":
+		return "go"
+	case "pytest", "unittest":
+		return "python"
+	case "jest", "npm":
+		return "js"
+	case "cargo":
+		return "rust"
+	default:
+		return ""
+	}
+}
+
+func matchingExplicitRunner(dir, lang string) string {
+	if lang == "" {
+		return detectExplicitRunner(dir)
+	}
+	switch lang {
+	case "go":
+		if exists(filepath.Join(dir, "go.mod")) {
+			return "go"
+		}
+	case "python":
+		if exists(filepath.Join(dir, "pyproject.toml")) || exists(filepath.Join(dir, "pytest.ini")) || exists(filepath.Join(dir, "setup.cfg")) {
+			return "pytest"
+		}
+	case "js":
+		if b, err := os.ReadFile(filepath.Join(dir, "package.json")); err == nil {
+			s := string(b)
+			if strings.Contains(s, "\"jest\"") || strings.Contains(s, "\"vitest\"") {
+				return "jest"
+			}
+			if hasNpmTestScript(b) {
+				return "npm"
+			}
+		}
+	case "rust":
+		if exists(filepath.Join(dir, "Cargo.toml")) {
+			return "cargo"
+		}
+	}
+	return ""
+}
+
+type subproject struct {
+	dir    string
+	runner string
+}
+
+func discoverSubprojects(root string) []subproject {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	var out []subproject
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		d := filepath.Join(root, e.Name())
+		if r := detectExplicitRunner(d); r != "" {
+			out = append(out, subproject{dir: d, runner: r})
+		} else if r := detectPythonRunner(d); r != "" {
+			out = append(out, subproject{dir: d, runner: r})
+		}
+	}
+	return out
+}
+
+func detectPythonRunner(root string) string {
 	if hasPythonTests(root) {
 		if _, err := exec.LookPath("pytest"); err == nil {
 			return "pytest"
 		}
 		return "unittest"
+	}
+	return ""
+}
+
+// detectExplicitRunner picks a runner strictly from explicit project manifests.
+func detectExplicitRunner(root string) string {
+	if exists(filepath.Join(root, "go.mod")) {
+		return "go"
+	}
+	if exists(filepath.Join(root, "pyproject.toml")) || exists(filepath.Join(root, "pytest.ini")) || exists(filepath.Join(root, "setup.cfg")) {
+		return "pytest"
 	}
 	if b, err := os.ReadFile(filepath.Join(root, "package.json")); err == nil {
 		s := string(b)
@@ -167,6 +408,15 @@ func detectTestRunner(root string) string {
 		return "make"
 	}
 	return ""
+}
+
+// detectTestRunner picks a runner from repo markers, most specific first: explicit
+// manifests first, then Python test files (pytest when installed, else unittest).
+func detectTestRunner(root string) string {
+	if r := detectExplicitRunner(root); r != "" {
+		return r
+	}
+	return detectPythonRunner(root)
 }
 
 // hasPythonTests reports test_*.py / *_test.py files at the root, in tests/ or
@@ -221,6 +471,9 @@ func unittestArgs(in tools.RunTestsInput) []string {
 	if in.Run != "" {
 		return append(args, "-k", in.Run)
 	}
+	if in.Path != "" && strings.HasSuffix(in.Path, ".py") {
+		return append(args, in.Path)
+	}
 	args = append(args, "discover")
 	if in.Path != "" {
 		args = append(args, "-s", in.Path)
@@ -258,9 +511,20 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 		args = append(args, "-run", in.Run)
 	}
 	args = append(args, pkg)
+	start := time.Now()
 	cmd := exec.CommandContext(ctx, "go", args...)
 	cmd.Dir = dir
 	out, _ := cmd.CombinedOutput() // non-zero exit on failure is expected; we parse the stream
+	dur := time.Since(start).Round(time.Millisecond)
+	cmdStr := "go " + strings.Join(args, " ")
+	metaHeader := fmt.Sprintf("project_root: %s\nrunner: go\nworking_dir: %s\ncommand: %s\n", dir, dir, cmdStr)
+	displayTarget := pkg
+	if rel, err := filepath.Rel(s.root, dir); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		displayTarget = filepath.ToSlash(rel)
+		if pkg != "./..." && pkg != "" {
+			displayTarget = filepath.ToSlash(filepath.Join(rel, strings.TrimPrefix(pkg, "./")))
+		}
+	}
 
 	var pass, fail, skip int
 	failOutput := map[string]*strings.Builder{} // "pkg.Test" → captured output
@@ -305,12 +569,14 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 	if pass+fail+skip == 0 {
 		raw := strings.TrimSpace(string(out))
 		s.markVerified(false)
-		s.toolLine(true, "RunTests", "go", "build failed", true)
-		return errResult("go test produced no results (likely a build error):\n" + truncate(raw, 4000))
+		s.toolLine(true, "RunTests", "go", displayTarget, true)
+		s.toolResult([]string{fmt.Sprintf("FAIL (build) · %s", dur)})
+		return errResult(metaHeader + "go test produced no results (likely a build error):\n" + truncate(raw, 4000))
 	}
 
 	s.markVerified(fail == 0)
 	var b strings.Builder
+	b.WriteString(metaHeader)
 	fmt.Fprintf(&b, "go test: %d passed, %d failed, %d skipped\n", pass, fail, skip)
 	if fail > 0 {
 		b.WriteString("\nFAILURES:\n")
@@ -332,11 +598,12 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 			fmt.Fprintf(&b, "\n%s\n%s", strings.TrimPrefix(key, "."), truncate(strings.TrimSpace(body), 1500))
 		}
 	}
-	status := fmt.Sprintf("%d/%d pass", pass, pass+fail)
-	s.toolLine(true, "RunTests", "go", status, fail > 0)
+	s.toolLine(true, "RunTests", "go", displayTarget, fail > 0)
 	if fail > 0 {
+		s.toolResult([]string{fmt.Sprintf("FAIL (%d/%d pass) · %s", pass, pass+fail, dur)})
 		return errResult(strings.TrimRight(b.String(), "\n"))
 	}
+	s.toolResult([]string{fmt.Sprintf("PASS · %s", dur)})
 	return textResult(strings.TrimRight(b.String(), "\n"))
 }
 
@@ -346,19 +613,33 @@ func (s *Session) runGenericTests(ctx context.Context, dir, bin string, args []s
 	if _, err := exec.LookPath(bin); err != nil {
 		return errResult(bin + " isn't on PATH — run the project's test command via bash instead.")
 	}
+	start := time.Now()
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
+	dur := time.Since(start).Round(time.Millisecond)
 	text := strings.TrimSpace(string(out))
 	s.markVerified(err == nil)
+	cmdStr := bin + " " + strings.Join(args, " ")
+	metaHeader := fmt.Sprintf("project_root: %s\nrunner: %s\nworking_dir: %s\ncommand: %s\n", dir, bin, dir, cmdStr)
+	displayTarget := in.Path
+	if rel, rerr := filepath.Rel(s.root, dir); rerr == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+		if displayTarget != "" {
+			displayTarget = filepath.ToSlash(filepath.Join(rel, displayTarget))
+		} else {
+			displayTarget = filepath.ToSlash(rel)
+		}
+	}
 	// Keep the tail (summary lines live at the end for both pytest and jest) plus any lines
 	// naming a failure, so the model sees the counts and what broke without the whole log.
 	summary := lastLines(text, 40)
-	s.toolLine(true, "RunTests", bin, map[bool]string{true: "pass", false: "fail"}[err == nil], err != nil)
+	s.toolLine(true, "RunTests", bin, displayTarget, err != nil)
 	if err != nil {
-		return errResult(s.redactor.Redact(truncate(summary, maxToolOutput)))
+		s.toolResult([]string{fmt.Sprintf("FAIL · %s", dur)})
+		return errResult(metaHeader + s.redactor.Redact(truncate(summary, maxToolOutput)))
 	}
-	return textResult(s.redactor.Redact(truncate(summary, maxToolOutput)))
+	s.toolResult([]string{fmt.Sprintf("PASS · %s", dur)})
+	return textResult(metaHeader + s.redactor.Redact(truncate(summary, maxToolOutput)))
 }
 
 func pytestArgs(in tools.RunTestsInput) []string {
