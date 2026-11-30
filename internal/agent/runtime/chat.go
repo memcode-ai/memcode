@@ -293,6 +293,10 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 				continue
 			}
 			if act == ActDeferForPlan {
+				if s.Researching() {
+					s.ExitPlan(ctx, false)
+					break // unrelated request in research mode exits research and runs normally
+				}
 				s.DeferWhilePlanning(b.Text, title)
 				s.printf("◇ separate — queued to run after the plan\n")
 				return
@@ -308,7 +312,7 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 		// whatever the intake gate parked as SEPARATE while planning. st.queued is this
 		// frontend's one drain sink (PlanDrainSink's QueueBehind and StartNow both collapse
 		// to FIFO here — there's no scheduler; see vxui's drainPlanDeferred for the TUI).
-		if !s.Planning() {
+		if !s.Analytical() {
 			for _, text := range s.DrainPlanDeferred() {
 				st.queued = append(st.queued, input.Bundle{Text: text})
 			}
@@ -429,7 +433,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	// In plan mode the system prompt and tools are research-only; otherwise the room's
 	// mode shapes strategy this turn (repair/explain/explore/…).
 	base := st.sys
-	if s.planCtl.Planning() {
+	if s.planCtl.Analytical() {
 		base = s.planSpec(s.repoOverview(ctx))
 	}
 	// Refresh the personality fact per turn. The chat spec is built once at StartChat and
@@ -526,6 +530,9 @@ func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transac
 	}
 	if tx.Research {
 		ctx = withResearchTurn(ctx)
+		if !s.Researching() {
+			s.EnterResearch(ctx, dec.Bundle.Text)
+		}
 	}
 	s.scoreTurn(ctx, dec.Bundle.Text)
 	s.runTurn(ctx, st, dec.Bundle)

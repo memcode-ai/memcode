@@ -388,6 +388,12 @@ func (s *Session) DelegatedModel() string {
 // Planning reports whether the session is currently in plan mode.
 func (s *Session) Planning() bool { return s.planCtl.Planning() }
 
+// Researching reports whether the session is currently in research mode.
+func (s *Session) Researching() bool { return s.planCtl.Researching() }
+
+// Analytical reports whether the session is in any analytical mode ("plan" or "research").
+func (s *Session) Analytical() bool { return s.planCtl.Analytical() }
+
 // PlanPhaseEpoch returns the plan machine's phase and session epoch atomically —
 // the pair the intake gate stamps on a submission so an async relevance verdict
 // can be staleness-checked when it lands.
@@ -438,6 +444,9 @@ func (s *Session) applyPlanEffects(ctx context.Context, eff plan.Effects) {
 // reasoning model, and the planning system prompt. Records plan_started.
 // Delegates to the plan.Controller machine; already planning/applying → no-op.
 func (s *Session) EnterPlan(ctx context.Context, opts ...PlanOpt) {
+	if s.planCtl.Researching() {
+		s.ExitPlan(ctx, false)
+	}
 	if s.planCtl.InFlow() {
 		return // the machine would refuse anyway; bail before wiping session-side state
 	}
@@ -456,19 +465,35 @@ func (s *Session) EnterPlan(ctx context.Context, opts ...PlanOpt) {
 	s.applyPlanEffects(ctx, s.planCtl.Enter(s.model, opts...))
 }
 
-// ExitPlan leaves plan mode, restoring the prior model. approved distinguishes
+// EnterResearch switches the session into research mode on the shared analytical
+// lifecycle controller (plan.Controller with mode="research").
+func (s *Session) EnterResearch(ctx context.Context, topic string) {
+	if s.planCtl.Analytical() {
+		s.ExitPlan(ctx, false)
+	}
+	if s.planCtl.InFlow() {
+		return
+	}
+	s.planDeferredMu.Lock()
+	s.planDeferred = nil
+	s.planDeferredMu.Unlock()
+	s.applyPlanEffects(ctx, s.planCtl.Enter(s.model, plan.WithMode("research"), WithTask(topic)))
+}
+
+// ExitPlan leaves plan or research mode, restoring the prior model. approved distinguishes
 // an /execute handoff (Approve: pins the contract, arms the apply turn) from a
 // /cancel (Cancel: abandon); either way the lifecycle event is recorded.
 func (s *Session) ExitPlan(ctx context.Context, approved bool) {
-	if !s.planCtl.Planning() {
+	if !s.planCtl.Analytical() {
 		return
 	}
+	wasResearch := s.planCtl.Researching()
 	task := strings.TrimSpace(s.planCtl.Slug())
 	if task == "" {
 		task = strings.TrimSpace(s.lastUserText)
 	}
 	var eff plan.Effects
-	if approved {
+	if approved && !wasResearch {
 		eff, _ = s.planCtl.Approve(s.lastText)
 	} else {
 		eff = s.planCtl.Cancel() // clears the commit-gate one-shot structurally
@@ -477,7 +502,7 @@ func (s *Session) ExitPlan(ctx context.Context, approved bool) {
 	// A cancelled plan is ABANDONED WORK, not erased work: without an episodic
 	// record the focus reducer never learns the arc stopped mid-flight, and the
 	// next session's orientation forgets the biggest open thread.
-	if !approved && task != "" {
+	if !wasResearch && !approved && task != "" {
 		s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindPlanCancelled, Text: s.redactor.Redact(task)})
 	}
 }

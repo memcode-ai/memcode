@@ -109,9 +109,21 @@ func TestStatusRowModeLabel(t *testing.T) {
 	st.turnResearch = false
 
 	st.w.sess.EnterPlan(context.Background(), runtime.WithTask("test"))
-	defer st.w.sess.ExitPlan(context.Background(), false)
+	if got := st.modeLabel(); got != "plan" {
+		t.Fatalf("modeLabel in plan mode = %q, want plan", got)
+	}
 	if got := rowText(); !strings.Contains(got, "Planning…") || strings.Contains(got, "Thinking…") {
 		t.Fatalf("plan turn status = %q, want Planning…", got)
+	}
+	st.w.sess.ExitPlan(context.Background(), false)
+
+	st.w.sess.EnterResearch(context.Background(), "investigate latency")
+	defer st.w.sess.ExitPlan(context.Background(), false)
+	if got := st.modeLabel(); got != "research" {
+		t.Fatalf("modeLabel in research mode = %q, want research", got)
+	}
+	if got := rowText(); !strings.Contains(got, "Researching…") || strings.Contains(got, "Thinking…") {
+		t.Fatalf("research mode status (even on continuation without turnResearch flag) = %q, want Researching…", got)
 	}
 }
 

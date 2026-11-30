@@ -118,6 +118,7 @@ type Controller struct {
 	slug      string // saved-plan filename slug: one plan session = one file across revisions
 	task      string // the task text this plan session was anchored to at Enter
 	yolo      bool   // suppress HITL questions + auto-execute without the selector
+	mode      string // analytical mode: "plan" (default) or "research"
 
 	// commitGateResolved is the plan selector's commit-before-work one-shot: armed when
 	// the selector's commit choice is answered (ResolveCommitGate), consumed exactly once
@@ -143,6 +144,9 @@ func WithYolo() Opt { return func(c *Controller) { c.yolo = true } }
 // intake gate classifies later submissions against this anchor.
 func WithTask(task string) Opt { return func(c *Controller) { c.task = task } }
 
+// WithMode sets the analytical mode ("plan" default, or "research").
+func WithMode(mode string) Opt { return func(c *Controller) { c.mode = mode } }
+
 // Enter starts a plan session: Idle → Researching. Already planning or applying
 // → silent no-op (zero Effects): double /plan and enter_plan-while-planning are
 // normal user races, and entering during an apply would corrupt the lifecycle.
@@ -163,11 +167,18 @@ func (c *Controller) Enter(currentModel string, opts ...Opt) Effects {
 	c.slug = "" // fresh plan → a fresh saved-plan file
 	c.yolo = false
 	c.task = ""
+	c.mode = "plan"
 	c.commitGateResolved = false // a fresh plan can't inherit a prior selector's answered gate
 	for _, o := range opts {
 		o(c)
 	}
+	if c.mode == "" {
+		c.mode = "plan"
+	}
 	c.savedModel = currentModel
+	if c.mode == "research" {
+		return Effects{}
+	}
 	eff := Effects{ClearTodos: true, Emit: events.KindPlanStarted}
 	return eff
 }
@@ -273,7 +284,7 @@ func (c *Controller) Approve(lastTextFallback string) (Effects, ApproveOutcome) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.policyOverride = nil // per-operation policy never outlives its operation
-	if !c.phase.Planning() {
+	if !c.phase.Planning() || c.mode == "research" {
 		return Effects{}, ApproveOutcome{}
 	}
 	c.epoch++
@@ -305,10 +316,15 @@ func (c *Controller) Cancel() Effects {
 	if !c.phase.Planning() {
 		return Effects{}
 	}
+	wasResearch := c.mode == "research"
 	c.phase = Idle
+	c.mode = ""
 	c.epoch++
 	c.commitGateResolved = false // cancelled plan → drop any armed commit-gate one-shot
-	eff := Effects{Emit: events.KindPlanCancelled, EmitPayload: map[string]any{"revisions": c.revision}}
+	var eff Effects
+	if !wasResearch {
+		eff = Effects{Emit: events.KindPlanCancelled, EmitPayload: map[string]any{"revisions": c.revision}}
+	}
 	if c.savedModel != "" {
 		eff.SetModel = c.savedModel
 		c.savedModel = ""
@@ -378,8 +394,31 @@ func (c *Controller) Phase() Phase {
 	return c.phase
 }
 
-// Planning reports plan mode proper (Researching or Presented) — the old Active.
-func (c *Controller) Planning() bool { return c.Phase().Planning() }
+// Mode returns the active analytical mode ("plan" or "research") when in
+// Researching or Presented phase, or "" when Idle/Applying.
+func (c *Controller) Mode() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.phase.Planning() {
+		return ""
+	}
+	if c.mode == "" {
+		return "plan"
+	}
+	return c.mode
+}
+
+// Analytical reports whether any analytical mode ("plan" or "research") is active.
+func (c *Controller) Analytical() bool { return c.Phase().Planning() }
+
+// Planning reports plan mode proper (Researching or Presented in "plan" mode).
+func (c *Controller) Planning() bool { return c.Mode() == "plan" }
+
+// Researching reports whether "research" mode is active.
+func (c *Controller) Researching() bool { return c.Mode() == "research" }
 
 // IsApplying reports the apply phase — the old Applying boolean.
 func (c *Controller) IsApplying() bool { return c.Phase() == Applying }
@@ -388,8 +427,8 @@ func (c *Controller) IsApplying() bool { return c.Phase() == Applying }
 func (c *Controller) InFlow() bool { return c.Phase() != Idle }
 
 // Presentable reports that the most recent plan turn landed an approvable plan
-// — the TUI raises the selector on it.
-func (c *Controller) Presentable() bool { return c.Phase() == Presented }
+// — the TUI raises the selector on it. Never true in research mode.
+func (c *Controller) Presentable() bool { return c.Phase() == Presented && c.Mode() == "plan" }
 
 // Epoch identifies the current plan session for async-verdict staleness checks.
 func (c *Controller) Epoch() int {

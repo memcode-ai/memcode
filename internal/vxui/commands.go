@@ -57,6 +57,9 @@ func (s *appState) runSlash(line string) (quit bool) {
 			s.sysln("opening https://memcode.ai …")
 		}
 	case "/mode":
+		if s.w.sess.Researching() {
+			s.w.sess.ExitPlan(s.w.ctx, false)
+		}
 		switch args {
 		case "":
 			s.cycleMode()
@@ -141,13 +144,7 @@ func (s *appState) runSlash(line string) (quit bool) {
 	case "/plan":
 		s.planStart(args, false)
 	case "/research":
-		topic := strings.TrimSpace(args)
-		if topic == "" {
-			s.sysln("usage: /research <question>")
-			return false
-		}
-		s.w.sess.AnnounceResearch()
-		s.route(s.sched.Accept(topic, runtime.GateInput{Research: true}))
+		s.researchStart(args)
 	case "/yolo":
 		s.planStart(args, true)
 	case "/cost", "/costp", "/costby":
@@ -339,7 +336,7 @@ func (s *appState) clearChat() {
 		s.sysln("can't clear mid-turn — wait for the current task to finish")
 		return
 	}
-	if s.w.sess.Planning() {
+	if s.w.sess.Analytical() {
 		s.w.sess.ExitPlan(s.w.ctx, false)
 	}
 	s.SetState(func() { s.planChoosing = false })
@@ -376,7 +373,7 @@ func (s *appState) resumeChat(ref string) {
 			return
 		}
 	}
-	if s.w.sess.Planning() {
+	if s.w.sess.Analytical() {
 		s.w.sess.ExitPlan(s.w.ctx, false)
 	}
 	s.SetState(func() { s.planChoosing = false })
@@ -410,7 +407,7 @@ func (s *appState) forkChat(ref string) {
 		s.sysln("nothing to fork yet — " + err.Error())
 		return
 	}
-	if s.w.sess.Planning() {
+	if s.w.sess.Analytical() {
 		s.w.sess.ExitPlan(s.w.ctx, false)
 	}
 	s.SetState(func() { s.planChoosing = false })
@@ -418,6 +415,30 @@ func (s *appState) forkChat(ref string) {
 	s.w.sess.SetResume(newID)
 	s.chat = s.w.sess.StartChat(s.w.ctx)
 	s.sysln("⑂ forked " + src + " → " + newID + " — this thread is now independent of the original.")
+}
+
+// researchStart enters research mode on the shared analytical lifecycle controller and
+// runs the research turn through the scheduler.
+func (s *appState) researchStart(topic string) {
+	if s.busy() {
+		s.sysln("can't start research mid-turn — wait for the current turn to finish")
+		return
+	}
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		s.sysln("usage: /research <question>")
+		return
+	}
+	leftovers := s.w.sess.DrainPlanDeferred()
+	s.w.sess.EnterResearch(s.w.ctx, topic)
+	s.w.sess.AnnounceResearch()
+	s.flushAppend()
+	s.ectx.AppendString("\n")
+	s.lastBlank = true
+	s.route(s.sched.Accept(topic, runtime.GateInput{Internal: true, Research: true}))
+	for _, text := range leftovers {
+		s.w.sess.DeferWhilePlanning(text, "")
+	}
 }
 
 // planStart enters plan mode and runs the planning turn (research-only) through the scheduler.

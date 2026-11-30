@@ -202,7 +202,7 @@ func (s *Session) mcpToolDefs() []wire.ToolDef {
 // mcpTool is the meta-tool's dispatcher: search and schema are ungated catalog metadata
 // (discovery is deliberately independent of authorization); call routes through invokeMCP.
 func (s *Session) mcpTool(ctx context.Context, input json.RawMessage) toolResult {
-	if isResearchTurn(ctx) {
+	if s.isResearchMode(ctx) {
 		return errResult("denied: mcp is unavailable in /research mode")
 	}
 	var in tools.MCPInput

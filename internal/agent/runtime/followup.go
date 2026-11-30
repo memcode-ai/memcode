@@ -176,8 +176,8 @@ func (s *Session) RunFollowupClassifier(ctx context.Context, sched *Scheduler, k
 		stop(debounce)
 		stop(maxWait)
 		armed = false
-		if s.Planning() {
-			// Plan mode fully owns intake via ClassifyPlanMessage/DeferWhilePlanning
+		if s.Analytical() {
+			// Analytical mode (plan/research) fully owns intake via ClassifyPlanMessage/DeferWhilePlanning
 			// (planfollowup.go) — running both classifiers on the same messages would
 			// double-classify and could produce conflicting/duplicate todo entries.
 			carryID, carryItems = "", nil

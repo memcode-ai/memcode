@@ -57,7 +57,7 @@ func (s *appState) statusRow() ui.Widget {
 		}
 		meta += " · esc to interrupt)"
 		label := "Thinking…"
-		if s.turnResearch {
+		if s.turnResearch || s.w.sess.Researching() {
 			label = "Researching…"
 		} else if s.w.sess.Planning() {
 			label = "Planning…"

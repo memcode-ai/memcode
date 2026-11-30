@@ -224,7 +224,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			Effort: eff, MaxTokens: maxTok,
 			BillingLane: s.turnBillingLane(), // "" normally; "credits" after an explicit BYOK-failure consent
 			LaneBypass:  s.turn.laneBypass,   // "" normally; "gateway" after a consented lane-exhaustion fallback
-		}), committedOut, s.planCtl.Planning()) // suppress prose while gathering in plan mode
+		}), committedOut, s.analysisPolicy(ctx) != nil) // suppress prose while gathering in analytical mode
 		if err != nil {
 			if ctx.Err() != nil { // the user cancelled this turn
 				s.printf("\n■ interrupted.\n")

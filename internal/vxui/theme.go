@@ -124,7 +124,7 @@ func makeStyles(p theme.Palette) uiStyles {
 
 func (st uiStyles) modeStyle(mode string) ui.Style {
 	switch {
-	case strings.HasPrefix(mode, "plan"): // plan / plan+auto — a distinct cognitive mode, make it stand out
+	case strings.HasPrefix(mode, "plan"), mode == "research": // plan / plan+auto / research — a distinct cognitive mode, make it stand out
 		return st.brand
 	case mode == "auto":
 		return st.warn

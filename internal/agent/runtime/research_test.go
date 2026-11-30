@@ -420,3 +420,56 @@ func TestToolLineStatBoundsMultilineAndHeredocs(t *testing.T) {
 		t.Fatalf("expected exactly 2 single-line markers, got %d:\n%s", len(lines), out)
 	}
 }
+
+func TestResearchModeContinuityAndTransitions(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	s := newSess(st, captureProviderNil{}, root, "ask", permissions.ModeAsk, io.Discard)
+	s.EnterResearch(ctx, "investigate moonlight scaling")
+
+	if !s.Researching() || !s.Analytical() || s.Planning() {
+		t.Fatalf("expected Researching=true, Analytical=true, Planning=false; got R=%v A=%v P=%v",
+			s.Researching(), s.Analytical(), s.Planning())
+	}
+	if s.PlanPresentable() {
+		t.Fatal("research mode must never report PlanPresentable (no execution selector)")
+	}
+
+	// Simulate an interrupted turn followed by a continuation turn using plain context.Background()
+	// (no per-turn withResearchTurn flag): session-level research mode must preserve ResearchPolicy,
+	// scratchpad edits, project write denial, and tool restrictions.
+	pol := s.analysisPolicy(ctx)
+	if pol == nil || pol.Mode != "research" || !pol.AllowScratchpad || pol.ExecutionApproval {
+		t.Fatalf("continuation turn lost ResearchPolicy: %+v", pol)
+	}
+	inOK, _ := json.Marshal(tools.EditFileInput{Path: "cont_note.txt", NewString: "continued"})
+	if res := s.editFile(ctx, inOK); res.isError {
+		t.Fatalf("continuation editFile in scratchpad failed: %s", res.text())
+	}
+	inRepo, _ := json.Marshal(tools.EditFileInput{Path: filepath.Join(root, "prod.go"), NewString: "bad"})
+	if res := s.editFile(ctx, inRepo); !res.isError {
+		t.Fatal("continuation turn must still deny project root edits")
+	}
+	if res := s.dispatch(ctx, wire.Block{Type: "tool_use", Name: tools.Todo, Input: json.RawMessage(`{}`)}); !res.isError {
+		t.Fatal("continuation turn must still deny forbidden tools in research mode")
+	}
+
+	// Explicit transition to /plan switches cleanly from research to plan mode.
+	s.EnterPlan(ctx, WithTask("plan the fix"))
+	if !s.Planning() || s.Researching() {
+		t.Fatalf("after EnterPlan: Planning=%v Researching=%v, want true/false", s.Planning(), s.Researching())
+	}
+
+	// Explicit ExitPlan returns to normal mode (neither planning nor researching), so unrelated
+	// requests do not inherit analytical restrictions.
+	s.ExitPlan(ctx, false)
+	if s.Analytical() || s.Planning() || s.Researching() || s.analysisPolicy(ctx) != nil {
+		t.Fatal("after ExitPlan, session must not retain analytical state")
+	}
+}

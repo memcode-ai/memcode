@@ -30,7 +30,7 @@ func (s *Session) artifactTool(ctx context.Context, input json.RawMessage) toolR
 	// Plan mode and read-only sub-agents research; they don't publish — check this BEFORE
 	// the account check so the Read Only denial always wins, with or without a login token
 	// (list is exempt: it's read-only itself).
-	if in.Action != "list" && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly || isResearchTurn(ctx)) {
+	if in.Action != "list" && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly || s.isResearchMode(ctx)) {
 		return errResult("denied: artifact " + in.Action + " isn't available while planning/read-only — list is, publishing waits for execution")
 	}
 	// allowTool hides the tool when unauthenticated; this is the defensive twin.

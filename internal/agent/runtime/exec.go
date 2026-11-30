@@ -273,7 +273,7 @@ func (s *Session) dispatch(ctx context.Context, u wire.Block) toolResult {
 	// is somehow proposed (they aren't advertised — see toolDefs). Bash is the
 	// exception: it's the gated inspect shell (read-only commands run, mutating ones
 	// are gated/rejected per-command in bash()).
-	if isResearchTurn(ctx) {
+	if s.isResearchMode(ctx) {
 		switch u.Name {
 		case tools.EnterPlan, tools.CancelPlan, tools.ExecutePlan,
 			tools.Dispatch, tools.Agent, tools.Site, tools.Todo, tools.MCPCodeExec:
@@ -931,7 +931,7 @@ func (s *Session) toolDefs() []wire.ToolDef {
 //   - normal mode: everything, including explore.
 func (s *Session) toolDefsFor(ctx context.Context) []wire.ToolDef {
 	defs := s.toolDefs()
-	if !isResearchTurn(ctx) {
+	if !s.isResearchMode(ctx) {
 		return defs
 	}
 	out := make([]wire.ToolDef, 0, len(defs))
@@ -944,7 +944,7 @@ func (s *Session) toolDefsFor(ctx context.Context) []wire.ToolDef {
 }
 
 func (s *Session) allowToolIn(ctx context.Context, name string) bool {
-	if isResearchTurn(ctx) {
+	if s.isResearchMode(ctx) {
 		switch name {
 		case tools.EnterPlan, tools.CancelPlan, tools.ExecutePlan,
 			tools.Dispatch, tools.Agent, tools.Site, tools.Todo, tools.MCPCodeExec:

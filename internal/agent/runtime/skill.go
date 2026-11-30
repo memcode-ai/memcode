@@ -27,7 +27,7 @@ func (s *Session) useSkill(ctx context.Context, input json.RawMessage) toolResul
 		return errResult(err.Error())
 	}
 
-	if strings.TrimSpace(in.Install) != "" && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly || isResearchTurn(ctx)) {
+	if strings.TrimSpace(in.Install) != "" && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly || s.isResearchMode(ctx)) {
 		return errResult("denied: skill install is unavailable in read-only/analytical mode")
 	}
 	if q := strings.TrimSpace(in.Discover); q != "" {

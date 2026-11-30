@@ -736,6 +736,13 @@ func (s *appState) startTurn() {
 				// that this plan looked like it needed reviewing.
 				s.SetState(func() { s.planAutoStep = "" })
 				s.runAlwaysStep(step)
+			} else if s.w.sess.Researching() && res.State == runtime.TxCompleted && len(s.w.sess.PlanDeferredTitles()) > 0 {
+				// Research has no approval selector: if unrelated requests were parked while
+				// the research turn was running, exit research mode once synthesis completes
+				// and drain them as normal chat turns so they never inherit research state.
+				s.w.sess.ExitPlan(s.w.ctx, false)
+				s.refreshFooter()
+				s.drainPlanDeferred(runtime.ExitCancel)
 			}
 			// Run the promoted queued tx too. In yolo, Finish already promoted a follow-up
 			// queued during planning into the active slot, so planExecute's instruction
@@ -802,6 +809,15 @@ func (s *appState) classifyPlanGate(full string) {
 // again (re-classify against the new plan, never apply plan A's verdict to plan B);
 // a stale epoch with planning over → normal routing (the message must not strand).
 func (s *appState) finalizePlanGate(full string, related bool, title string, submitEpoch int) {
+	if !related && s.w.sess.Researching() && !s.busy() {
+		// Research mode has no Execute/Cancel selector: an unrelated request submitted
+		// while idle transitions out of research mode and runs as an ordinary turn so
+		// research restrictions never leak into unrelated work.
+		s.w.sess.ExitPlan(s.w.ctx, false)
+		s.refreshFooter()
+		s.route(s.sched.Accept(full, s.gateInput()))
+		return
+	}
 	gate := s.gateInput()
 	gate.PlanEpoch = submitEpoch
 	gate.Verdict = runtime.VerdictSeparate
@@ -813,7 +829,11 @@ func (s *appState) finalizePlanGate(full string, related bool, title string, sub
 		s.classifyPlanGate(full) // a different plan now — judge against it
 	case runtime.DecisionPlanDeferred:
 		s.w.sess.DeferWhilePlanning(full, title)
-		s.sysln("◇ separate — queued to run after the plan")
+		if s.w.sess.Researching() {
+			s.sysln("◇ separate — queued to run after research")
+		} else {
+			s.sysln("◇ separate — queued to run after the plan")
+		}
 	default:
 		s.route(d)
 	}
@@ -1165,7 +1185,9 @@ func (s *appState) modeLabel() string {
 	if s.w.sess.ReadOnlyChat() {
 		mode = "read-only"
 	}
-	if s.w.sess.Planning() {
+	if s.w.sess.Researching() {
+		mode = "research"
+	} else if s.w.sess.Planning() {
 		mode = "plan"
 		if s.w.sess.PlanYolo() {
 			mode = "plan+auto"
@@ -1179,6 +1201,9 @@ func (s *appState) modeLabel() string {
 // PURE session-state stop layered on top — entering/leaving it never touches config (see
 // setReadOnlyChat). Wrapping from read-only back to ask clears it and resets the mode.
 func (s *appState) cycleMode() {
+	if s.w.sess.Researching() {
+		s.w.sess.ExitPlan(s.w.ctx, false)
+	}
 	if s.w.sess.ReadOnlyChat() {
 		s.setReadOnlyChat(false)
 		s.setMode(permissions.ModeAsk)

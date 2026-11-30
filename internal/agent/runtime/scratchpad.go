@@ -50,8 +50,12 @@ func isResearchTurn(ctx context.Context) bool {
 	return v
 }
 
+func (s *Session) isResearchMode(ctx context.Context) bool {
+	return isResearchTurn(ctx) || (s != nil && s.planCtl.Researching())
+}
+
 func (s *Session) analysisPolicy(ctx context.Context) *AnalysisPolicy {
-	if isResearchTurn(ctx) {
+	if s.isResearchMode(ctx) {
 		p := ResearchPolicy
 		return &p
 	}
