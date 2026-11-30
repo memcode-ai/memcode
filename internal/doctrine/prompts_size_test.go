@@ -66,7 +66,7 @@ func TestDoctrineBudgets(t *testing.T) {
 		// after review, a model that PASTES the block. Its labels and run ids
 		// are internal plumbing; shown to a user they are unreadable noise, and
 		// nothing but this rule stops "mention it" being read as "print it".
-		"chat": 19_400, "exec": 17_200, "plan": 11_100, "apply": 13_900,
+		"chat": 19_400, "exec": 17_200, "plan": 11_100, "research": 11_100, "apply": 13_900,
 		"review": 2_400, "compact": 1_700, "distill": 1_600,
 		// task_shape is the largest judge on purpose: it makes THREE independent
 		// judgements (is this automatable, is there a causal reason it will

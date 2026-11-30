@@ -140,6 +140,14 @@ func (s *appState) runSlash(line string) (quit bool) {
 		s.sysln(s.w.sess.PolicySummary())
 	case "/plan":
 		s.planStart(args, false)
+	case "/research":
+		topic := strings.TrimSpace(args)
+		if topic == "" {
+			s.sysln("usage: /research <question>")
+			return false
+		}
+		s.w.sess.AnnounceResearch(topic)
+		s.route(s.sched.Accept(topic, runtime.GateInput{Research: true}))
 	case "/yolo":
 		s.planStart(args, true)
 	case "/cost", "/costp", "/costby":
@@ -435,14 +443,8 @@ func (s *appState) planStart(task string, yolo bool) {
 	} else {
 		s.w.sess.EnterPlan(s.w.ctx, runtime.WithTask(task))
 	}
-	label := "◆ plan  "
-	if yolo {
-		label = "◆ yolo  "
-	}
-	s.ectx.AppendTextLn([]ui.TextSpan{
-		{Text: label, Style: s.sty.info},
-		{Text: task, Style: s.sty.user},
-	})
+	s.w.sess.AnnouncePlan(yolo)
+	s.flushAppend()
 	s.ectx.AppendString("\n")
 	s.lastBlank = true
 	s.route(s.sched.Accept(task, runtime.GateInput{Internal: true}))

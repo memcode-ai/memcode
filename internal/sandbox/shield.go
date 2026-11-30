@@ -187,3 +187,18 @@ func WrapArgv(argv []string, p Policy) (string, bool) {
 	}
 	return Wrap("exec "+strings.Join(q, " "), p)
 }
+
+// ForAnalytical returns a Shield that additionally blocks common SSH/cloud/GPG
+// credential directories for analytical scratchpad execution.
+func ForAnalytical(root string) *Shield {
+	sh := ShieldFor(root)
+	if sh == nil {
+		sh = &Shield{}
+	}
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		for _, sub := range []string{".ssh", ".aws", ".gnupg"} {
+			sh.NoAccess = append(sh.NoAccess, filepath.Join(home, sub))
+		}
+	}
+	return sh
+}

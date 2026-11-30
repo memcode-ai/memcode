@@ -42,6 +42,11 @@ const (
 type Policy struct {
 	Mode Mode
 	Root string // repo root (Workspace mode's writable tree)
+	// Scratchpad is the session-scoped writable scratchpad directory for analytical modes.
+	Scratchpad string
+	// StrictScratchpad confines writes exclusively to Scratchpad (no broad /tmp or ~/.cache),
+	// hides host /tmp in bwrap via --tmpfs /tmp, and denies network.
+	StrictScratchpad bool
 	// DenyNetwork additionally cuts ALL network egress (Seatbelt deny network*,
 	// bwrap --unshare-net). Used by mcp_code_exec: with writes confined AND no
 	// network, generated code loses its exfiltration channel and can gate at
@@ -160,22 +165,36 @@ func writableExtras() []string {
 // deny writes, then re-allow the writable set.
 func seatbeltProfile(p Policy) string {
 	var allow []string
-	for _, path := range writableExtras() {
-		allow = append(allow, fmt.Sprintf("(subpath %q)", path))
-	}
-	if p.Mode == Workspace && p.Root != "" {
-		root := p.Root
-		if resolved, err := filepath.EvalSymlinks(root); err == nil {
-			root = resolved
+	if p.StrictScratchpad {
+		if p.Scratchpad != "" {
+			sp := p.Scratchpad
+			if resolved, err := filepath.EvalSymlinks(sp); err == nil {
+				sp = resolved
+			}
+			allow = append(allow, fmt.Sprintf("(subpath %q)", sp))
 		}
-		allow = append(allow, fmt.Sprintf("(subpath %q)", root))
+	} else {
+		for _, path := range writableExtras() {
+			allow = append(allow, fmt.Sprintf("(subpath %q)", path))
+		}
+		if p.Mode == Workspace && p.Root != "" {
+			root := p.Root
+			if resolved, err := filepath.EvalSymlinks(root); err == nil {
+				root = resolved
+			}
+			allow = append(allow, fmt.Sprintf("(subpath %q)", root))
+		}
 	}
 	profile := "(version 1)\n(allow default)"
-	if p.Mode != Off {
-		profile += "\n(deny file-write*)\n(allow file-write* " + strings.Join(allow, " ") + ")"
+	if p.Mode != Off || p.StrictScratchpad {
+		if len(allow) > 0 {
+			profile += "\n(deny file-write*)\n(allow file-write* " + strings.Join(allow, " ") + ")"
+		} else {
+			profile += "\n(deny file-write*)"
+		}
 	}
 	profile += p.Shield.seatbelt(p.Mode)
-	if p.DenyNetwork {
+	if p.DenyNetwork || p.StrictScratchpad {
 		// Last rule wins in SBPL: this overrides the (allow default) for every
 		// network operation. Inherited pipes are unaffected (they're fds, not
 		// sockets) — the mcp_code_exec bridge keeps working.
@@ -188,11 +207,11 @@ func seatbeltProfile(p Policy) string {
 // and caches (and the workspace, per policy) bound writable.
 func bwrapLine(bwrap, command string, p Policy) string {
 	rootBind := "--ro-bind"
-	if p.Mode == Off {
+	if p.Mode == Off && !p.StrictScratchpad {
 		rootBind = "--bind" // shield only: everything stays writable except what the shield protects
 	}
 	args := []string{shq(bwrap), rootBind, "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"}
-	if p.DenyNetwork {
+	if p.DenyNetwork || p.StrictScratchpad {
 		args = append(args, "--unshare-net") // isolated net namespace: loopback only, no egress
 	}
 	bindIfExists := func(path string) {
@@ -200,16 +219,27 @@ func bwrapLine(bwrap, command string, p Policy) string {
 			args = append(args, "--bind", shq(path), shq(path))
 		}
 	}
-	bindIfExists("/tmp")
-	if home, err := os.UserHomeDir(); err == nil {
-		bindIfExists(filepath.Join(home, ".cache"))
-	}
-	if p.Mode == Workspace && p.Root != "" {
-		root := p.Root
-		if resolved, err := filepath.EvalSymlinks(root); err == nil {
-			root = resolved
+	if p.StrictScratchpad {
+		args = append(args, "--tmpfs", "/tmp")
+		if p.Scratchpad != "" {
+			sp := p.Scratchpad
+			if resolved, err := filepath.EvalSymlinks(sp); err == nil {
+				sp = resolved
+			}
+			bindIfExists(sp)
 		}
-		bindIfExists(root)
+	} else {
+		bindIfExists("/tmp")
+		if home, err := os.UserHomeDir(); err == nil {
+			bindIfExists(filepath.Join(home, ".cache"))
+		}
+		if p.Mode == Workspace && p.Root != "" {
+			root := p.Root
+			if resolved, err := filepath.EvalSymlinks(root); err == nil {
+				root = resolved
+			}
+			bindIfExists(root)
+		}
 	}
 	args = append(args, p.Shield.bwrap(p.Mode)...)
 	args = append(args, "/bin/sh", "-c", shq(command))

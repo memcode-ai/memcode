@@ -186,6 +186,7 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 	case ActStartTurn:
 		s.last = now
 		tx := s.newTx(text, now, TxRunning)
+		tx.Research = gate.Research
 		tx.StartedAt = now
 		s.active = tx
 		return Decision{Kind: DecisionStarted, Tx: tx}
@@ -206,6 +207,7 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 	default: // ActQueue
 		s.last = now
 		tx := s.newTx(text, now, TxQueued)
+		tx.Research = gate.Research
 		tx.classified = gate.Internal // system text is never follow-up-classified against the active task
 		s.queue = append(s.queue, tx)
 		return Decision{Kind: DecisionQueued, Pos: len(s.queue), Tx: tx}

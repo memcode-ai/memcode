@@ -195,14 +195,16 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		// composes the plan doctrine AND routes as a plan turn — without this the next call
 		// goes out as a non-plan high-effort turn and the gateway escalates it to Opus. Done
 		// once (after the swap sys.mode == "plan"); finishPlan/reflectGate then see it too.
-		if s.planCtl.Planning() && sys.mode != "plan" {
-			sys = sys.withMode("plan")
-		}
-		if s.planCtl.Planning() && iterations >= maxIterations {
-			// Runaway backstop — reflect once (gather user-only forks) then finish; no
-			// more research rounds on a pathological loop.
-			refl := s.reflectGate(ctx, *messages, &committedOut)
-			return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl)
+		if pol := s.analysisPolicy(ctx); pol != nil {
+			if sys.mode != pol.Mode {
+				sys = sys.withMode(pol.Mode)
+			}
+			if iterations >= maxIterations {
+				// Runaway backstop — reflect once (gather user-only forks) then finish; no
+				// more research rounds on a pathological loop.
+				refl := s.reflectGate(ctx, *messages, &committedOut, pol.ReflectionMode)
+				return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl, pol)
+			}
 		}
 		// Thinking depth is the user's choice (/effort), the same on every turn
 		// and in plan mode. Nothing raises it on its own: not a hard-looking
@@ -217,7 +219,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			maxTok = planMaxTokens
 		}
 		resp, err := s.complete(ctx, s.purpose, sys.request(wire.Request{
-			Messages: *messages, Tools: s.toolDefs(),
+			Messages: *messages, Tools: s.toolDefsFor(ctx),
 			Effort: eff, MaxTokens: maxTok,
 			BillingLane: s.turnBillingLane(), // "" normally; "credits" after an explicit BYOK-failure consent
 			LaneBypass:  s.turn.laneBypass,   // "" normally; "gateway" after a consented lane-exhaustion fallback
@@ -343,7 +345,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			}
 		}
 		if len(uses) == 0 {
-			if !s.planCtl.Planning() {
+			if s.analysisPolicy(ctx) == nil {
 				// CONTRACT CONTINUATION (apply): an approved plan's completion is a STATE the
 				// runtime owns — every contract step done, or an explicit stop put to the user
 				// via ask_user — never an inference from the model pausing for prose. A no-tool
@@ -431,15 +433,22 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// it can't write (→ escalation). No arbitrary round cap; the loop's runaway guard
 			// (maxIterations, above — plan mode hard-stops there) is the sole backstop against
 			// a model that never converges.
-			refl := s.reflectGate(ctx, *messages, &committedOut)
+			pol := s.analysisPolicy(ctx)
+			refl := s.reflectGate(ctx, *messages, &committedOut, pol.ReflectionMode)
 			if refl.wantsMoreResearch() {
-				round := s.planCtl.NoteReflect()
+				var round int
+				if s.planCtl.Planning() {
+					round = s.planCtl.NoteReflect()
+				} else {
+					s.turn.researchReflectRounds++
+					round = s.turn.researchReflectRounds
+				}
 				s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ reflecting — gathering more before planning (round %d)", round)))
 				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
 				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: refl.researchNudge()}}})
 				continue
 			}
-			return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl)
+			return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl, pol)
 		}
 		*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
 		// Read-only calls in this turn run concurrently; mutating ones stay serial.
@@ -623,8 +632,11 @@ var reflectionTool = wire.ToolDef{
 
 // reflectGate runs the structured executive reflection. Best-effort: on any error or
 // undecodable output it returns a "synthesize" decision so planning never stalls.
-func (s *Session) reflectGate(ctx context.Context, messages []wire.Message, committedOut *int) reflection {
-	resp, err := s.complete(ctx, llm.Reflect, promptSpec{mode: "reflect"}.request(wire.Request{
+func (s *Session) reflectGate(ctx context.Context, messages []wire.Message, committedOut *int, reflectMode string) reflection {
+	if reflectMode == "" {
+		reflectMode = "reflect"
+	}
+	resp, err := s.complete(ctx, llm.Reflect, promptSpec{mode: reflectMode}.request(wire.Request{
 		Messages: messages, MaxTokens: 1024,
 		Tools:      []wire.ToolDef{reflectionTool},
 		ToolChoice: reflectionTool.Name,
@@ -837,7 +849,7 @@ func stripToolBlocks(msgs []wire.Message) []wire.Message {
 // plus any non-blocking risks into the synthesis system prompt, then synthesize the
 // plan on the planner model. Forks are resolved BEFORE synthesis, never re-raised.
 // Under yolo, HITL questions are auto-resolved as assumptions instead of asking.
-func (s *Session) finishPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations int, refl reflection) (int, bool, error) {
+func (s *Session) finishPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations int, refl reflection, pol *AnalysisPolicy) (int, bool, error) {
 	var decisions string
 	if s.planCtl.Yolo() {
 		decisions = s.autoResolveUnknowns(ctx, refl)
@@ -992,7 +1004,9 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 	// so plainly instead of leaving a silently-truncated artifact (what "• **Adaptive-th"
 	// looked like before the cap bump).
 	if resp.StopReason == "max_tokens" {
-		s.printf("\n%s\n", metaStyle.Render("(plan hit the output cap and may be truncated — /revise \"continue the plan\" to finish it)"))
+		if pol := s.analysisPolicy(ctx); pol == nil || pol.ExecutionApproval {
+			s.printf("\n%s\n", metaStyle.Render("(plan hit the output cap and may be truncated — /revise \"continue the plan\" to finish it)"))
+		}
 	}
 	*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
 	// A plan actually landed (not interrupted before synthesis) — Present moves the machine
@@ -1001,7 +1015,7 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 	// isn't actually ready. The pin guard
 	// (only a plan-SHAPED synthesis replaces the contract — the clobber bug) lives inside
 	// Present; Effects.SavePlan fires the durable copy only when the pin was replaced.
-	if plan != "" {
+	if pol := s.analysisPolicy(ctx); plan != "" && (pol == nil || pol.ExecutionApproval) {
 		eff, _ := s.planCtl.Present(plan)
 		s.applyPlanEffects(ctx, eff)
 	}
@@ -1025,7 +1039,7 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 	// model, which is the same model either way, so there is nothing to keep in
 	// sync.
 	for ; *iterations <= maxIterations; (*iterations)++ {
-		req := wire.Request{Messages: *messages, Tools: s.toolDefs(), Effort: s.effortOverride, MaxTokens: planMaxTokens}
+		req := wire.Request{Messages: *messages, Tools: s.toolDefsFor(ctx), Effort: s.effortOverride, MaxTokens: planMaxTokens}
 		var err error
 		resp, err = s.complete(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), *committedOut, false) // stream
 		if err != nil {

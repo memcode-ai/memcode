@@ -174,10 +174,8 @@ func (s *Session) compactWouldHelp(est int) bool {
 // the entire raw research transcript. The findings the plan is built from live in the prose, which is
 // untouched. Keep-count scales with the budget like every other eviction site.
 func (s *Session) offloadResearchForSynthesis(messages *[]wire.Message) {
-	if n := compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()),
-		compaction.EvictOpts{Pinned: s.pinnedPredicate()}); n > 0 {
-		s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⊙ offloaded %d stale research output(s) before synthesis (re-readable on demand)", n)))
-	}
+	compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()),
+		compaction.EvictOpts{Pinned: s.pinnedPredicate()})
 }
 
 // compactBudgetPct is the fraction of the cheap lane's input budget that compaction

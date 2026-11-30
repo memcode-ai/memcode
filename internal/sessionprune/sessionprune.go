@@ -68,6 +68,9 @@ type Info struct {
 
 func sessionsDir(root string) string    { return filepath.Join(statedir.For(root), "sessions") }
 func checkpointsDir(root string) string { return filepath.Join(statedir.For(root), "checkpoints") }
+func scratchpadDir(root, id string) string {
+	return filepath.Join(os.TempDir(), "memcode", filepath.Base(statedir.For(root)), id, "scratchpad")
+}
 
 // MarkLive records that this process has session id open, and returns the
 // function that clears the mark. Best-effort: without a mark the session is
@@ -232,7 +235,7 @@ func Delete(ctx context.Context, root string, st store.Store, ids ...string) (Re
 		del = append(del, id)
 	}
 	for _, id := range del {
-		for _, p := range []string{filepath.Join(sessionsDir(root), id), filepath.Join(checkpointsDir(root), id)} {
+		for _, p := range []string{filepath.Join(sessionsDir(root), id), filepath.Join(checkpointsDir(root), id), scratchpadDir(root, id)} {
 			if _, err := os.Lstat(p); err != nil {
 				continue
 			}

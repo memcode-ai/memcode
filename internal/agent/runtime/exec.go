@@ -264,7 +264,14 @@ func (s *Session) dispatch(ctx context.Context, u wire.Block) toolResult {
 	// is somehow proposed (they aren't advertised — see toolDefs). Bash is the
 	// exception: it's the gated inspect shell (read-only commands run, mutating ones
 	// are gated/rejected per-command in bash()).
-	if (s.readOnly || s.planCtl.Planning() || s.chatReadOnly) && isMutatingTool(u.Name) && u.Name != tools.Bash {
+	if isResearchTurn(ctx) {
+		switch u.Name {
+		case tools.EnterPlan, tools.CancelPlan, tools.ExecutePlan,
+			tools.Dispatch, tools.Agent, tools.Site, tools.Todo, tools.MCPCodeExec:
+			return errResult("denied: " + u.Name + " is unavailable in /research mode")
+		}
+	}
+	if (s.readOnly || s.chatReadOnly) && isMutatingTool(u.Name) && u.Name != tools.Bash {
 		who := "read-only explorer"
 		switch {
 		case s.planCtl.Planning():
@@ -461,8 +468,18 @@ func (s *Session) enterPlanTool(ctx context.Context, in json.RawMessage) toolRes
 		opts = append(opts, WithYolo())
 	}
 	s.EnterPlan(ctx, opts...)
-	s.toolLine(true, "Plan", "", "entering plan mode", false)
+	s.AnnouncePlan(p.Yolo)
 	return textResult("Entered plan mode. Research the task with read-only tools, ASK the user clarifying questions on any decision-blocking fork, then present a concrete step-by-step plan. Do NOT edit or execute — the user approves the plan before anything runs.")
+}
+
+// AnnouncePlan prints the standard ⏺ Plan tool-marker line for both /plan
+// (slash command) and enter_plan (tool call).
+func (s *Session) AnnouncePlan(yolo bool) {
+	status := "entering plan mode"
+	if yolo {
+		status = "entering yolo mode"
+	}
+	s.toolLine(true, "Plan", "", status, false)
 }
 
 // cancelPlanTool CANCELS plan mode on the user's behalf (they changed their mind / want out). Cancel
@@ -903,6 +920,31 @@ func (s *Session) toolDefs() []wire.ToolDef {
 //   - explorers (read-only sub-agents): research tools + the bash inspect shell only.
 //   - plan mode: research tools + bash + explore + ask_user + web_search/fetch.
 //   - normal mode: everything, including explore.
+func (s *Session) toolDefsFor(ctx context.Context) []wire.ToolDef {
+	defs := s.toolDefs()
+	if !isResearchTurn(ctx) {
+		return defs
+	}
+	out := make([]wire.ToolDef, 0, len(defs))
+	for _, d := range defs {
+		if s.allowToolIn(ctx, d.Name) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+func (s *Session) allowToolIn(ctx context.Context, name string) bool {
+	if isResearchTurn(ctx) {
+		switch name {
+		case tools.EnterPlan, tools.CancelPlan, tools.ExecutePlan,
+			tools.Dispatch, tools.Agent, tools.Site, tools.Todo, tools.MCPCodeExec:
+			return false
+		}
+	}
+	return s.allowTool(name)
+}
+
 func (s *Session) allowTool(name string) bool {
 	// The agent's tool policy (agents.<name>.toolsets / disabled_toolsets) is
 	// the outermost filter: a tool outside it is never advertised. The risk
@@ -1478,6 +1520,27 @@ func (s *Session) editFile(ctx context.Context, input json.RawMessage) toolResul
 	if err := json.Unmarshal(input, &in); err != nil {
 		return errResult(err.Error())
 	}
+	if pol := s.analysisPolicy(ctx); pol != nil && pol.AllowScratchpad {
+		sp, err := s.ScratchpadDir()
+		if err != nil {
+			return errResult(err.Error())
+		}
+		abs, err := resolveScratchpadPath(sp, in.Path)
+		if err != nil {
+			return errResult("analytical mode only allows edits inside $MEMCODE_SCRATCHPAD: " + err.Error())
+		}
+		rel, err := filepath.Rel(sp, abs)
+		if err != nil {
+			return errResult(err.Error())
+		}
+		res, err := edit.Apply(ctx, sp, rel, in.OldString, in.NewString, in.ReplaceAll)
+		if err != nil {
+			return errResult(err.Error())
+		}
+		_ = res
+		s.toolLine(true, "Edit", rel, "scratchpad", false)
+		return textResult(fmt.Sprintf("edited %s (scratchpad)", rel))
+	}
 	// Resolve to a root-relative path ONCE (safeJoin validates + canonicalizes): edit.Apply
 	// joins its path argument under root itself, so passing a raw ABSOLUTE in-root path
 	// through would double-join it into /repo/repo/foo.go.
@@ -1605,6 +1668,31 @@ func (s *Session) applyPatch(ctx context.Context, input json.RawMessage) toolRes
 	}
 	if len(in.Edits) == 0 {
 		return errResult("apply_patch needs a non-empty `edits` array.")
+	}
+	if pol := s.analysisPolicy(ctx); pol != nil && pol.AllowScratchpad {
+		sp, err := s.ScratchpadDir()
+		if err != nil {
+			return errResult(err.Error())
+		}
+		rels := make([]string, len(in.Edits))
+		for i, e := range in.Edits {
+			abs, err := resolveScratchpadPath(sp, e.Path)
+			if err != nil {
+				return errResult("apply_patch: analytical mode only allows edits inside $MEMCODE_SCRATCHPAD: " + err.Error())
+			}
+			rel, err := filepath.Rel(sp, abs)
+			if err != nil {
+				return errResult(err.Error())
+			}
+			rels[i] = rel
+		}
+		for i, e := range in.Edits {
+			if _, err := edit.Apply(ctx, sp, rels[i], e.OldString, e.NewString, e.ReplaceAll); err != nil {
+				return errResult("apply_patch: " + err.Error())
+			}
+		}
+		s.toolLine(true, "Patch", fmt.Sprintf("%d files (scratchpad)", len(in.Edits)), strings.Join(dedupePaths(rels), ", "), false)
+		return textResult(fmt.Sprintf("applied %d edits in scratchpad", len(in.Edits)))
 	}
 
 	// Risk is the MAX across the edits: a self-heal turn weakening any existing test
@@ -1858,6 +1946,50 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 	// the user-visible command.
 	execCommand := command
 	sandboxed := false
+	if pol := s.analysisPolicy(ctx); pol != nil {
+		if background || outside {
+			return errResult("analytical mode (plan/research) does not allow background or outside-sandbox bash execution")
+		}
+		sp, err := s.ScratchpadDir()
+		if err != nil {
+			return errResult(err.Error())
+		}
+		spPolicy := sandbox.Policy{
+			Mode:             sandbox.ReadOnly,
+			Root:             s.root,
+			Scratchpad:       sp,
+			StrictScratchpad: true,
+			DenyNetwork:      true,
+			Shield:           sandbox.ForAnalytical(s.root),
+		}
+		wrapped, ok := sandbox.Wrap(command, spPolicy)
+		if !ok {
+			return errResult("analytical bash requires an OS sandbox (sandbox-exec or bwrap); refusing unwrapped execution")
+		}
+		execCommand, sandboxed = wrapped, true
+		runCtx, cancel := context.WithTimeout(ctx, bashTimeout)
+		defer cancel()
+		c := exec.CommandContext(runCtx, "/bin/sh", "-c", execCommand)
+		c.Dir = dir
+		c.Env = sanitizedAnalyticalEnv(sp)
+		out, err := c.CombinedOutput()
+		exitCode := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				exitCode = ee.ExitCode()
+			} else {
+				exitCode = 1
+			}
+		}
+		safe := s.redactor.Redact(command)
+		s.logShell(command, string(out), exitCode)
+		s.toolLine(exitCode == 0, "Bash", safe, fmt.Sprintf("exit %d", exitCode), false)
+		s.flushAllowNote()
+		if exitCode != 0 {
+			return errResult(fmt.Sprintf("exit %d\n%s", exitCode, string(out)))
+		}
+		return textResult(string(out))
+	}
 	if !outside {
 		if wrapped, ok := sandbox.Wrap(command, sandbox.PolicyFor(s.readOnly, s.root)); ok {
 			execCommand, sandboxed = wrapped, true

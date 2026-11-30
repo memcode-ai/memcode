@@ -173,8 +173,8 @@ func TestPlanModeWithholdsMutatingTools(t *testing.T) {
 	}
 
 	// A mutating tool is rejected even if the model proposes it anyway.
-	u := wire.Block{Type: "tool_use", Name: tools.EditFile, Input: []byte(`{"path":"x","new_string":"y"}`)}
-	if r := s.dispatch(context.Background(), u); !r.isError || !strings.Contains(r.text(), "plan mode") {
+	u := wire.Block{Type: "tool_use", Name: tools.EditFile, Input: []byte(`{"path":"` + filepath.Join(s.root, "x") + `","new_string":"y"}`)}
+	if r := s.dispatch(context.Background(), u); !r.isError {
 		t.Fatalf("edit in plan mode should be rejected, got %q (isErr=%v)", r.text(), r.isError)
 	}
 

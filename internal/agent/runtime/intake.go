@@ -62,6 +62,9 @@ type GateInput struct {
 	// the background follow-up classifier never judges system text against the active
 	// task (folding "Begin implementing the approved plan" as a steer broke the apply).
 	Internal bool
+	// Research marks a /research turn: request-scoped analytical mode that
+	// bypasses the plan gate and runs without mutating Session state.
+	Research bool
 }
 
 // RouteAction is the single vocabulary for what happens to an incoming message.
@@ -81,7 +84,7 @@ const (
 // the plan gate outranks everything except an explicit steer; busy-collision outranks
 // starting a turn; coalescing is only ever a queue refinement.
 func decideIntake(route input.Route, g GateInput, hasActive bool, queueDepth int, last, now time.Time) RouteAction {
-	if g.Phase.Planning() && route != input.Steer {
+	if g.Phase.Planning() && !g.Research && route != input.Steer {
 		switch {
 		case g.Verdict == VerdictNone:
 			return ActAwaitVerdict

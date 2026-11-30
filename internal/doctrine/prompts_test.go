@@ -44,8 +44,8 @@ func normalizeToday(t *testing.T, volatile string) string {
 // TestComposeAllModes: every mode on the surface composes; the surface is
 // explicit (unknown modes error); needsRoot modes demand facts.root.
 func TestComposeAllModes(t *testing.T) {
-	if len(codeModes) != 25 {
-		t.Fatalf("codeModes has %d modes, want 25 — update the parity/compose tests with the surface", len(codeModes))
+	if len(codeModes) != 27 {
+		t.Fatalf("codeModes has %d modes, want 27 — update the parity/compose tests with the surface", len(codeModes))
 	}
 	for mode := range codeModes {
 		stable, volatile, err := Compose(mode, factsFull(), "turn-scoped extra", "glm-5p2", false)

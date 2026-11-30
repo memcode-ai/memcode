@@ -8,19 +8,20 @@ package runtime
 // turnEffort / turnHighRisk are NOT here — they're turn INPUTS computed by the caller (chat/Run)
 // BEFORE the loop runs, so they live on Session; turnState holds only what runLoop owns + resets.
 type turnState struct {
-	healRounds     int             // completion-gate fix nudges issued this turn (bounded)
-	stallRounds    int             // empty-turn-with-pending-work resume nudges this turn (bounded)
-	applyConts     int             // NO-PROGRESS apply continuations since the todo state last changed (bounded; progress resets)
-	lastTodoSig    string          // todo-state fingerprint at the last apply continuation (progress detector)
-	toolLeakRounds int             // re-prompts after a tool call leaked as TEXT this turn (bounded; see toolleak.go)
-	gather         *gatherState    // per-turn read-only-gathering budget + repetition tracker (gather.go)
-	editedPaths    map[string]bool // files edited this turn (for the completion gate)
-	servedLine     string          // last printed "⇄ served by …" line — dedup once/turn
-	interrupted    bool            // the user chose to STOP this turn (Esc / "No, stop") — end after this batch
-	redirected     bool            // the user denied an action and typed a redirection — skip the sibling tool calls but CONTINUE so the model reads the feedback and responds
-	firstBreak     string          // the FIRST broken-edit nudge this turn — the failure evidence for lesson distillation
-	lessonDone     bool            // a lesson was already distilled this turn (fire once)
-	taskShapeDone  bool            // the task-shape observation already fired this turn
+	healRounds            int             // completion-gate fix nudges issued this turn (bounded)
+	stallRounds           int             // empty-turn-with-pending-work resume nudges this turn (bounded)
+	researchReflectRounds int             // reflection rounds on a /research turn
+	applyConts            int             // NO-PROGRESS apply continuations since the todo state last changed (bounded; progress resets)
+	lastTodoSig           string          // todo-state fingerprint at the last apply continuation (progress detector)
+	toolLeakRounds        int             // re-prompts after a tool call leaked as TEXT this turn (bounded; see toolleak.go)
+	gather                *gatherState    // per-turn read-only-gathering budget + repetition tracker (gather.go)
+	editedPaths           map[string]bool // files edited this turn (for the completion gate)
+	servedLine            string          // last printed "⇄ served by …" line — dedup once/turn
+	interrupted           bool            // the user chose to STOP this turn (Esc / "No, stop") — end after this batch
+	redirected            bool            // the user denied an action and typed a redirection — skip the sibling tool calls but CONTINUE so the model reads the feedback and responds
+	firstBreak            string          // the FIRST broken-edit nudge this turn — the failure evidence for lesson distillation
+	lessonDone            bool            // a lesson was already distilled this turn (fire once)
+	taskShapeDone         bool            // the task-shape observation already fired this turn
 	// assistantText is the last thing the MODEL said this turn, and spoke says
 	// whether it said anything at all. Kept per-turn, unlike Session.lastText,
 	// which persists across turns: a protocol consumer asking "what did this

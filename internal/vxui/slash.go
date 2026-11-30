@@ -28,6 +28,7 @@ var slashCommands = []slashCmd{
 	{"/kill", "kill a background job", true},
 	{"/status", "session status line", true},
 	{"/plan", "plan mode", false},
+	{"/research", "deep read-only analysis (repo + web + scratchpad)", false},
 	{"/yolo", "plan + auto-execute", false},
 	{"/dispatch", "dispatch a hands-off sub-agent", false},
 	{"/agents", "list dispatched sub-agents (or /agents stop <id>)", true},

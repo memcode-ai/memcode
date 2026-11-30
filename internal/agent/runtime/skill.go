@@ -27,7 +27,9 @@ func (s *Session) useSkill(ctx context.Context, input json.RawMessage) toolResul
 		return errResult(err.Error())
 	}
 
-	// DISCOVER: search the remote skills.sh catalog. Read-only — never gated (no install yet).
+	if strings.TrimSpace(in.Install) != "" && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly || isResearchTurn(ctx)) {
+		return errResult("denied: skill install is unavailable in read-only/analytical mode")
+	}
 	if q := strings.TrimSpace(in.Discover); q != "" {
 		dctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()

@@ -459,7 +459,15 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	if nudge := s.scriptNudge(b.Text); nudge != "" { // request names a saved script → point right at it
 		base = base.withExtra(nudge)
 	}
-	if _, _, err := s.runLoop(ctx, s.roomSpec(base), &st.messages); err != nil {
+	if pol := s.analysisPolicy(ctx); pol != nil {
+		base = base.withMode(pol.Mode)
+		if sp, err := s.ScratchpadDir(); err == nil {
+			base = base.withExtra("[scratchpad: " + sp + "]")
+		}
+	} else {
+		base = s.roomSpec(base)
+	}
+	if _, _, err := s.runLoop(ctx, base, &st.messages); err != nil {
 		s.lastErr = err
 		s.printTurnError(ctx, err)
 	}
@@ -515,6 +523,9 @@ func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transac
 	if dec.Route == input.Shell {
 		s.runShell(ctx, dec.Bundle.Text)
 		return
+	}
+	if tx.Research {
+		ctx = withResearchTurn(ctx)
 	}
 	s.scoreTurn(ctx, dec.Bundle.Text)
 	s.runTurn(ctx, st, dec.Bundle)

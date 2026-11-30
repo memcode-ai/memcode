@@ -41,7 +41,7 @@ func (s *Session) websitesTool(ctx context.Context, input json.RawMessage) toolR
 	// Plan mode and read-only sub-agents research; they don't mutate a live site — check
 	// this BEFORE the account check so the Read Only denial always wins, with or without a
 	// login token (the read-only actions are exempt, same split as artifactTool).
-	if risk > permissions.Safe && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly) {
+	if risk > permissions.Safe && (s.readOnly || s.planCtl.Planning() || s.chatReadOnly || isResearchTurn(ctx)) {
 		return errResult("denied: websites " + in.Action + " isn't available while planning/read-only — the read-only actions are, changes wait for execution")
 	}
 	if risk >= permissions.Dangerous && s.sharedAudience {

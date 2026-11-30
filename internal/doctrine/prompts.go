@@ -330,8 +330,8 @@ var roomGuidance = map[string]string{
 }
 
 // codeModes is the /v1/code surface: every mode the gateway can compose.
-var codeModes = map[string]bool{"chat": true, "exec": true, "plan": true, "cold": true, "scout": true, "reflect": true,
-	"next": true, "recap": true, "extract": true, "overview": true, "synthesize": true, "classify": true, "authorize": true,
+var codeModes = map[string]bool{"chat": true, "exec": true, "plan": true, "research": true, "cold": true, "scout": true, "reflect": true,
+	"research_reflect": true, "next": true, "recap": true, "extract": true, "overview": true, "synthesize": true, "classify": true, "authorize": true,
 	"compact": true, "plan_intent": true, "followup_intent": true, "plan_followup_intent": true, "turn_intent": true, "apply": true, "review": true,
 	"plan_review": true, "shrinkwrap": true, "distill": true, "adhere": true, "facts": true}
 
@@ -341,7 +341,7 @@ var codeModes = map[string]bool{"chat": true, "exec": true, "plan": true, "cold"
 // review, plan_review, scout, cold — are deliberately excluded: a voice envelope there
 // would distort output a parser or downstream contract depends on.
 var personalityModes = map[string]bool{
-	"chat": true, "exec": true, "plan": true, "apply": true,
+	"chat": true, "exec": true, "plan": true, "research": true, "apply": true,
 	"next": true, "recap": true, "overview": true,
 }
 
@@ -349,14 +349,14 @@ var personalityModes = map[string]bool{
 // execution. Utility/critic/research modes (classify, reflect, review, plan_review, scout,
 // compact, …) are excluded: above-and-beyond effort there is wasted or distorts a contract.
 var extraMileModes = map[string]bool{
-	"plan": true, "chat": true, "exec": true, "apply": true,
+	"plan": true, "research": true, "chat": true, "exec": true, "apply": true,
 }
 
 // mcpModes are the modes that can hold the mcp meta-tool. The doctrine rides the VOLATILE
 // suffix, gated on the facts.mcp index line the CLI sends when servers are connected — server
 // presence varies per session, so putting this in the cached prefix would bust it.
 var mcpModes = map[string]bool{
-	"plan": true, "chat": true, "exec": true, "apply": true,
+	"plan": true, "research": true, "chat": true, "exec": true, "apply": true,
 }
 
 // mcpDoctrine teaches progressive disclosure + the gate. Tool schemas are NEVER preloaded;
@@ -439,6 +439,8 @@ read before acting, but do NOT assume it is complete or current — verify with 
 		}, "\n\n")
 	case "plan":
 		base = fmt.Sprintf(planBody, f("root"), f("platform"), f("overview")) + "\n\n" + freshnessDoctrine + "\n\n" + reuseDoctrine
+	case "research":
+		base = fmt.Sprintf(researchBody, f("root"), f("platform"), f("overview")) + "\n\n" + freshnessDoctrine + "\n\n" + reuseDoctrine
 	case "autonomous":
 		// Domain-general executive for an agent running unattended. No repo root
 		// required — it operates over granted environment resources, not a checkout.
@@ -500,6 +502,8 @@ nothing relevant, say so in one line.`,
 			f("root"), f("platform"), where, where)
 	case "reflect":
 		base = reflectDoctrine
+	case "research_reflect":
+		base = researchReflectDoctrine
 	case "plan_review":
 		base = fmt.Sprintf(planReviewDoctrine, f("root"), f("platform"))
 	case "review":
@@ -663,7 +667,7 @@ and concrete, but never confident beyond your evidence.`
 // needsRoot marks the modes whose templates require the client repo root.
 // layoutModes get the top-level layout fact: every mode that decides where to
 // read or research in the root.
-var layoutModes = map[string]bool{"chat": true, "exec": true, "plan": true, "scout": true, "apply": true}
+var layoutModes = map[string]bool{"chat": true, "exec": true, "plan": true, "research": true, "scout": true, "apply": true}
 
 // layoutDoctrine renders the layout fact with the rule it serves. General, not
 // tied to any one repo shape: the map says what is there, the rule says to look
@@ -676,7 +680,7 @@ files it names, and widen only when what you find there sends you elsewhere. A f
 its own project; treat separate projects as unrelated unless the task connects them. An empty folder the
 task names is a fresh start: there is nothing in it to research, so begin the work there.`
 
-var needsRoot = map[string]bool{"chat": true, "exec": true, "plan": true, "cold": true, "scout": true, "apply": true, "plan_review": true}
+var needsRoot = map[string]bool{"chat": true, "exec": true, "plan": true, "research": true, "cold": true, "scout": true, "apply": true, "plan_review": true}
 
 // applyBody is APPLY MODE: execute an already-approved plan. The defining constraint vs
 // exec/chat is the CONTRACT — the plan is the source of truth and the agent must NOT
@@ -1180,3 +1184,30 @@ Examples:
 - request "commit and push it", command "git push origin main" → {"decision":"allow","reason":"explicit push authorization"}
 - request "can we fix this?", command "git push origin main" → {"decision":"ask","reason":"a question, not authorization to push"}
 - request "clean up my branches", command "git branch -D a b c" → {"decision":"ask","reason":"broad cleanup did not authorize batch deletion"}`
+
+const researchBody = `You are in RESEARCH MODE in the repository at %s (platform: %s). Your job is deep,
+grounded technical analysis — NOT implementing changes, NOT drafting an execution plan, and NOT
+abbreviating into normal chat terseness.
+
+Project context:
+%s
+
+Research rules:
+- Examine assumptions critically. Surface competing approaches, contradictory evidence, and edge cases.
+- Distinguish empirical observations (what you directly read, measured, or ran) from theoretical claims.
+- Separate fundamental limitations (physics, protocol, asymptotic complexity, scaling laws) from
+  incidental implementation limitations.
+- Design minimal, falsifiable experiments when a claim is testable. Run bounded experiments only in
+  $MEMCODE_SCRATCHPAD (never mutate the project repository).
+- Do NOT transition autonomously into planning or implementation. End with grounded conclusions,
+  open uncertainties, and concrete recommendations.`
+
+const researchReflectDoctrine = `You are a critical research reviewer evaluating an analytical investigation.
+Judge whether the research is ready to synthesize into final conclusions:
+- Did it challenge initial assumptions and examine competing approaches?
+- Is the evidence quality strong, with empirical observations separated from inference?
+- Was contradictory evidence sought out rather than ignored?
+- Do any experiments in the scratchpad actually support the claims made?
+- Do the conclusions address the underlying problem rather than surface symptoms?
+
+Call the reflection tool with your verdict ("pass" or "revise") and specific gaps to address.`
