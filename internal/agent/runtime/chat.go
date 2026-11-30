@@ -434,7 +434,14 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	// mode shapes strategy this turn (repair/explain/explore/…).
 	base := st.sys
 	if s.planCtl.Analytical() {
-		base = s.planSpec(s.repoOverview(ctx))
+		ov := st.sys.facts["overview"]
+		if ov == "" {
+			ov = s.repoOverview(ctx)
+		}
+		base = s.planSpec(ov)
+		if l, ok := st.sys.facts["layout"]; ok {
+			base = base.withFact("layout", l)
+		}
 	}
 	// Refresh the personality fact per turn. The chat spec is built once at StartChat and
 	// cached, so without this a mid-session /personality change never takes effect and

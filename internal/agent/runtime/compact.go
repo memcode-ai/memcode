@@ -123,7 +123,7 @@ func (s *Session) pinnedPredicate() func(string) bool {
 // call, adjacency-safe (payload→pointer swap only). No-op in plan mode (research
 // stays raw for synthesis; see offloadResearchForSynthesis).
 func (s *Session) evictOnTurnStart(messages *[]wire.Message) {
-	if s.planCtl.Planning() || compaction.EstimateTokens(*messages) <= s.earlyEvictTrigger() {
+	if s.planCtl.Analytical() || compaction.EstimateTokens(*messages) <= s.earlyEvictTrigger() {
 		return
 	}
 	if n := compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()),
@@ -136,11 +136,11 @@ func (s *Session) evictOnTurnStart(messages *[]wire.Message) {
 // tool_results, before the next model call). First it elides stale tool_result content
 // (cheap, no model call, adjacency-safe); if still over budget, it compacts the older
 // turns. This is what stops a 40-tool-call turn from ballooning to millions of tokens and
-// degrading into an empty response. No-op in plan mode (research is the raw material for
-// synthesis) or when compaction is disabled.
+// degrading into an empty response. No-op in analytical mode (plan/research history is the
+// raw material for synthesis) or when compaction is disabled.
 func (s *Session) manageInTurnContext(ctx context.Context, messages *[]wire.Message) {
 	budget := s.compactBudget()
-	if s.planCtl.Planning() || budget <= 0 || compaction.EstimateTokens(*messages) <= budget {
+	if s.planCtl.Analytical() || budget <= 0 || compaction.EstimateTokens(*messages) <= budget {
 		return
 	}
 	if n := compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(budget),
@@ -239,7 +239,7 @@ func envInt(name string) int {
 // exempt: its research history is the raw material for synthesis. Best-effort — any
 // failure leaves the history untouched.
 func (s *Session) compactIfNeeded(ctx context.Context, st *ChatState) {
-	if s.planCtl.Planning() || s.compactBudget() <= 0 {
+	if s.planCtl.Analytical() || s.compactBudget() <= 0 {
 		return
 	}
 	est := compaction.EstimateTokens(st.messages)

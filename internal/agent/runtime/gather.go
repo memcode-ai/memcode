@@ -59,7 +59,7 @@ func (s *Session) gatherMode() (mode string, budget int) {
 // planActiveOrApplying is a nil-safe check for plan-mode state — tests that construct
 // Session{} directly (without going through New) have a nil planCtl.
 func (s *Session) planActiveOrApplying() bool {
-	return s.planCtl != nil && (s.planCtl.IsApplying() || s.planCtl.Planning())
+	return s.planCtl != nil && (s.planCtl.IsApplying() || s.planCtl.Analytical())
 }
 
 // gatherBudget is the mode-aware read-only-gathering ceiling — now purely the over_budget

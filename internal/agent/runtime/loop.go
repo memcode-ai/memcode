@@ -235,7 +235,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// 1M). Compact HARD at this safe boundary — the last model call didn't append
 			// anything, so *messages still ends on a complete turn — and retry. Bounded so
 			// an irreducible prompt fails cleanly.
-			if errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries && !s.planCtl.Planning() {
+			if errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries && !s.planCtl.Analytical() {
 				overflowRetries++
 				if line, ok := s.compactMessages(ctx, messages, compactKeepRecentOnOverflow, false); ok {
 					s.printf("%s\n", metaStyle.Render("  ⊙ context overflow — "+line+"; retrying"))

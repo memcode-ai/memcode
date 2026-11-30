@@ -473,3 +473,51 @@ func TestResearchModeContinuityAndTransitions(t *testing.T) {
 		t.Fatal("after ExitPlan, session must not retain analytical state")
 	}
 }
+
+func TestResearchModePreservesPromptCacheAndSkipsMidTurnEviction(t *testing.T) {
+	t.Setenv("MEMCODE_COMPACT_BUDGET", "1000")
+	ctx := context.Background()
+	root := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	s := newSess(st, captureProviderNil{}, root, "ask", permissions.ModeAsk, io.Discard)
+	s.EnterResearch(ctx, "investigate cache stability")
+
+	// 1. Mid-turn and turn-start eviction must be a no-op in research mode (just like plan mode),
+	// so earlier tool_result blocks in *messages are not rewritten mid-research (which would bust
+	// the provider's prefix cache).
+	var msgs []wire.Message
+	for i := 0; i < 15; i++ {
+		id := "t" + string(rune('a'+i))
+		msgs = append(msgs,
+			wire.Message{Role: "assistant", Blocks: []wire.Block{{Type: "tool_use", ID: id, Name: "read_file", Input: json.RawMessage(`{"path":"x.go"}`)}}},
+			wire.Message{Role: "user", Blocks: []wire.Block{{Type: "tool_result", ToolUseID: id, Content: strings.Repeat("payload ", 500)}}},
+		)
+	}
+	s.evictOnTurnStart(&msgs)
+	s.manageInTurnContext(ctx, &msgs)
+	for _, m := range msgs {
+		for _, b := range m.Blocks {
+			if b.Type == "tool_result" && strings.Contains(b.Content, "offloaded") {
+				t.Fatal("research mode must not evict/rewrite earlier tool_results mid-turn (prefix-cache bust)")
+			}
+		}
+	}
+
+	// 2. Stable system prefix in research mode must stay byte-identical across turns even when
+	// dynamic scratchpad / volatile extras are attached (dynamic items belong in SystemVolatile).
+	spec1 := s.planSpec("Subsystems: a, b").withMode("research").withExtra("[scratchpad: /tmp/sp1]")
+	spec2 := s.planSpec("Subsystems: a, b").withMode("research").withExtra("[scratchpad: /tmp/sp2]")
+	req1 := spec1.request(wire.Request{})
+	req2 := spec2.request(wire.Request{})
+	if req1.System == "" || req1.System != req2.System {
+		t.Fatalf("research stable system prefix changed across turns (cache bust):\nreq1=%q\nreq2=%q", req1.System, req2.System)
+	}
+	if !strings.HasSuffix(req1.SystemVolatile, "[scratchpad: /tmp/sp1]") {
+		t.Fatalf("dynamic scratchpad path must sit at the end of SystemVolatile, got %q", req1.SystemVolatile)
+	}
+}
