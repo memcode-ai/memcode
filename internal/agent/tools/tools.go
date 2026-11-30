@@ -529,19 +529,19 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        Bash,
-			Description: "Run a shell command (sh -c) for ACTIONS: builds, tests, installs, git, and live/external lookups (cloud CLIs, DB queries). Not for reading or searching repo files — use read_file/glob/ripgrep/git_diff for those; and for database inspection prefer one SQL query (psql -c, supabase db query) over probing a REST API table-by-table. Commands that don't exit (dev servers, watchers, log tails) MUST set background:true — they run as a managed job (/jobs, /tail, /kill); never foreground them, and when the user asks you to start a dev server, do it this way rather than refusing. When scanning files in bash, exclude hidden/ignored dirs (.git, .memcode, node_modules) unless asked. Subject to permission approval.",
+			Description: "Run a shell command (sh -c) for ACTIONS: builds, tests, installs, git, and live/external lookups (cloud CLIs, DB queries). Not for reading/searching repo files — use read_file/glob/ripgrep/git_diff; for DB inspection prefer one SQL query (psql -c, supabase db query) over probing a REST API table-by-table. Non-exiting commands (dev servers, watchers, log tails) MUST set background:true (/jobs, /tail, /kill); never foreground them. Exclude hidden/ignored dirs (.git, .memcode, node_modules) unless asked. Subject to permission approval.",
 			InputSchema: obj(map[string]any{
 				"command":         str("the shell command to run"),
 				"cwd":             str("optional working directory relative to the repo root"),
-				"context":         enum("optional execution context: omit for ordinary shell commands, or \"scratchpad\" for isolated analytical experiments in plan/research mode", []string{"scratchpad"}),
-				"description":     str("optional short 3-6 word summary of what the command does (shown in the UI instead of a long command)"),
-				"background":      boolean("run as a detached background job (anything long-running); returns immediately, and the job's EXIT hands its result back to you as a new turn — so a poll loop must break on success and bound its total wait"),
+				"context":         enum("optional: \"scratchpad\" for isolated analytical experiments in plan/research mode", []string{"scratchpad"}),
+				"description":     str("optional short 3-6 word summary of what the command does"),
+				"background":      boolean("run as a detached background job (long-running commands); returns immediately and hands its exit result back as a new turn"),
 				"outside_sandbox": boolean("only if told the command can't run in memcode's sandbox: run outside it (asks the user)"),
 			}, "command"),
 		},
 		{
 			Name:        MCPCodeExec,
-			Description: "Run a short Python 3 script that orchestrates the connected MCP servers' tools and returns ONLY what it prints — intermediates never enter the conversation. This is CODE EXECUTION WITH MCP: use it when an external-tool workflow needs several MCP calls whose raw outputs you don't need to see (query-filter-join across services, pagination loops, cross-referencing two servers). It is NOT for repo work — the standard tools (read_file, ripgrep, glob, …) are deliberately NOT available in the script; call them directly. Available functions: search_tools(query) and tool_schema(name) for progressive discovery, mcp(tool, **args) to call an MCP tool (each tool's first use prompts the user once per run; a denial is an answer, adjust rather than retry), plus call(tool, **args) and gather((tool, kwargs), ...) which runs MCP calls in parallel, results in request order. The script's own file I/O uses a persistent workspace (.memcode/codeexec/) that survives across calls. Sandboxed with NO network beyond gated mcp calls (don't import urllib/requests) and no repo tools (read/edit/bash directly yourself). Print a distilled result — the reply truncates at 64KB. save_skill (+ save_skill_description) persists the script as a reusable skill, ONLY when the user asked.",
+			Description: "Run a short Python 3 script that orchestrates connected MCP servers' tools and returns ONLY what it prints — intermediates stay out of context. Use when an external-tool workflow needs several MCP calls (query-filter-join, pagination, cross-referencing servers). NOT for repo work — call read_file/ripgrep/glob/edit/bash directly. Functions: search_tools(query), tool_schema(name), mcp(tool, **args) (prompts once per tool per run; a denial is an answer), call(tool, **args), gather((tool, kwargs), ...). Persistent file I/O in .memcode/codeexec/; sandboxed with NO network beyond gated mcp calls. Print a distilled result (64KB max). save_skill (+ save_skill_description) saves as a skill ONLY when asked.",
 			InputSchema: obj(map[string]any{
 				"script":                 str("the Python 3 script to run (top-level statements; print the distilled result)"),
 				"save_skill":             str("optional: persist this script as a reusable skill with this slug — only when the user asked"),
