@@ -32,7 +32,7 @@ func (s *appState) dispatchSlash(args string) {
 				s.sysln(fmt.Sprintf("couldn't dispatch: %v", err))
 				return
 			}
-			s.sysln(fmt.Sprintf("◆ dispatch → started %s (pid %d) — %s", job.ID, job.PID, clipTask(task)))
+			s.sysln(fmt.Sprintf("◆ dispatch → started %s (pid %d)", job.ID, job.PID))
 			s.sysln(fmt.Sprintf("  running hands-off in %s mode. Follow with /agents or `memcode jobs logs %s`.", mode, job.ID))
 			s.refreshFooter() // pick up the new count immediately
 		})

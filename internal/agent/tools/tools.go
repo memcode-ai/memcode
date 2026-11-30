@@ -168,9 +168,11 @@ type (
 		Path  string `json:"path,omitempty"`
 	}
 	BashInput struct {
-		Command    string `json:"command"`
-		Cwd        string `json:"cwd,omitempty"`
-		Background bool   `json:"background,omitempty"` // long-running (dev server/watcher): run detached, don't block
+		Command     string `json:"command"`
+		Cwd         string `json:"cwd,omitempty"`
+		Context     string `json:"context,omitempty"`     // e.g. "scratchpad" for isolated analytical experiments
+		Description string `json:"description,omitempty"` // short human-readable summary for the TUI marker
+		Background  bool   `json:"background,omitempty"`  // long-running (dev server/watcher): run detached, don't block
 		// OutsideSandbox runs the command without memcode's OS sandbox, for a tool
 		// that starts its own sandbox (those can't nest). Always asks the user.
 		OutsideSandbox bool `json:"outside_sandbox,omitempty"`
@@ -531,6 +533,8 @@ func Defs() []wire.ToolDef {
 			InputSchema: obj(map[string]any{
 				"command":         str("the shell command to run"),
 				"cwd":             str("optional working directory relative to the repo root"),
+				"context":         enum("optional execution context: omit for ordinary shell commands, or \"scratchpad\" for isolated analytical experiments in plan/research mode", []string{"scratchpad"}),
+				"description":     str("optional short 3-6 word summary of what the command does (shown in the UI instead of a long command)"),
 				"background":      boolean("run as a detached background job (anything long-running); returns immediately, and the job's EXIT hands its result back to you as a new turn — so a poll loop must break on success and bound its total wait"),
 				"outside_sandbox": boolean("only if told the command can't run in memcode's sandbox: run outside it (asks the user)"),
 			}, "command"),

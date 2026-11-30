@@ -1270,3 +1270,21 @@ func TestFooterModelNameLowercase(t *testing.T) {
 		t.Fatalf("footer must show the lowercase model name.\n%q", app.Text())
 	}
 }
+
+// TestSlashGoalDoesNotRepeatInput: /goal echoes the command once via submit(),
+// and the confirmation line reports only the recorded objective ID — never
+// dumping the entire goal string a second time.
+func TestSlashGoalDoesNotRepeatInput(t *testing.T) {
+	_, be, runner := newRecRunner(t)
+	now := time.Now()
+	const goal = "ship the new research mode without echoing the prompt twice"
+	typeSlash(runner, "/goal "+goal, now)
+	_ = runner.HandleFrame(now)
+	rec := be.recorded()
+	if !strings.Contains(rec, "recorded objective ") {
+		t.Fatalf("/goal confirmation missing.\nrecorded=%q", rec)
+	}
+	if got := strings.Count(rec, goal); got != 1 {
+		t.Fatalf("goal text appeared %d times in scrollback, want 1.\nrecorded=%q", got, rec)
+	}
+}

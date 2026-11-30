@@ -96,16 +96,80 @@ func (s *Session) toolLineStat(shown bool, verb, arg, status string, stat toolSt
 	glyph := g.Render(mark)
 	label := verb
 	if arg != "" {
-		shownArg := clip(arg, 200) // 100 cut explore/search queries mid-thought
-		if fileVerbs[verb] {       // Update/Write: arg is a path → make it ⌘-clickable
+		shownArg := sanitizeMarkerText(arg, 160)
+		if fileVerbs[verb] { // Update/Write: arg is a path → make it ⌘-clickable
 			shownArg = osc8FileLink(s.root, arg, shownArg)
 		}
 		label = verb + "(" + shownArg + ")"
 	}
 	if status != "" {
-		label += " " + metaStyle.Render("· "+status)
+		label += " " + metaStyle.Render("· "+sanitizeMarkerText(status, 100))
 	}
 	s.printf("%s %s\n", glyph, label)
+}
+
+// sanitizeMarkerText normalizes any tool marker argument or status into a single
+// bounded line, stripping heredoc bodies and collapsing newlines so raw scripts,
+// patches, or multiline payloads never flood the default TUI scrollback.
+func sanitizeMarkerText(s string, maxRunes int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	if !strings.ContainsAny(s, "\r\n") {
+		return clip(s, maxRunes)
+	}
+	lines := stripHeredocBodies(strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n"))
+	var kept []string
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line != "" {
+			kept = append(kept, line)
+		}
+	}
+	return clip(strings.Join(kept, " ; "), maxRunes)
+}
+
+// stripHeredocBodies removes the body lines of shell heredocs (<<DELIM ... DELIM)
+// while preserving the command header line so previews stay concise.
+func stripHeredocBodies(lines []string) []string {
+	out := make([]string, 0, len(lines))
+	var delim string
+	for _, line := range lines {
+		if delim != "" {
+			if strings.TrimSpace(line) == delim {
+				delim = ""
+			}
+			continue
+		}
+		out = append(out, line)
+		if d := heredocDelimiter(line); d != "" {
+			delim = d
+		}
+	}
+	return out
+}
+
+func heredocDelimiter(line string) string {
+	idx := strings.Index(line, "<<")
+	if idx < 0 {
+		return ""
+	}
+	rest := line[idx+2:]
+	if strings.HasPrefix(rest, "<") {
+		return "" // here-string <<<
+	}
+	rest = strings.TrimLeft(rest, "- \t")
+	if rest == "" {
+		return ""
+	}
+	// Take first token (stop at whitespace or shell operator)
+	end := strings.IndexAny(rest, " \t;|&><)")
+	if end >= 0 {
+		rest = rest[:end]
+	}
+	rest = strings.Trim(rest, `'"\`)
+	return rest
 }
 
 // toolResult renders a tool's ⎿ output preview as ONE block: the corner glyph on the

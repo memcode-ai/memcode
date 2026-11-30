@@ -1906,29 +1906,24 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 		return errResult("bash arrived with an EMPTY command — the content likely didn't transmit. Re-issue it; if it's a large command, split it into smaller steps.")
 	}
 	risk, catastrophic := permissions.ClassifyBash(in.Command)
+	if pol := s.analysisPolicy(ctx); pol != nil {
+		return s.runAnalyticalBash(ctx, pol, in, risk, catastrophic)
+	}
 	if in.OutsideSandbox && risk < permissions.Dangerous {
 		// Leaving the sandbox exposes memcode's credentials and authority to the
 		// command: never silent, in any mode but allow-all.
 		risk = permissions.Dangerous
 	}
-	// In research contexts (plan/explore), resolve the AMBIGUOUS middle (Medium) with
-	// a cheap classify-lane check — it can confirm read-only (→ auto-run) or flag a likely
-	// mutation (→ confirm). Deterministic Safe/Dangerous are trusted as-is.
-	if !catastrophic && (s.planCtl.Planning() || isResearchTurn(ctx) || s.readOnly || s.chatReadOnly) {
+	// In read-only contexts (explore / read-only chat), resolve the AMBIGUOUS middle
+	// (Medium) with a cheap classify-lane check — it can confirm read-only (→ auto-run)
+	// or flag a likely mutation (→ confirm). Deterministic Safe/Dangerous are trusted as-is.
+	if !catastrophic && (s.readOnly || s.chatReadOnly) {
 		risk = s.refineRisk(ctx, in.Command, risk)
 	}
-	// Research contexts are READ-ONLY for bash too. A read-only explorer runs headless (no
-	// approver), and plan mode must not mutate — its whole contract is "research now, edits only
-	// after you approve and Execute". Without this, the agent can `cat > file` / `db push` through
-	// the inspect shell WHILE STILL IN PLAN MODE, half-executing the plan and bypassing the
-	// plan→approve→apply state machine (it then re-proposes a plan over already-applied changes).
-	// So a may-mutate command is REJECTED here (reported as a step to run on execute), never run.
-	if (s.readOnly || s.planCtl.Planning() || s.chatReadOnly) && (risk > permissions.Safe || catastrophic) {
+	// Read-only contexts are READ-ONLY for bash too.
+	if (s.readOnly || s.chatReadOnly) && (risk > permissions.Safe || catastrophic) {
 		who := "a read-only explorer"
-		switch {
-		case s.planCtl.Planning():
-			who = "plan mode (research only — edits happen after you approve and Execute)"
-		case s.chatReadOnly:
+		if s.chatReadOnly {
 			who = "a Read Only session (no mutation until you leave Read Only — e.g. /plan then Execute)"
 		}
 		return errResult("denied: " + who + " runs only read-only commands — this one may modify state. Add it to the PLAN as a step to run on execute; don't run it now.")
@@ -1937,7 +1932,105 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 	if !ok {
 		return errResult("command denied: " + reason)
 	}
-	return s.runGatedCommandIn(ctx, command, in.Cwd, in.Background, in.OutsideSandbox)
+	return s.runGatedCommandWithDesc(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox)
+}
+
+func (s *Session) runAnalyticalBash(ctx context.Context, pol *AnalysisPolicy, in tools.BashInput, risk permissions.Risk, catastrophic bool) toolResult {
+	if in.Background || in.OutsideSandbox {
+		return errResult("analytical mode (plan/research) does not allow background or outside-sandbox bash execution")
+	}
+	if catastrophic || risk >= permissions.Dangerous {
+		return errResult("denied: analytical mode (plan/research) runs only read-only inspection and isolated scratchpad experiments — this command may modify external or protected state.")
+	}
+	if !pol.AllowScratchpad && risk > permissions.Safe {
+		return errResult("denied: analytical mode runs only read-only commands — scratchpad execution is disabled.")
+	}
+	sp, err := s.ScratchpadDir()
+	if err != nil {
+		return errResult(err.Error())
+	}
+	dir := s.root
+	if in.Cwd != "" {
+		cwd := in.Cwd
+		if pol.AllowScratchpad {
+			cwd = expandScratchpadEnv(sp, cwd)
+		}
+		d := filepath.Clean(cwd)
+		if !filepath.IsAbs(d) {
+			d, err = safeJoin(s.root, cwd)
+			if err != nil {
+				return errResult(err.Error())
+			}
+		}
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+			return errResult(fmt.Sprintf("cwd %q does not exist", in.Cwd))
+		}
+		dir = d
+	}
+	spPolicy := sandbox.Policy{
+		Mode:             sandbox.ReadOnly,
+		Root:             s.root,
+		Scratchpad:       sp,
+		StrictScratchpad: true,
+		DenyNetwork:      true,
+		Shield:           sandbox.ForAnalytical(s.root),
+	}
+	execCmd := "case \"$(set -o 2>&1)\" in *pipefail*) set -o pipefail;; esac\nset -e\n" + in.Command
+	wrapped, ok := sandbox.Wrap(execCmd, spPolicy)
+	if !ok {
+		return errResult("analytical bash requires an OS sandbox (sandbox-exec or bwrap); refusing unwrapped execution")
+	}
+	explicitScratchpad := strings.EqualFold(strings.TrimSpace(in.Context), "scratchpad")
+	isScratchpad := pol.AllowScratchpad && (explicitScratchpad || commandTargetsScratchpad(sp, dir, in.Command) || risk > permissions.Safe)
+	runCtx, cancel := context.WithTimeout(ctx, bashTimeout)
+	defer cancel()
+	start := time.Now()
+	c := exec.CommandContext(runCtx, "/bin/sh", "-c", wrapped)
+	c.Dir = dir
+	c.Env = sanitizedAnalyticalEnv(sp)
+	out, err := c.CombinedOutput()
+	dur := time.Since(start).Round(time.Millisecond)
+	exitCode := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			exitCode = ee.ExitCode()
+		} else {
+			exitCode = 1
+		}
+	}
+	safe := s.redactor.Redact(in.Command)
+	desc := strings.TrimSpace(s.redactor.Redact(in.Description))
+	s.logShell(in.Command, string(out), exitCode)
+	if isScratchpad {
+		s.allowPending = ""
+		summary := shortenScratchpadCmd(sp, safe)
+		if desc != "" {
+			summary = clip(desc, 80)
+		}
+		s.toolLine(exitCode == 0, "Scratchpad", "run", summary, exitCode != 0)
+		resultLines := []string{fmt.Sprintf("exit %d · %s · isolated", exitCode, dur)}
+		if exitCode != 0 {
+			for i, dl := range bashPreview("", strings.TrimSpace(s.redactor.Redact(string(out))), exitCode) {
+				if i >= 2 || dl == fmt.Sprintf("exit %d", exitCode) {
+					break
+				}
+				resultLines = append(resultLines, dl)
+			}
+		}
+		s.toolResult(resultLines)
+	} else {
+		summary := safe
+		if desc != "" {
+			summary = clip(desc, 80)
+		} else if strings.Contains(summary, "\n") {
+			summary = shortenScratchpadCmd("", summary)
+		}
+		s.toolLine(exitCode == 0, "Bash", summary, fmt.Sprintf("exit %d", exitCode), false)
+	}
+	if exitCode != 0 {
+		return errResult(fmt.Sprintf("exit %d\n%s", exitCode, string(out)))
+	}
+	return textResult(string(out))
 }
 
 // runGatedCommand executes an ALREADY-APPROVED command: resolves cwd, applies the OS
@@ -1953,6 +2046,10 @@ func (s *Session) runGatedCommand(ctx context.Context, command, cwd string, back
 // runGatedCommandIn is runGatedCommand with the sandbox choice explicit:
 // outside=true (an approved outside_sandbox call) runs unwrapped.
 func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, background, outside bool) toolResult {
+	return s.runGatedCommandWithDesc(ctx, command, cwd, "", background, outside)
+}
+
+func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, description string, background, outside bool) toolResult {
 	dir := s.root
 	if cwd != "" {
 		if pol := s.analysisPolicy(ctx); pol != nil && pol.AllowScratchpad {
@@ -1987,59 +2084,6 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 	// the user-visible command.
 	execCommand := command
 	sandboxed := false
-	if pol := s.analysisPolicy(ctx); pol != nil {
-		if background || outside {
-			return errResult("analytical mode (plan/research) does not allow background or outside-sandbox bash execution")
-		}
-		sp, err := s.ScratchpadDir()
-		if err != nil {
-			return errResult(err.Error())
-		}
-		spPolicy := sandbox.Policy{
-			Mode:             sandbox.ReadOnly,
-			Root:             s.root,
-			Scratchpad:       sp,
-			StrictScratchpad: true,
-			DenyNetwork:      true,
-			Shield:           sandbox.ForAnalytical(s.root),
-		}
-		wrapped, ok := sandbox.Wrap(command, spPolicy)
-		if !ok {
-			return errResult("analytical bash requires an OS sandbox (sandbox-exec or bwrap); refusing unwrapped execution")
-		}
-		execCommand, sandboxed = wrapped, true
-		runCtx, cancel := context.WithTimeout(ctx, bashTimeout)
-		defer cancel()
-		start := time.Now()
-		c := exec.CommandContext(runCtx, "/bin/sh", "-c", execCommand)
-		c.Dir = dir
-		c.Env = sanitizedAnalyticalEnv(sp)
-		out, err := c.CombinedOutput()
-		dur := time.Since(start).Round(time.Millisecond)
-		exitCode := 0
-		if err != nil {
-			if ee, ok := err.(*exec.ExitError); ok {
-				exitCode = ee.ExitCode()
-			} else {
-				exitCode = 1
-			}
-		}
-		safe := s.redactor.Redact(command)
-		s.logShell(command, string(out), exitCode)
-		if pol.AllowScratchpad && sandboxed && spPolicy.StrictScratchpad && commandTargetsScratchpad(sp, dir, command) {
-			s.allowPending = ""
-			conciseCmd := shortenScratchpadCmd(sp, safe)
-			s.toolLine(exitCode == 0, "Scratchpad", "run", conciseCmd, exitCode != 0)
-			s.toolResult([]string{fmt.Sprintf("exit %d · %s · isolated", exitCode, dur)})
-		} else {
-			s.toolLine(exitCode == 0, "Bash", safe, fmt.Sprintf("exit %d", exitCode), false)
-			s.flushAllowNote()
-		}
-		if exitCode != 0 {
-			return errResult(fmt.Sprintf("exit %d\n%s", exitCode, string(out)))
-		}
-		return textResult(string(out))
-	}
 	if !outside {
 		if wrapped, ok := sandbox.Wrap(command, sandbox.PolicyFor(s.readOnly, s.root)); ok {
 			execCommand, sandboxed = wrapped, true
@@ -2105,7 +2149,11 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 		exitReason = "could not run"
 	}
 	stat := bashStat(o, exitCode, safeCommand)
-	s.toolLineStat(true, "Bash", safeCommand, "", stat)
+	displayCmd := safeCommand
+	if d := strings.TrimSpace(s.redactor.Redact(description)); d != "" {
+		displayCmd = clip(d, 80)
+	}
+	s.toolLineStat(true, "Bash", displayCmd, "", stat)
 	s.flushAllowNote()
 	preview := bashPreview(o, e, exitCode)
 	if exitReason != "" && o == "" && e == "" {

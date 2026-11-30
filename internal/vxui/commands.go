@@ -146,7 +146,7 @@ func (s *appState) runSlash(line string) (quit bool) {
 			s.sysln("usage: /research <question>")
 			return false
 		}
-		s.w.sess.AnnounceResearch(topic)
+		s.w.sess.AnnounceResearch()
 		s.route(s.sched.Accept(topic, runtime.GateInput{Research: true}))
 	case "/yolo":
 		s.planStart(args, true)
@@ -160,7 +160,7 @@ func (s *appState) runSlash(line string) (quit bool) {
 		if id, err := s.w.sess.AddObjective(s.w.ctx, args); err != nil {
 			s.sysln(fmt.Sprintf("couldn't record goal: %v", err))
 		} else {
-			s.sysln(fmt.Sprintf("recorded objective %s: %s", id, args))
+			s.sysln(fmt.Sprintf("recorded objective %s", id))
 		}
 	case "/personality":
 		if strings.TrimSpace(args) == "" {

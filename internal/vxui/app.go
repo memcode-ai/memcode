@@ -204,15 +204,16 @@ type appState struct {
 	// HITL wait accounting: the "Thinking…" clock must measure LLM/processing time, NOT how long
 	// the user took to answer an ask_user / approval card. hitlWaitAt marks when the current card
 	// went up (zero = not waiting); hitlWait accumulates finished waits. turnElapsed subtracts both.
-	hitlWait    time.Duration
-	hitlWaitAt  time.Time
-	turnIn0     int // session token totals at turn start; the spinner shows the per-turn delta
-	turnOut0    int
-	spin        int
-	queued      []string
-	footerBusy  atomic.Bool        // a refreshFooter is in flight (see refreshFooter)
-	asyncLabel  string             // what a non-model runAsyncAs op is doing ("signing in"); "" while the model is working
-	asyncCancel context.CancelFunc // cancels the in-flight runAsync op (Ctrl+C during /compact//models/advisor)
+	hitlWait     time.Duration
+	hitlWaitAt   time.Time
+	turnIn0      int // session token totals at turn start; the spinner shows the per-turn delta
+	turnOut0     int
+	turnResearch bool // true while the active turn is a /research turn
+	spin         int
+	queued       []string
+	footerBusy   atomic.Bool        // a refreshFooter is in flight (see refreshFooter)
+	asyncLabel   string             // what a non-model runAsyncAs op is doing ("signing in"); "" while the model is working
+	asyncCancel  context.CancelFunc // cancels the in-flight runAsync op (Ctrl+C during /compact//models/advisor)
 
 	// footer cockpit (refreshed off the render path)
 	branch     string
@@ -689,6 +690,7 @@ func (s *appState) startTurn() {
 		s.hitlWait, s.hitlWaitAt = 0, time.Time{} // fresh clock; exclude HITL waits this turn
 		s.turnIn0 = in0
 		s.turnOut0 = out0
+		s.turnResearch = tx.Research
 	})
 	go func() {
 		s.w.sess.RunTransaction(turnCtx, s.chat, tx)
@@ -710,6 +712,7 @@ func (s *appState) startTurn() {
 			}
 			s.SetState(func() {
 				s.setBusy(runtime.OwnerNone)
+				s.turnResearch = false
 				if planReady && !yolo {
 					s.planChoosing = true
 					s.planChoice = 0
@@ -833,10 +836,16 @@ func (s *appState) submit(line string) {
 		// Echo the typed command into scrollback BEFORE dispatching — same prompt style as a
 		// chat turn — so `/model`, `/theme`, etc. leave a trace of what was invoked instead of
 		// only the bare confirmation line ("model → sonnet" with no idea what command ran it).
+		// Use pasteEchoBelow so pasted blobs in `/plan <paste>` or `/research <paste>` stay
+		// collapsed in scrollback while the full expanded text `t` goes to runSlash.
+		prose, below := pasteEchoBelow(line, pastes, s.width)
 		s.ectx.AppendTextLn([]ui.TextSpan{
 			{Text: composerPrompt, Style: s.sty.muted},
-			{Text: t, Style: s.sty.user},
+			{Text: prose, Style: s.sty.user},
 		})
+		for _, pl := range below {
+			s.ectx.AppendTextLn([]ui.TextSpan{{Text: pl, Style: s.sty.muted}})
+		}
 		s.lastBlank = false
 		if s.runSlash(t) {
 			s.ectx.Quit()

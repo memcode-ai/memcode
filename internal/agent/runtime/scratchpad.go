@@ -80,6 +80,9 @@ func (s *Session) ScratchpadDir() (string, error) {
 	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
 		dir = resolved
 	}
+	if err := os.MkdirAll(filepath.Join(dir, "tmp"), 0o700); err != nil {
+		return "", fmt.Errorf("create scratchpad tmp dir: %w", err)
+	}
 	return dir, nil
 }
 
@@ -106,7 +109,7 @@ func resolveScratchpadPath(scratchpadDir, p string) (string, error) {
 }
 
 // sanitizedAnalyticalEnv returns a copy of os.Environ() with credential/API-key
-// variables stripped and MEMCODE_SCRATCHPAD set to scratchpad.
+// variables stripped and MEMCODE_SCRATCHPAD, TMPDIR, TMP, TEMP set into scratchpad.
 func sanitizedAnalyticalEnv(scratchpad string) []string {
 	isSecret := func(k string) bool {
 		u := strings.ToUpper(k)
@@ -123,13 +126,19 @@ func sanitizedAnalyticalEnv(scratchpad string) []string {
 	var env []string
 	for _, kv := range os.Environ() {
 		k, _, ok := strings.Cut(kv, "=")
-		if !ok || k == "MEMCODE_SCRATCHPAD" || isSecret(k) {
+		if !ok || k == "MEMCODE_SCRATCHPAD" || k == "TMPDIR" || k == "TMP" || k == "TEMP" || isSecret(k) {
 			continue
 		}
 		env = append(env, kv)
 	}
 	if scratchpad != "" {
-		env = append(env, "MEMCODE_SCRATCHPAD="+scratchpad)
+		tmpDir := filepath.Join(scratchpad, "tmp")
+		env = append(env,
+			"MEMCODE_SCRATCHPAD="+scratchpad,
+			"TMPDIR="+tmpDir,
+			"TMP="+tmpDir,
+			"TEMP="+tmpDir,
+		)
 	}
 	return env
 }
@@ -170,7 +179,41 @@ func shortenScratchpadCmd(sp, cmd string) string {
 	}
 	cmd = strings.ReplaceAll(cmd, "${MEMCODE_SCRATCHPAD}/", "")
 	cmd = strings.ReplaceAll(cmd, "$MEMCODE_SCRATCHPAD/", "")
-	return cmd
+	if strings.Contains(cmd, "\n") {
+		lines := stripHeredocBodies(strings.Split(strings.ReplaceAll(cmd, "\r\n", "\n"), "\n"))
+		var all, kept []string
+		for _, raw := range lines {
+			line := strings.TrimSpace(raw)
+			if line == "" {
+				continue
+			}
+			all = append(all, line)
+			if isScratchpadBoilerplate(line) {
+				continue
+			}
+			kept = append(kept, line)
+		}
+		if len(kept) == 0 {
+			kept = all
+		}
+		cmd = strings.Join(kept, " ; ")
+	} else {
+		cmd = strings.TrimSpace(cmd)
+	}
+	return clip(cmd, 80)
+}
+
+func isScratchpadBoilerplate(line string) bool {
+	for _, prefix := range []string{"export TMPDIR=", "export TMP=", "export TEMP=", "TMPDIR=", "TMP=", "TEMP="} {
+		if strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(line, "mkdir ") && (strings.Contains(line, "$TMPDIR") || strings.Contains(line, "${TMPDIR}") ||
+		strings.Contains(line, "$MEMCODE_SCRATCHPAD") || strings.Contains(line, "${MEMCODE_SCRATCHPAD}")) {
+		return true
+	}
+	return false
 }
 
 func commandTargetsScratchpad(sp, dir, command string) bool {
@@ -180,10 +223,20 @@ func commandTargetsScratchpad(sp, dir, command string) bool {
 	if sp == "" {
 		return false
 	}
+	if strings.Contains(command, "$MEMCODE_SCRATCHPAD") || strings.Contains(command, "${MEMCODE_SCRATCHPAD}") ||
+		strings.Contains(command, "$TMPDIR") || strings.Contains(command, "${TMPDIR}") ||
+		strings.Contains(command, "$TMP") || strings.Contains(command, "${TMP}") ||
+		strings.Contains(command, "$TEMP") || strings.Contains(command, "${TEMP}") ||
+		strings.Contains(command, sp) {
+		return true
+	}
 	for _, tok := range strings.Fields(command) {
 		tok = strings.Trim(tok, `"'()[]{};,&|`)
 		if tok == "" {
 			continue
+		}
+		if _, rhs, ok := strings.Cut(tok, "="); ok {
+			tok = strings.Trim(rhs, `"'`)
 		}
 		expanded := expandScratchpadEnv(sp, tok)
 		if filepath.IsAbs(expanded) && isWithinDir(expanded, sp) {
@@ -212,6 +265,6 @@ func diffSummary(diff string) string {
 }
 
 // AnnounceResearch prints the /research turn header to scrollback.
-func (s *Session) AnnounceResearch(topic string) {
-	s.toolLine(true, "Research", "", topic, false)
+func (s *Session) AnnounceResearch() {
+	s.toolLine(true, "Research", "", "entering research mode", false)
 }

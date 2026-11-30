@@ -288,7 +288,11 @@ relies on is already in the target module (its go.mod / package.json / imports);
 own install-and-wire Step.
 
 SCRATCHPAD EXPERIMENTS — if you need to test a hypothesis, prototype a script, or verify behavior without
-mutating the repo, write and run it in $MEMCODE_SCRATCHPAD (never touch production files during planning).
+mutating the repo, use the isolated scratchpad: $MEMCODE_SCRATCHPAD and TMPDIR/TMP/TEMP are already
+initialized and configured automatically in analytical subprocesses (do NOT manually export TMPDIR or
+mkdir temp dirs). Prefer edit_file/apply_patch to write scratchpad scripts (e.g. forensic_diag.py)
+rather than embedding large heredocs in bash, then run them via bash with context:"scratchpad" and a
+short description (never touch production files during planning).
 
 When you have enough, write the PLAN. Long, well-structured output is expected and welcome HERE (only here):
    • Goal — what we're trying to achieve, in a sentence or two.
@@ -1231,8 +1235,11 @@ Evidence provenance:
 - Conclude "insufficient evidence" when the data does not support a stronger claim.
 
 Scratchpad & finalization:
-- Use $MEMCODE_SCRATCHPAD for scripts, fixtures, prototypes, and results — never mutate production
-  files or auto-promote experimental code.
+- $MEMCODE_SCRATCHPAD and TMPDIR/TMP/TEMP are already initialized and configured automatically — do NOT
+  manually export TMPDIR or mkdir temp dirs. Prefer edit_file/apply_patch to create scratchpad scripts
+  (rather than embedding large heredocs in bash), run experiments via bash with context:"scratchpad"
+  and a short description, and use read_file for scratchpad results (never mutate production files or
+  auto-promote experimental code).
 - End directly with grounded conclusions, evidence provenance, open uncertainties, and concrete
   recommendations. Do NOT output a plan with Steps or ask to execute changes.`
 

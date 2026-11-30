@@ -1,18 +1,23 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/input"
+	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/sandbox"
+	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -107,14 +112,20 @@ func TestSanitizedAnalyticalEnv(t *testing.T) {
 			t.Errorf("secret env var leaked: %s", kv)
 		}
 	}
-	foundSP := false
+	foundSP, foundTmp := false, false
 	for _, kv := range env {
 		if kv == "MEMCODE_SCRATCHPAD=/tmp/sp" {
 			foundSP = true
 		}
+		if kv == "TMPDIR=/tmp/sp/tmp" {
+			foundTmp = true
+		}
 	}
 	if !foundSP {
 		t.Error("MEMCODE_SCRATCHPAD not set in sanitizedAnalyticalEnv")
+	}
+	if !foundTmp {
+		t.Error("TMPDIR not set to /tmp/sp/tmp in sanitizedAnalyticalEnv")
 	}
 }
 
@@ -170,10 +181,242 @@ func TestScratchpadHelpers(t *testing.T) {
 	if !commandTargetsScratchpad(sp, "/repo", "python3 $MEMCODE_SCRATCHPAD/exp.py") {
 		t.Error("expected commandTargetsScratchpad to detect $MEMCODE_SCRATCHPAD/exp.py")
 	}
+	if !commandTargetsScratchpad(sp, "/repo", "export TMPDIR=\"$MEMCODE_SCRATCHPAD\"\nmkdir -p \"$TMPDIR/tmp\"") {
+		t.Error("expected commandTargetsScratchpad to detect TMPDIR=$MEMCODE_SCRATCHPAD")
+	}
+	if got := shortenScratchpadCmd(sp, "export TMPDIR=\"$MEMCODE_SCRATCHPAD\"\nmkdir -p \"$TMPDIR/tmp\"\npython3 -m tools.bench"); got != "python3 -m tools.bench" {
+		t.Errorf("multiline shortenScratchpadCmd = %q, want %q", got, "python3 -m tools.bench")
+	}
 	if commandTargetsScratchpad(sp, "/repo", "git status") {
 		t.Error("expected git status not to target scratchpad")
 	}
 	if got := diffSummary("--- a\n+++ b\n+one\n+two\n-old\n"); got != "+2/-1" {
 		t.Errorf("diffSummary = %q, want +2/-1", got)
+	}
+}
+
+func TestAnalyticalScratchpadExecution(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not available")
+	}
+	if _, ok := sandbox.Wrap("true", sandbox.Policy{Mode: sandbox.ReadOnly, Root: t.TempDir(), StrictScratchpad: true}); !ok {
+		t.Skip("OS sandbox (sandbox-exec or bwrap) not available")
+	}
+
+	for _, mode := range []string{"research", "plan"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx := context.Background()
+			root := t.TempDir()
+			if err := os.MkdirAll(filepath.Join(root, "tools"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			// Python module that verifies TMPDIR/MEMCODE_SCRATCHPAD isolation:
+			// temp writes succeed, project root writes fail with PermissionError/OSError.
+			py := `import os, sys, tempfile
+root = sys.argv[1]
+sp = os.environ.get("MEMCODE_SCRATCHPAD", "")
+tmpdir = tempfile.gettempdir()
+assert sp and os.path.isdir(sp), f"missing MEMCODE_SCRATCHPAD={sp!r}"
+assert tmpdir.startswith(sp), f"tmpdir {tmpdir!r} not in scratchpad {sp!r}"
+with open(os.path.join(tmpdir, "bench_out.txt"), "w") as f:
+    f.write("ok")
+try:
+    with open(os.path.join(root, "mutated.txt"), "w") as f:
+        f.write("bad")
+    raise AssertionError("expected project write to be denied by OS sandbox")
+except OSError:
+    pass
+print("BENCH_OK")
+`
+			if err := os.WriteFile(filepath.Join(root, "tools", "bench.py"), []byte(py), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(root, "tools", "__init__.py"), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+
+			st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+
+			var buf bytes.Buffer
+			s := newSess(st, captureProviderNil{}, root, "ask", permissions.ModeAsk, &buf)
+			asked := 0
+			s.approve = func(_ context.Context, req ApprovalRequest) ApprovalDecision {
+				asked++
+				return ApprovalDecision{Allow: false, Reason: "unexpected prompt"}
+			}
+			if mode == "research" {
+				ctx = withResearchTurn(ctx)
+			} else {
+				s.EnterPlan(ctx)
+			}
+
+			// 1. Exact multiline command class: export TMPDIR + mkdir -p + python3 module from repo.
+			cmd := "export TMPDIR=\"$MEMCODE_SCRATCHPAD\"\nmkdir -p \"$TMPDIR/tmp\"\nexport TMPDIR=\"$TMPDIR/tmp\"\npython3 -m tools.bench " + root
+			in, _ := json.Marshal(tools.BashInput{Command: cmd})
+			res := s.bash(ctx, in)
+			if res.isError || !strings.Contains(res.text(), "BENCH_OK") {
+				t.Fatalf("multiline scratchpad benchmark failed: err=%v out=%q", res.isError, res.text())
+			}
+			if asked != 0 {
+				t.Fatalf("scratchpad benchmark must not trigger approval selector, asked=%d", asked)
+			}
+			if _, err := os.Stat(filepath.Join(root, "mutated.txt")); !os.IsNotExist(err) {
+				t.Fatal("project root was mutated despite analytical sandbox")
+			}
+			if _, err := os.Stat(filepath.Join(root, ".memcode", "permissions")); !os.IsNotExist(err) {
+				t.Fatal("persistent project permissions file must not be created")
+			}
+			outStr := buf.String()
+			if !strings.Contains(outStr, "Scratchpad") || !strings.Contains(outStr, "isolated") {
+				t.Fatalf("expected concise Scratchpad(run) isolated marker, got:\n%s", outStr)
+			}
+			if strings.Contains(outStr, "export TMPDIR") {
+				t.Fatalf("marker should not dump boilerplate export TMPDIR, got:\n%s", outStr)
+			}
+
+			// 2. Explicit context:"scratchpad" + description without manual TMPDIR/mkdir boilerplate.
+			buf.Reset()
+			in2, _ := json.Marshal(tools.BashInput{
+				Command:     "python3 -m tools.bench " + root,
+				Context:     "scratchpad",
+				Description: "Acceptance V1 & V2",
+			})
+			res2 := s.bash(ctx, in2)
+			if res2.isError || !strings.Contains(res2.text(), "BENCH_OK") {
+				t.Fatalf("direct python3 benchmark failed: err=%v out=%q", res2.isError, res2.text())
+			}
+			if asked != 0 {
+				t.Fatalf("direct python3 benchmark must not prompt, asked=%d", asked)
+			}
+			if !strings.Contains(buf.String(), "Scratchpad(run)") || !strings.Contains(buf.String(), "Acceptance V1 & V2") {
+				t.Fatalf("expected Scratchpad(run) · Acceptance V1 & V2, got:\n%s", buf.String())
+			}
+
+			// 3. Multiline / pipeline failure must NOT report exit 0 just because trailing echo/tail succeeded.
+			buf.Reset()
+			inFail, _ := json.Marshal(tools.BashInput{
+				Command:     "python3 -c 'import sys; sys.exit(2)' | tail -n 5\necho trailing_ok",
+				Context:     "scratchpad",
+				Description: "Failing pipeline",
+			})
+			resFail := s.bash(ctx, inFail)
+			if !resFail.isError {
+				t.Fatalf("failing pipeline + trailing echo must report error, got ok: %q", resFail.text())
+			}
+			if strings.Contains(resFail.text(), "trailing_ok") {
+				t.Fatalf("set -e should have stopped before trailing echo, got: %q", resFail.text())
+			}
+
+			// 4. Intended scratchpad workflow: edit_file writes 400-line script, bash runs it with
+			// context:"scratchpad" + description, read_file reads the output JSON. Also verify 2>/dev/null works.
+			buf.Reset()
+			var script strings.Builder
+			script.WriteString("import json, os, tempfile\n")
+			for i := 0; i < 395; i++ {
+				script.WriteString("x_" + string(rune('a'+i%26)) + " = " + `{"k": "v"}` + "\n")
+			}
+			script.WriteString("out_path = os.path.join(os.environ['MEMCODE_SCRATCHPAD'], 'forensic_v2.json')\n")
+			script.WriteString("with open(out_path, 'w') as f:\n    json.dump({'status': 'ok'}, f)\n")
+			script.WriteString("print('WORKFLOW_OK')\n")
+
+			inWrite, _ := json.Marshal(tools.EditFileInput{
+				Path:      "forensic_diag.py",
+				NewString: script.String(),
+			})
+			resWrite := s.editFile(ctx, inWrite)
+			if resWrite.isError {
+				t.Fatalf("scratchpad editFile failed: %s", resWrite.text())
+			}
+			if !strings.Contains(buf.String(), "Scratchpad(write)") || !strings.Contains(buf.String(), "forensic_diag.py") {
+				t.Fatalf("expected Scratchpad(write) · forensic_diag.py, got:\n%s", buf.String())
+			}
+
+			buf.Reset()
+			inRun, _ := json.Marshal(tools.BashInput{
+				Command:     `python3 "$MEMCODE_SCRATCHPAD/forensic_diag.py" 2>/dev/null`,
+				Context:     "scratchpad",
+				Description: "Forensic pipeline analysis",
+			})
+			resRun := s.bash(ctx, inRun)
+			if resRun.isError || !strings.Contains(resRun.text(), "WORKFLOW_OK") {
+				t.Fatalf("scratchpad script run failed: err=%v out=%q", resRun.isError, resRun.text())
+			}
+			if asked != 0 {
+				t.Fatalf("scratchpad run must not prompt, asked=%d", asked)
+			}
+			if !strings.Contains(buf.String(), "Scratchpad(run)") || !strings.Contains(buf.String(), "Forensic pipeline analysis") {
+				t.Fatalf("expected Scratchpad(run) · Forensic pipeline analysis, got:\n%s", buf.String())
+			}
+
+			buf.Reset()
+			inRead, _ := json.Marshal(tools.ReadFileInput{Path: "forensic_v2.json"})
+			resRead := s.readFile(ctx, inRead)
+			if resRead.isError || !strings.Contains(resRead.text(), `"status": "ok"`) {
+				t.Fatalf("scratchpad readFile failed: err=%v out=%q", resRead.isError, resRead.text())
+			}
+			if !strings.Contains(buf.String(), "Scratchpad(read)") || !strings.Contains(buf.String(), "forensic_v2.json") {
+				t.Fatalf("expected Scratchpad(read) · forensic_v2.json, got:\n%s", buf.String())
+			}
+
+			// 5. Failed command includes concise diagnostic in TUI while preserving full stderr for model.
+			buf.Reset()
+			inDiag, _ := json.Marshal(tools.BashInput{
+				Command:     "python3 -c 'import sys; sys.stderr.write(\"boom_detail_line\\n\"); sys.exit(1)'",
+				Context:     "scratchpad",
+				Description: "Diagnostic failure",
+			})
+			resDiag := s.bash(ctx, inDiag)
+			if !resDiag.isError || !strings.Contains(resDiag.text(), "boom_detail_line") {
+				t.Fatalf("failed command should return full stderr to model, got err=%v out=%q", resDiag.isError, resDiag.text())
+			}
+			if !strings.Contains(buf.String(), "boom_detail_line") {
+				t.Fatalf("failed command TUI output should include concise diagnostic, got:\n%s", buf.String())
+			}
+
+			// 6. Ordinary repo inspection stays Bash(...).
+			buf.Reset()
+			in3, _ := json.Marshal(tools.BashInput{Command: "ls tools"})
+			res3 := s.bash(ctx, in3)
+			if res3.isError || asked != 0 {
+				t.Fatalf("ls tools failed or prompted: err=%v asked=%d out=%q", res3.isError, asked, res3.text())
+			}
+			if !strings.Contains(buf.String(), "Bash(") || strings.Contains(buf.String(), "Scratchpad(") {
+				t.Fatalf("ordinary inspection should render as Bash, got:\n%s", buf.String())
+			}
+
+			// 7. Dangerous/external command is denied without prompting.
+			in4, _ := json.Marshal(tools.BashInput{Command: "gcloud run deploy"})
+			res4 := s.bash(ctx, in4)
+			if !res4.isError || asked != 0 {
+				t.Fatalf("dangerous command should be denied without prompting: err=%v asked=%d", res4.isError, asked)
+			}
+		})
+	}
+}
+
+func TestToolLineStatBoundsMultilineAndHeredocs(t *testing.T) {
+	var buf bytes.Buffer
+	s := &Session{root: t.TempDir(), out: &buf}
+
+	var big strings.Builder
+	big.WriteString("python3 - << 'PYEOF'\n")
+	for i := 0; i < 400; i++ {
+		big.WriteString("print('line_should_not_appear')\n")
+	}
+	big.WriteString("PYEOF\n")
+
+	s.toolLineStat(true, "Bash", big.String(), "", statOK)
+	s.toolLineStat(true, "Scratchpad", "run", big.String(), statOK)
+
+	out := buf.String()
+	if strings.Contains(out, "line_should_not_appear") {
+		t.Fatalf("toolLineStat leaked heredoc body:\n%s", out)
+	}
+	if lines := strings.Split(strings.TrimSpace(out), "\n"); len(lines) != 2 {
+		t.Fatalf("expected exactly 2 single-line markers, got %d:\n%s", len(lines), out)
 	}
 }

@@ -56,8 +56,14 @@ func (s *appState) statusRow() ui.Widget {
 			meta += " · " + lbl
 		}
 		meta += " · esc to interrupt)"
+		label := "Thinking…"
+		if s.turnResearch {
+			label = "Researching…"
+		} else if s.w.sess.Planning() {
+			label = "Planning…"
+		}
 		return ui.RichText{Spans: []ui.TextSpan{
-			{Text: frame + " Thinking… ", Style: s.sty.brand},
+			{Text: frame + " " + label + " ", Style: s.sty.brand},
 			{Text: meta, Style: s.sty.muted},
 		}}
 	}

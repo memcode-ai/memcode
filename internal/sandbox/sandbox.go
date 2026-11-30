@@ -166,6 +166,7 @@ func writableExtras() []string {
 func seatbeltProfile(p Policy) string {
 	var allow []string
 	if p.StrictScratchpad {
+		allow = append(allow, `(literal "/dev/null")`)
 		if p.Scratchpad != "" {
 			sp := p.Scratchpad
 			if resolved, err := filepath.EvalSymlinks(sp); err == nil {

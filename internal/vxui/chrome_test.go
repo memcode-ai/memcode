@@ -1,8 +1,12 @@
 package vxui
 
 import (
+	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/memcode-ai/vaxis/ui"
 
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 )
@@ -77,5 +81,36 @@ func TestFormatTurnEndLine(t *testing.T) {
 	}
 	if got := formatTurnEndLine(1*time.Hour+12*time.Minute+8*time.Second, ts, "Opus 5.5", "high effort"); got != "⇄ 1h 12m 8s · 12:46 · opus 5.5 · high effort" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestStatusRowModeLabel(t *testing.T) {
+	st, _, _, _ := newRecRunnerCapture(t)
+	st.setBusy(runtime.OwnerTurn)
+	defer st.setBusy(runtime.OwnerNone)
+
+	rowText := func() string {
+		rt := st.statusRow().(ui.RichText)
+		var b strings.Builder
+		for _, sp := range rt.Spans {
+			b.WriteString(sp.Text)
+		}
+		return b.String()
+	}
+
+	if got := rowText(); !strings.Contains(got, "Thinking…") {
+		t.Fatalf("normal turn status = %q, want Thinking…", got)
+	}
+
+	st.turnResearch = true
+	if got := rowText(); !strings.Contains(got, "Researching…") || strings.Contains(got, "Thinking…") {
+		t.Fatalf("research turn status = %q, want Researching…", got)
+	}
+	st.turnResearch = false
+
+	st.w.sess.EnterPlan(context.Background(), runtime.WithTask("test"))
+	defer st.w.sess.ExitPlan(context.Background(), false)
+	if got := rowText(); !strings.Contains(got, "Planning…") || strings.Contains(got, "Thinking…") {
+		t.Fatalf("plan turn status = %q, want Planning…", got)
 	}
 }
