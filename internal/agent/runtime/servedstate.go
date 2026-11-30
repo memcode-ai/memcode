@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"strings"
+	"time"
 
 	"github.com/memcode-ai/memcode/internal/wire"
 )
@@ -104,6 +105,7 @@ func (s *Session) beginCall() {
 	defer s.dispMu.Unlock()
 	s.inflightIn, s.inflightOut = 0, 0
 	s.reasoningNewCall = true
+	s.lastStreamAt = time.Now()
 }
 
 // endCall drops the in-flight usage once the call has finished: the ledger now
@@ -112,6 +114,7 @@ func (s *Session) endCall() {
 	s.dispMu.Lock()
 	defer s.dispMu.Unlock()
 	s.inflightIn, s.inflightOut = 0, 0
+	s.lastStreamAt = time.Time{}
 }
 
 // ClearReasoning empties the reasoning line before a UI-started model op
@@ -133,12 +136,14 @@ func (s *Session) onCallUsage(in, out int) {
 	s.dispMu.Lock()
 	defer s.dispMu.Unlock()
 	s.inflightIn, s.inflightOut = in, out
+	s.lastStreamAt = time.Now()
 }
 
 // onReasoning appends streamed reasoning-summary text for the status line.
 func (s *Session) onReasoning(delta string) {
 	s.dispMu.Lock()
 	defer s.dispMu.Unlock()
+	s.lastStreamAt = time.Now()
 	if s.reasoningNewCall {
 		s.reasoningTail, s.reasoningNewCall = "", false // a new call's summary replaces the last one
 	}
@@ -147,6 +152,32 @@ func (s *Session) onReasoning(delta string) {
 		t = t[len(t)-reasoningTailMax:]
 	}
 	s.reasoningTail = t
+}
+
+// StreamIdle returns how long the current in-flight model call has gone without
+// receiving a streamed chunk (0 when no call is in flight).
+func (s *Session) StreamIdle() time.Duration {
+	if s == nil {
+		return 0
+	}
+	s.dispMu.Lock()
+	t := s.lastStreamAt
+	s.dispMu.Unlock()
+	if t.IsZero() {
+		return 0
+	}
+	return time.Since(t)
+}
+
+// SetStreamIdleForTest backdates the in-flight call's last-chunk timestamp for TUI tests.
+func (s *Session) SetStreamIdleForTest(idle time.Duration) {
+	s.dispMu.Lock()
+	defer s.dispMu.Unlock()
+	if idle <= 0 {
+		s.lastStreamAt = time.Time{}
+	} else {
+		s.lastStreamAt = time.Now().Add(-idle)
+	}
 }
 
 // ReasoningSnippet is the latest line of this turn's streamed reasoning

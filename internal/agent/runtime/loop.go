@@ -249,7 +249,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// per-CALL retry, NOT a turn replay, so no action is duplicated. Bounded + brief
 			// backoff so a persistently-down gateway still fails cleanly instead of dying
 			// silently with work half-done.
-			if errors.Is(err, wire.ErrStreamIncomplete) && streamRetries < maxStreamRetries {
+			if isStreamRetryable(err) && streamRetries < maxStreamRetries {
 				streamRetries++
 				s.emit(ctx, events.KindNote, map[string]any{
 					"note":    "stream_incomplete_retry",
@@ -1067,8 +1067,16 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 // one-shot regeneration that dead-ends. committedOut and iterations advance in place (bounded
 // by the loop's runaway guard); hint, when non-nil, forces a routing path (e.g. escalation).
 // Returns the final response and its trimmed text ("" if the bound was hit before prose landed).
+func isStreamRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	return errors.Is(err, wire.ErrStreamIncomplete) || strings.Contains(err.Error(), "stream stalled")
+}
+
 func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations *int) (wire.Response, string, error) {
 	var resp wire.Response
+	streamRetries := 0
 	// No routing hint rides this call any more. It used to carry the turn's risk
 	// signal so the plan-WRITING call landed on the same tier as the research
 	// loop — a real inversion bug when it didn't. Both now run on the pinned
@@ -1079,6 +1087,22 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		var err error
 		resp, err = s.complete(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), *committedOut, false) // stream
 		if err != nil {
+			if ctx.Err() == nil && isStreamRetryable(err) && streamRetries < maxStreamRetries {
+				streamRetries++
+				s.emit(ctx, events.KindNote, map[string]any{
+					"note":    "synth_stream_retry",
+					"attempt": streamRetries,
+					"max":     maxStreamRetries,
+					"error":   err.Error(),
+				})
+				select {
+				case <-ctx.Done():
+					return resp, "", ctx.Err()
+				case <-time.After(time.Duration(streamRetries*2) * time.Second):
+				}
+				(*iterations)-- // retry the same synthesis step without burning an iteration
+				continue
+			}
 			return resp, "", err
 		}
 		*committedOut += resp.OutputTokens

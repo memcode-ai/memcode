@@ -125,6 +125,14 @@ func TestStatusRowModeLabel(t *testing.T) {
 	if got := rowText(); !strings.Contains(got, "Researching…") || strings.Contains(got, "Thinking…") {
 		t.Fatalf("research mode status (even on continuation without turnResearch flag) = %q, want Researching…", got)
 	}
+	st.w.sess.SetStreamIdleForTest(2*time.Minute + time.Second)
+	if got := rowText(); !strings.Contains(got, "Still researching…") {
+		t.Fatalf("research mode status after >2m stream silence = %q, want Still researching…", got)
+	}
+	st.w.sess.SetStreamIdleForTest(0)
+	if got := rowText(); !strings.Contains(got, "Researching…") || strings.Contains(got, "Still researching…") {
+		t.Fatalf("research mode status after stream activity resumes = %q, want Researching…", got)
+	}
 }
 
 func TestQueuedRowsDeriveDirectlyFromRuntimeState(t *testing.T) {

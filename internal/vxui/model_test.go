@@ -125,13 +125,17 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 	entries := []modelEntry{
 		{label: "unknown-local", name: "Unknown Local", window: 128_000},
 		{label: "opus", name: "Opus 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "astra", name: "GPT-6.2 Astra", desc: "Marketing blurb", window: 1_050_000},
 		{label: "sonnet", name: "Sonnet 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "luna", name: "GPT-6 Luna", desc: "Marketing blurb", window: 1_050_000},
 		{label: "haiku", name: "Haiku 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "terra", name: "GPT-6.1 Terra", desc: "Marketing blurb", window: 1_050_000},
 		{freeText: true},
 	}
 	sorted := sortModelEntries(entries)
-	// Cheapest input first (haiku < sonnet < opus), unknown pricing at the bottom, freeText last.
-	wantOrder := []string{"haiku", "sonnet", "opus", "unknown-local", ""}
+	// Grouped by family (Claude first, then OpenAI), cheapest to most expensive within each family,
+	// unknown pricing at the bottom, freeText last.
+	wantOrder := []string{"haiku", "sonnet", "opus", "luna", "terra", "astra", "unknown-local", ""}
 	for i, want := range wantOrder {
 		if sorted[i].label != want {
 			t.Fatalf("sorted[%d].label = %q, want %q (full=%+v)", i, sorted[i].label, want, sorted)
@@ -149,7 +153,7 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 	if !strings.Contains(rows[1], "Sonnet 5.5 ✔") {
 		t.Errorf("current selection indicator missing on sonnet row: %q", rows[1])
 	}
-	for _, r := range rows[:3] {
+	for _, r := range rows[:6] {
 		if !strings.Contains(r, "$") || strings.Contains(r, "Marketing blurb") {
 			t.Errorf("expected $ pricing and no marketing description in row: %q", r)
 		}

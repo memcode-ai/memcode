@@ -22,6 +22,7 @@ type modelEntry struct {
 	label    string // the model label/id (the pin value)
 	name     string // friendly display name ("Sonnet 5"); falls back to label
 	desc     string // one-line description ("1M context · Efficient for routine tasks")
+	group    string // model family/provider group ("Claude", "OpenAI", "Gemini", …)
 	window   int
 	byok     bool // served by a vendor the user brought their own API key for
 	freeText bool // the "type a model id" row (endpoint mode's fallback entry)
@@ -90,16 +91,45 @@ func pinEntries(pins []provider.PinnableModel) []modelEntry {
 		if name == "" {
 			name = p.Label
 		}
-		entries = append(entries, modelEntry{label: p.Label, name: name, desc: p.Desc, window: p.Window, byok: p.Byok})
+		entries = append(entries, modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok})
 	}
 	return sortModelEntries(entries)
 }
 
-// sortModelEntries orders models from cheapest to most expensive regardless of
-// provider: primary key = uncached input price, secondary key = output price,
-// models with unknown pricing at the bottom (and any endpoint freeText row last).
+func entryFamily(e modelEntry) string {
+	if e.group != "" {
+		return e.group
+	}
+	if m, ok := catalog.LookupModel(e.label); ok {
+		if m.Group != "" {
+			return m.Group
+		}
+		if m.Vendor != "" {
+			return m.Vendor
+		}
+	}
+	return ""
+}
+
+// sortModelEntries groups models by their provider/family (preserving first-seen
+// family order) and orders models within each family from cheapest to most
+// expensive (primary: uncached input price, secondary: output price), with
+// unknown-pricing models placed at the bottom (and any endpoint freeText row last).
 func sortModelEntries(entries []modelEntry) []modelEntry {
 	out := append([]modelEntry(nil), entries...)
+	familyRank := make(map[string]int, len(out))
+	for _, e := range out {
+		if e.freeText || e.label == "" {
+			continue
+		}
+		if _, ok := catalog.LookupModelPricing(e.label); !ok {
+			continue
+		}
+		fam := entryFamily(e)
+		if _, seen := familyRank[fam]; !seen {
+			familyRank[fam] = len(familyRank)
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if a.freeText != b.freeText {
@@ -115,6 +145,10 @@ func sortModelEntries(entries []modelEntry) []modelEntry {
 		}
 		if !oka {
 			return false
+		}
+		fa, fb := entryFamily(a), entryFamily(b)
+		if fa != fb {
+			return familyRank[fa] < familyRank[fb]
 		}
 		if pa.Input != pb.Input {
 			return pa.Input < pb.Input

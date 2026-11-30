@@ -200,10 +200,10 @@ func Backoff(attempt int) time.Duration {
 }
 
 // StreamStallIdle is how long a streaming call may go without receiving
-// anything before it is abandoned as stalled. Reasoning summaries and usage
-// arrive every few seconds while a model works, so two silent minutes means the
-// upstream is stuck (a Gemini 4 Carbon call once hung 20 minutes before its 503).
-var StreamStallIdle = 2 * time.Minute
+// anything before it is abandoned as stalled. Long prefill + thinking spans on
+// 150K–450K research prompts can legitimately stay silent past 2m, so allow 5m
+// before treating the upstream stream as dead.
+var StreamStallIdle = 5 * time.Minute
 
 // StreamStallError reports a stream abandoned after StreamStallIdle with no
 // data. APIErrorInfo reports it as a 503 so every retry layer retries it.

@@ -62,6 +62,16 @@ func (s *appState) statusRow() ui.Widget {
 		} else if s.w.sess.Planning() {
 			label = "Planning…"
 		}
+		if s.w.sess.StreamIdle() >= 2*time.Minute {
+			switch label {
+			case "Researching…":
+				label = "Still researching…"
+			case "Planning…":
+				label = "Still planning…"
+			default:
+				label = "Still thinking…"
+			}
+		}
 		return ui.RichText{Spans: []ui.TextSpan{
 			{Text: frame + " " + label + " ", Style: s.sty.brand},
 			{Text: meta, Style: s.sty.muted},
