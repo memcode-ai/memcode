@@ -94,3 +94,23 @@ func TestResolveTestRoot(t *testing.T) {
 		t.Fatalf("detectTestRunner(%q) = %q, want go", dir, r)
 	}
 }
+
+func TestResolveAffectedTestRoots(t *testing.T) {
+	parent := t.TempDir()
+	projA := filepath.Join(parent, "projA")
+	projB := filepath.Join(parent, "projB")
+	_ = os.MkdirAll(filepath.Join(projA, "pkg"), 0o755)
+	_ = os.MkdirAll(filepath.Join(projB, "src"), 0o755)
+	_ = os.WriteFile(filepath.Join(projA, "go.mod"), []byte("module a\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(projB, "package.json"), []byte(`{"devDependencies":{"jest":"1"}}`), 0o644)
+
+	roots := resolveAffectedTestRoots(parent, map[string]bool{
+		"projA/pkg/foo.go": true,
+		"projA/pkg/bar.go": true,
+		"projB/src/app.ts": true,
+		"README.md":        true,
+	})
+	if len(roots) != 2 || roots[0] != projA || roots[1] != projB {
+		t.Fatalf("got %v, want [%s %s]", roots, projA, projB)
+	}
+}

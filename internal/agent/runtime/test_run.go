@@ -26,28 +26,80 @@ func (s *Session) runTestsTool(ctx context.Context, input json.RawMessage) toolR
 	cctx, cancel := context.WithTimeout(ctx, bashTimeout)
 	defer cancel()
 
+	if in.Path == "" && detectTestRunner(s.root) == "" {
+		if roots := resolveAffectedTestRoots(s.root, s.turn.editedPaths); len(roots) > 0 {
+			if len(roots) == 1 {
+				return s.runTestsInDir(cctx, roots[0], in)
+			}
+			var out strings.Builder
+			anyErr := false
+			for i, dir := range roots {
+				if i > 0 {
+					out.WriteString("\n\n")
+				}
+				rel, err := filepath.Rel(s.root, dir)
+				if err != nil || rel == "." {
+					rel = dir
+				}
+				fmt.Fprintf(&out, "== %s ==\n", filepath.ToSlash(rel))
+				res := s.runTestsInDir(cctx, dir, in)
+				if res.isError {
+					anyErr = true
+				}
+				out.WriteString(res.text())
+			}
+			s.markVerified(!anyErr)
+			if anyErr {
+				return errResult(out.String())
+			}
+			return textResult(out.String())
+		}
+	}
+
 	workDir, relPath := resolveTestRoot(s.root, in.Path)
 	in.Path = relPath
+	return s.runTestsInDir(cctx, workDir, in)
+}
 
+func (s *Session) runTestsInDir(ctx context.Context, workDir string, in tools.RunTestsInput) toolResult {
 	switch runner := detectTestRunner(workDir); runner {
 	case "go":
-		return s.runGoTests(cctx, workDir, in)
+		return s.runGoTests(ctx, workDir, in)
 	case "pytest":
-		return s.runGenericTests(cctx, workDir, "pytest", pytestArgs(in), in)
+		return s.runGenericTests(ctx, workDir, "pytest", pytestArgs(in), in)
 	case "unittest":
-		return s.runGenericTests(cctx, workDir, pythonBin(), unittestArgs(in), in)
+		return s.runGenericTests(ctx, workDir, pythonBin(), unittestArgs(in), in)
 	case "jest":
-		return s.runGenericTests(cctx, workDir, "npx", jestArgs(in), in)
+		return s.runGenericTests(ctx, workDir, "npx", jestArgs(in), in)
 	case "npm":
-		return s.runGenericTests(cctx, workDir, "npm", []string{"test", "--silent"}, in)
+		return s.runGenericTests(ctx, workDir, "npm", []string{"test", "--silent"}, in)
 	case "cargo":
-		return s.runGenericTests(cctx, workDir, "cargo", cargoArgs(in), in)
+		return s.runGenericTests(ctx, workDir, "cargo", cargoArgs(in), in)
 	case "make":
-		return s.runGenericTests(cctx, workDir, "make", []string{"test"}, in)
+		return s.runGenericTests(ctx, workDir, "make", []string{"test"}, in)
 	default:
 		return errResult("run_tests couldn't detect a test runner here (go.mod, Python test files, package.json, Cargo.toml or a Makefile test target). " +
 			"Run the project's tests with bash instead: a passing bash test run counts as verification, including for completing the final todo.")
 	}
+}
+
+// resolveAffectedTestRoots returns sorted unique sub-project roots for the
+// files edited in the current turn when s.root is a multi-repo parent.
+func resolveAffectedTestRoots(root string, edited map[string]bool) []string {
+	seen := map[string]bool{}
+	var roots []string
+	for p := range edited {
+		dir, _ := resolveTestRoot(root, p)
+		if dir == root && detectTestRunner(root) == "" {
+			continue
+		}
+		if !seen[dir] {
+			seen[dir] = true
+			roots = append(roots, dir)
+		}
+	}
+	sort.Strings(roots)
+	return roots
 }
 
 // resolveTestRoot finds the nearest enclosing sub-project root for path when
