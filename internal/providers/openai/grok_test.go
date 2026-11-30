@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/memcode-ai/memcode/catalog"
@@ -60,6 +61,35 @@ func TestGrokStampsGrokBackend(t *testing.T) {
 	}
 	if gotAuth != "Bearer xai-secret-key" {
 		t.Fatalf("authorization = %q", gotAuth)
+	}
+}
+
+// TestGrokStringErrorNormalized locks the fix for xAI returning {"error":"..."}
+// (a JSON string instead of OpenAI's {"error":{"message":...}} object) on 4xx/5xx:
+// without normalization openai-go fails with "cannot unmarshal string into Go
+// value of type apierror.Error" and hides the real status + message.
+func TestGrokStringErrorNormalized(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		w.Write([]byte(`{"code":"Client specified an invalid argument","error":"rate limit exceeded"}`))
+	}))
+	defer srv.Close()
+
+	g := NewGrok("xai-secret-key")
+	g.baseURL = srv.URL
+	_, _, err := g.streamOnce(context.Background(), g.buildParams(wire.Request{
+		Model:    catalog.ModelGrok47,
+		Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}},
+	}, 1024), wire.Request{Model: catalog.ModelGrok47}, wire.StreamHandler{})
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "apierror.Error") {
+		t.Fatalf("string error leaked sdk unmarshal failure: %v", err)
+	}
+	if !strings.Contains(err.Error(), "429") || !strings.Contains(err.Error(), "rate limit exceeded") {
+		t.Fatalf("expected status 429 + real message, got: %v", err)
 	}
 }
 

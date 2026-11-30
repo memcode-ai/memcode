@@ -8,10 +8,12 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -107,6 +109,7 @@ func (o *OpenAI) client(extraOpts ...option.RequestOption) oai.Client {
 		option.WithAPIKey(o.apiKey),
 		option.WithMaxRetries(0), // we run our own bounded retry loop (withRetry, shared with Anthropic)
 		option.WithHTTPClient(o.http),
+		option.WithMiddleware(normalizeStringErrorMiddleware),
 	}
 	if o.baseURL != "" {
 		opts = append(opts, option.WithBaseURL(o.baseURL))
@@ -116,6 +119,56 @@ func (o *OpenAI) client(extraOpts ...option.RequestOption) oai.Client {
 	}
 	opts = append(opts, extraOpts...)
 	return oai.NewClient(opts...)
+}
+
+// normalizeStringErrorMiddleware rewrites non-2xx JSON error bodies where
+// "error" is a string (e.g. xAI's {"code":"...","error":"..."}) into OpenAI's
+// object shape {"error":{"message":"...","code":"..."}} so openai-go's
+// requestconfig doesn't fail with "cannot unmarshal string into apierror.Error".
+func normalizeStringErrorMiddleware(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	res, err := next(req)
+	if err != nil || res == nil || res.StatusCode < 400 || res.Body == nil {
+		return res, err
+	}
+	body, rerr := io.ReadAll(res.Body)
+	res.Body.Close()
+	if rerr != nil {
+		res.Body = io.NopCloser(bytes.NewReader(body))
+		return res, err
+	}
+	if norm := normalizeStringErrorBody(body); norm != nil {
+		body = norm
+		res.ContentLength = int64(len(body))
+	}
+	res.Body = io.NopCloser(bytes.NewReader(body))
+	return res, nil
+}
+
+func normalizeStringErrorBody(body []byte) []byte {
+	var raw map[string]json.RawMessage
+	if json.Unmarshal(body, &raw) != nil {
+		return nil
+	}
+	errVal, ok := raw["error"]
+	if !ok {
+		return nil
+	}
+	var errStr string
+	if json.Unmarshal(errVal, &errStr) != nil {
+		return nil // already an object (standard OpenAI shape) or non-string
+	}
+	errObj := map[string]string{"message": errStr}
+	if codeVal, ok := raw["code"]; ok {
+		var codeStr string
+		if json.Unmarshal(codeVal, &codeStr) == nil && codeStr != "" {
+			errObj["code"] = codeStr
+		}
+	}
+	wrapped, err := json.Marshal(map[string]any{"error": errObj})
+	if err != nil {
+		return nil
+	}
+	return wrapped
 }
 
 // Complete satisfies the non-streamed contract by streaming under the hood and assembling
