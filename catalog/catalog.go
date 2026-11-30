@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // catalog.go loads models.json — the SINGLE SOURCE OF TRUTH for model facts
@@ -27,21 +28,22 @@ var catalogData []byte
 // A zero Window or zero pricing means "not declared here" — lookups fall through
 // to the family rules, then the defaults.
 type CatalogModel struct {
-	ID             string  `json:"id"`
-	Label          string  `json:"label"`          // client-facing short name — the only id the CLI sees
-	Vendor         string  `json:"vendor"`         // authoritative serving vendor ("openai" | "anthropic" | "gemini" | "grok" | "fireworks") — selection/steering identity, distinct from the display Group
-	Name           string  `json:"name,omitempty"` // friendly display name ("Sonnet 5", "Grok 4.5") — the /model picker's name column
-	Desc           string  `json:"desc,omitempty"` // one-line picker description ("1M context · Efficient for routine tasks")
-	Window         int     `json:"window"`
-	MaxOutput      int     `json:"max_output,omitempty"` // model's max output tokens; consumed where the provider REQUIRES max_tokens (Anthropic) to mean "uncapped"
-	Vision         bool    `json:"vision"`
-	PDF            bool    `json:"pdf,omitempty"` // accepts PDFs natively on the LLM call (document block / input_file / inline blob)
-	Reasoning      bool    `json:"reasoning"`
-	Pinnable       bool    `json:"pinnable,omitempty"` // offered in the /model picker
-	Group          string  `json:"group,omitempty"`    // picker display family ("OpenAI", "Kimi", …)
-	PriceIn        float64 `json:"price_in,omitempty"` // $/M tokens
-	PriceOut       float64 `json:"price_out,omitempty"`
-	PriceCacheRead float64 `json:"price_cache_read,omitempty"` // optional override (default in×0.1)
+	ID             string        `json:"id"`
+	Label          string        `json:"label"`          // client-facing short name — the only id the CLI sees
+	Vendor         string        `json:"vendor"`         // authoritative serving vendor ("openai" | "anthropic" | "gemini" | "grok" | "fireworks") — selection/steering identity, distinct from the display Group
+	Name           string        `json:"name,omitempty"` // friendly display name ("Sonnet 5", "Grok 4.5") — the /model picker's name column
+	Desc           string        `json:"desc,omitempty"` // one-line picker description ("1M context · Efficient for routine tasks")
+	Window         int           `json:"window"`
+	MaxOutput      int           `json:"max_output,omitempty"` // model's max output tokens; consumed where the provider REQUIRES max_tokens (Anthropic) to mean "uncapped"
+	Vision         bool          `json:"vision"`
+	PDF            bool          `json:"pdf,omitempty"` // accepts PDFs natively on the LLM call (document block / input_file / inline blob)
+	Reasoning      bool          `json:"reasoning"`
+	Pinnable       bool          `json:"pinnable,omitempty"` // offered in the /model picker
+	Group          string        `json:"group,omitempty"`    // picker display family ("OpenAI", "Kimi", …)
+	PriceIn        float64       `json:"price_in,omitempty"` // $/M tokens (standing rate)
+	PriceOut       float64       `json:"price_out,omitempty"`
+	PriceCacheRead float64       `json:"price_cache_read,omitempty"` // optional override (default in×0.1)
+	PromoPricing   *PromoPricing `json:"promo_pricing,omitempty"`    // optional date-bounded promotional rate card
 
 	// PriceTiers bends the rate card by PROMPT SIZE. Several vendors now price a
 	// long prompt differently from a short one (GPT-6 Astra doubles input and
@@ -108,13 +110,14 @@ type CatalogModel struct {
 // tier word to its vendor, e.g. gemini+flash-lite). First matching rule that
 // DECLARES a field wins for that field.
 type familyRule struct {
-	Match          []string    `json:"match,omitempty"`
-	MatchAll       []string    `json:"match_all,omitempty"`
-	Window         int         `json:"window,omitempty"`
-	PriceIn        float64     `json:"price_in,omitempty"`
-	PriceOut       float64     `json:"price_out,omitempty"`
-	PriceCacheRead float64     `json:"price_cache_read,omitempty"`
-	PriceTiers     []PriceTier `json:"price_tiers,omitempty"`
+	Match          []string      `json:"match,omitempty"`
+	MatchAll       []string      `json:"match_all,omitempty"`
+	Window         int           `json:"window,omitempty"`
+	PriceIn        float64       `json:"price_in,omitempty"`
+	PriceOut       float64       `json:"price_out,omitempty"`
+	PriceCacheRead float64       `json:"price_cache_read,omitempty"`
+	PromoPricing   *PromoPricing `json:"promo_pricing,omitempty"`
+	PriceTiers     []PriceTier   `json:"price_tiers,omitempty"`
 }
 
 func (r familyRule) matches(model string) bool {
@@ -441,6 +444,43 @@ func applyTiers(p Pricing, tiers []PriceTier, promptTokens int) Pricing {
 	}
 }
 
+// PromoPricing is a time-bounded introductory or promotional rate card in
+// models.json. While the current UTC date (YYYY-MM-DD) is within [From, Until]
+// (inclusive; From is optional), its rates override the standing PriceIn /
+// PriceOut / PriceCacheRead; once Until passes, standing pricing automatically
+// takes effect with no code or catalog edit required.
+type PromoPricing struct {
+	From           string  `json:"from,omitempty"` // optional inclusive YYYY-MM-DD start date (UTC)
+	Until          string  `json:"until"`          // inclusive YYYY-MM-DD end date (UTC)
+	PriceIn        float64 `json:"price_in"`
+	PriceOut       float64 `json:"price_out"`
+	PriceCacheRead float64 `json:"price_cache_read,omitempty"`
+}
+
+// pricingToday returns the current UTC date as YYYY-MM-DD for promotional
+// window checks. Overridable in tests so standing and promotional windows can
+// both be verified deterministically regardless of the wall clock.
+var pricingToday = func() string {
+	return time.Now().UTC().Format("2006-01-02")
+}
+
+func (p *PromoPricing) activeOn(date string) bool {
+	if p == nil || p.Until == "" || p.PriceIn <= 0 || date == "" {
+		return false
+	}
+	if p.From != "" && date < p.From {
+		return false
+	}
+	return date <= p.Until
+}
+
+func effectivePricing(in, out, cacheRead float64, promo *PromoPricing, date string) Pricing {
+	if promo.activeOn(date) {
+		return makePricing(promo.PriceIn, promo.PriceOut, promo.PriceCacheRead)
+	}
+	return makePricing(in, out, cacheRead)
+}
+
 func makePricing(in, out, cacheRead float64) Pricing {
 	if cacheRead == 0 {
 		cacheRead = in * 0.1
@@ -454,15 +494,56 @@ func makePricing(in, out, cacheRead float64) Pricing {
 // gateway's), so every id that can serve must resolve to a non-zero card — the
 // family floor guarantees Fireworks-served ids are never $0.
 func rateCard(model string) (Pricing, []PriceTier) {
+	return rateCardOn(model, pricingToday())
+}
+
+func rateCardOn(model, date string) (Pricing, []PriceTier) {
 	if m, ok := LookupModel(model); ok && m.PriceIn > 0 {
-		return makePricing(m.PriceIn, m.PriceOut, m.PriceCacheRead), m.PriceTiers
+		return effectivePricing(m.PriceIn, m.PriceOut, m.PriceCacheRead, m.PromoPricing, date), m.PriceTiers
 	}
 	for _, r := range modelCatalog.file.Families {
 		if r.PriceIn > 0 && r.matches(model) {
-			return makePricing(r.PriceIn, r.PriceOut, r.PriceCacheRead), r.PriceTiers
+			return effectivePricing(r.PriceIn, r.PriceOut, r.PriceCacheRead, r.PromoPricing, date), r.PriceTiers
 		}
 	}
 	return makePricing(modelCatalog.file.Defaults.PriceIn, modelCatalog.file.Defaults.PriceOut, 0), nil
+}
+
+// LookupModelPricing returns a model's base rate card when the model has known
+// pricing in the catalog (an explicit entry or a matching family rule), and
+// ok=false when the model is unknown and would only fall back to Defaults.
+func LookupModelPricing(model string) (Pricing, bool) {
+	return LookupModelPricingOn(model, pricingToday())
+}
+
+// LookupModelPricingOn is LookupModelPricing evaluated at an explicit UTC date
+// (YYYY-MM-DD), honoring any active promotional window on that date.
+func LookupModelPricingOn(model, date string) (Pricing, bool) {
+	if model == "" {
+		return Pricing{}, false
+	}
+	if m, ok := LookupModel(model); ok {
+		if m.PriceIn > 0 {
+			return effectivePricing(m.PriceIn, m.PriceOut, m.PriceCacheRead, m.PromoPricing, date), true
+		}
+		for _, r := range modelCatalog.file.Families {
+			if r.PriceIn > 0 && (r.matches(m.ID) || r.matches(m.Label)) {
+				return effectivePricing(r.PriceIn, r.PriceOut, r.PriceCacheRead, r.PromoPricing, date), true
+			}
+		}
+	}
+	for _, r := range modelCatalog.file.Families {
+		if r.PriceIn > 0 && r.matches(model) {
+			return effectivePricing(r.PriceIn, r.PriceOut, r.PriceCacheRead, r.PromoPricing, date), true
+		}
+	}
+	return Pricing{}, false
+}
+
+// ModelPricingOn returns a model's base rate card on a specific UTC date (YYYY-MM-DD).
+func ModelPricingOn(model, date string) Pricing {
+	p, _ := rateCardOn(model, date)
+	return p
 }
 
 // ModelPricing returns a model's BASE rate card — the short-prompt rates, before

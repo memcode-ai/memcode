@@ -3,6 +3,7 @@ package vxui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -10,6 +11,7 @@ import (
 	"github.com/memcode-ai/vaxis"
 	"github.com/memcode-ai/vaxis/ui"
 
+	"github.com/memcode-ai/memcode/catalog"
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/provider"
 )
@@ -78,7 +80,9 @@ func (s *appState) openPinPicker(purpose string) {
 	}()
 }
 
-// pinEntries turns the gateway's pinnable models into picker rows.
+// pinEntries turns the gateway's pinnable models into picker rows, sorted from
+// cheapest to most expensive by uncached input price then output price, with
+// unknown-pricing models placed at the bottom.
 func pinEntries(pins []provider.PinnableModel) []modelEntry {
 	entries := make([]modelEntry, 0, len(pins))
 	for _, p := range pins {
@@ -88,7 +92,39 @@ func pinEntries(pins []provider.PinnableModel) []modelEntry {
 		}
 		entries = append(entries, modelEntry{label: p.Label, name: name, desc: p.Desc, window: p.Window, byok: p.Byok})
 	}
-	return entries
+	return sortModelEntries(entries)
+}
+
+// sortModelEntries orders models from cheapest to most expensive regardless of
+// provider: primary key = uncached input price, secondary key = output price,
+// models with unknown pricing at the bottom (and any endpoint freeText row last).
+func sortModelEntries(entries []modelEntry) []modelEntry {
+	out := append([]modelEntry(nil), entries...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.freeText != b.freeText {
+			return !a.freeText
+		}
+		if (a.label == "") != (b.label == "") {
+			return a.label == ""
+		}
+		pa, oka := catalog.LookupModelPricing(a.label)
+		pb, okb := catalog.LookupModelPricing(b.label)
+		if oka != okb {
+			return oka // known pricing before unknown pricing
+		}
+		if !oka {
+			return false
+		}
+		if pa.Input != pb.Input {
+			return pa.Input < pb.Input
+		}
+		if pa.Output != pb.Output {
+			return pa.Output < pb.Output
+		}
+		return pa.CacheRead < pb.CacheRead
+	})
+	return out
 }
 
 func sameEntries(a, b []modelEntry) bool {
@@ -139,14 +175,15 @@ func (s *appState) endpointModelSlash(ep provider.Endpoint, arg string) {
 }
 
 // openModelPicker opens the modal over the given rows on the UI thread,
-// preselecting the current choice.
+// sorting models by price and preselecting the current choice.
 func (s *appState) openModelPicker(entries []modelEntry, cur string) {
+	sorted := sortModelEntries(entries)
 	s.rt.Dispatch(func() {
 		s.SetState(func() {
-			s.modelEntries = entries
+			s.modelEntries = sorted
 			s.modelOrig = cur
 			s.modelSel = 0
-			for i, e := range entries {
+			for i, e := range sorted {
 				if e.label != "" && e.label == cur {
 					s.modelSel = i
 				}
@@ -362,8 +399,8 @@ func (s *appState) openModelPickerFor(purpose string) {
 	s.openPinPicker(purpose)
 }
 
-// modelPickerView renders the flat model picker: Automatic first (hosted),
-// then the models on offer, the current choice marked. Endpoint mode titles
+// modelPickerView renders the flat model picker sorted by price, with aligned
+// Input / Cache / Output (USD / MTok) and Context columns. Endpoint mode titles
 // the card with the endpoint and swaps to the id-entry stage while typing.
 func (s *appState) modelPickerView() ui.Widget {
 	title := "Select a model"
@@ -371,11 +408,9 @@ func (s *appState) modelPickerView() ui.Widget {
 		title += " — endpoint " + ep.Name
 	}
 	var rows []ui.Widget
-	rows = append(rows, ui.RichText{Spans: []ui.TextSpan{
-		{Text: title, Style: s.sty.brand},
-	}})
 	if s.modelTyping {
 		rows = append(rows,
+			ui.RichText{Spans: []ui.TextSpan{{Text: title, Style: s.sty.brand}}},
 			ui.RichText{Spans: []ui.TextSpan{
 				{Text: "  model id: ", Style: s.sty.muted},
 				{Text: string(s.modelInput), Style: s.sty.emph},
@@ -385,63 +420,153 @@ func (s *appState) modelPickerView() ui.Widget {
 		)
 		return s.card(rows...)
 	}
+	hdr := modelPickerHeader(s.modelEntries)
+	titlePad := (2 + modelPickerNameWidth(s.modelEntries) + 3) - utf8.RuneCountInString(title)
+	if titlePad < 2 {
+		titlePad = 2
+	}
+	rows = append(rows,
+		ui.RichText{Spans: []ui.TextSpan{
+			{Text: title, Style: s.sty.brand},
+			{Text: strings.Repeat(" ", titlePad) + "USD / MTok", Style: s.sty.muted},
+		}},
+		ui.SizedBox{Height: 1},
+		ui.RichText{Spans: []ui.TextSpan{{Text: hdr, Style: s.sty.muted}}},
+	)
 	opts := make([]choice, 0, len(s.modelEntries))
 	for _, row := range modelPickerRows(s.modelEntries, s.modelOrig) {
 		opts = append(opts, choice{label: row})
 	}
 	rows = append(rows, s.optionList(opts, s.modelSel, false)...)
-	rows = append(rows, s.hintRow("↑↓ select · Enter · Esc cancel"))
+	rows = append(rows, ui.SizedBox{Height: 1}, s.hintRow("↑↓ select · Enter · Esc cancel"))
 	return s.card(rows...)
 }
 
-// modelPickerRows lays out the picker rows in four aligned columns: friendly
-// name (✔ marks the active choice), the description, the context window, and a
-// trailing byok tag for models served on the user's own API key. A window or
-// tag trailing the variable-length description drifted left and right per row
-// without the straight columns.
-func modelPickerRows(entries []modelEntry, orig string) []string {
-	const autoName, autoDesc = "Automatic (recommended)", "memcode picks the right model per turn"
-	const freeTextName, freeTextDesc = "Type a model id…", "anything this endpoint serves"
-	// All width math is in RUNES (columns), never bytes — a non-ASCII model name
-	// measured in bytes would over-pad and shear every column to its right.
+// fmtPrice formats a per-MTok USD rate ($0.10, $0.025, $15.00), keeping at least
+// 2 decimal places and up to 4 when sub-cent digits are non-zero.
+func fmtPrice(v float64) string {
+	if v <= 0 {
+		return "-"
+	}
+	s := fmt.Sprintf("%.4f", v)
+	s = strings.TrimRight(s, "0")
+	if parts := strings.SplitN(s, ".", 2); len(parts) == 2 && len(parts[1]) < 2 {
+		s = fmt.Sprintf("%.2f", v)
+	}
+	return "$" + s
+}
+
+func modelPickerCols(entries []modelEntry) (nameW, inW, cacheW, outW, winW int) {
 	rlen := utf8.RuneCountInString
-	nameW, descW, winW := rlen(autoName), rlen(autoDesc), 0
+	nameW = rlen("Model")
+	inW = rlen("Input")
+	cacheW = rlen("Cache")
+	outW = rlen("Output")
+	winW = rlen("Context")
 	for _, e := range entries {
-		if n := rlen(e.name); n > nameW {
-			nameW = n
+		n := e.name
+		if e.freeText {
+			n = "Type a model id…"
+		} else if e.label == "" {
+			n = "Automatic (recommended)"
 		}
-		if n := rlen(e.desc); n > descW {
-			descW = n
+		if w := rlen(n); w > nameW {
+			nameW = w
 		}
-		if n := rlen(fmtWindow(e.window)); n > winW {
-			winW = n
+		if p, ok := catalog.LookupModelPricing(e.label); ok {
+			if w := rlen(fmtPrice(p.Input)); w > inW {
+				inW = w
+			}
+			if w := rlen(fmtPrice(p.CacheRead)); w > cacheW {
+				cacheW = w
+			}
+			if w := rlen(fmtPrice(p.Output)); w > outW {
+				outW = w
+			}
+		}
+		if w := rlen(fmtWindow(e.window)); w > winW {
+			winW = w
 		}
 	}
 	nameW += 2 // room for " ✔"
+	return nameW, inW, cacheW, outW, winW
+}
+
+func modelPickerNameWidth(entries []modelEntry) int {
+	nameW, _, _, _, _ := modelPickerCols(entries)
+	return nameW
+}
+
+func padLeftRunes(s string, w int) string {
+	if pad := w - utf8.RuneCountInString(s); pad > 0 {
+		return strings.Repeat(" ", pad) + s
+	}
+	return s
+}
+
+func padRightRunes(s string, w int) string {
+	if pad := w - utf8.RuneCountInString(s); pad > 0 {
+		return s + strings.Repeat(" ", pad)
+	}
+	return s
+}
+
+func modelPickerHeader(entries []modelEntry) string {
+	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
+	// optionList prefixes every row with 2 columns ("  " or "❯ "), so "Model" spans 2+nameW.
+	return padRightRunes("Model", 2+nameW) +
+		"   " + padLeftRunes("Input", inW) +
+		"   " + padLeftRunes("Cache", cacheW) +
+		"   " + padLeftRunes("Output", outW) +
+		"   " + padLeftRunes("Context", winW)
+}
+
+// modelPickerRows lays out the picker rows in aligned columns: friendly name
+// (✔ marks the active choice), Input / Cache / Output prices per MTok, Context
+// window, and a trailing byok tag when served on the user's own API key.
+func modelPickerRows(entries []modelEntry, orig string) []string {
+	const autoName = "Automatic (recommended)"
+	const freeTextName = "Type a model id…"
+	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
-		name, desc, current := e.name, e.desc, e.label == orig
-		switch {
-		case e.freeText: // the endpoint-mode escape hatch — never "current"
-			name, desc, current = freeTextName, freeTextDesc, false
-		case e.label == "":
-			name, desc, current = autoName, autoDesc, orig == ""
+		if e.freeText {
+			out = append(out, freeTextName)
+			continue
 		}
-		if current {
+		if e.label == "" {
+			name := autoName
+			if orig == "" {
+				name += " ✔"
+			}
+			out = append(out, name)
+			continue
+		}
+		name := e.name
+		if e.label == orig {
 			name += " ✔"
 		}
-		// Pad by rune count, not bytes — "✔" is 3 bytes but 1 column, and a byte pad
-		// would shear the description column on the current row.
-		if pad := nameW - rlen(name); pad > 0 {
-			name += strings.Repeat(" ", pad)
+		name = padRightRunes(name, nameW)
+		inStr, cacheStr, outStr := "-", "-", "-"
+		if p, ok := catalog.LookupModelPricing(e.label); ok {
+			inStr = fmtPrice(p.Input)
+			cacheStr = fmtPrice(p.CacheRead)
+			outStr = fmtPrice(p.Output)
 		}
-		row := name + "  " + desc
 		w := fmtWindow(e.window)
+		winCell := ""
 		if w != "" || e.byok {
-			row += strings.Repeat(" ", descW-rlen(desc)) + "  " + w
+			winCell = padLeftRunes(w, winW)
+		}
+		row := name +
+			"   " + padLeftRunes(inStr, inW) +
+			"   " + padLeftRunes(cacheStr, cacheW) +
+			"   " + padLeftRunes(outStr, outW)
+		if winCell != "" {
+			row += "   " + winCell
 		}
 		if e.byok {
-			row += strings.Repeat(" ", winW-rlen(w)) + "  byok"
+			row += "  byok"
 		}
 		out = append(out, strings.TrimRight(row, " "))
 	}

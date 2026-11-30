@@ -103,31 +103,55 @@ func TestCostShowsUSD(t *testing.T) {
 // TestModelPickerRowsNonASCIIAlignment: column widths and pads must both be
 // rune-based — a byte-measured width for a non-ASCII name ("ministral-3b-instruct"
 // is fine, "übermodel-α" is not) over-padded and sheared every column to its
-// right. Lock that the description/window columns start at the same rune offset
-// on ASCII and non-ASCII rows alike.
+// right. Lock that the price/window columns end at the same rune offset on
+// ASCII and non-ASCII rows alike.
 func TestModelPickerRowsNonASCIIAlignment(t *testing.T) {
 	entries := []modelEntry{
 		{}, // row 0: Automatic
-		{label: "plain", name: "plain-model-xxxxxxxxxxxxxx", desc: "ascii row", window: 1_000_000},
-		{label: "uni", name: "übermodel-αβγ-xxxxxxxxxxxxx", desc: "unicode row", window: 500_000},
+		{label: "sonnet", name: "plain-model-xxxxxxxxxxxxxx", desc: "ascii row", window: 1_000_000},
+		{label: "sonnet", name: "übermodel-αβγ-xxxxxxxxxxxxx", desc: "unicode row", window: 500_000},
 	}
 	rows := modelPickerRows(entries, "")
-	// Skip row 0 (Automatic); compare the two model rows.
-	descCol := func(row, desc string) int {
-		i := strings.Index(row, desc)
-		if i < 0 {
-			t.Fatalf("row %q missing desc %q", row, desc)
+	if len([]rune(rows[1])) != len([]rune(rows[2])) {
+		t.Fatalf("window column sheared across ASCII vs non-ASCII rows:\n%s (%d runes)\n%s (%d runes)",
+			rows[1], len([]rune(rows[1])), rows[2], len([]rune(rows[2])))
+	}
+	if strings.Contains(rows[1], "ascii row") || strings.Contains(rows[2], "unicode row") {
+		t.Fatalf("generic marketing descriptions must be replaced by price columns:\n%s\n%s", rows[1], rows[2])
+	}
+}
+
+func TestModelPickerSortAndPricingColumns(t *testing.T) {
+	entries := []modelEntry{
+		{label: "unknown-local", name: "Unknown Local", window: 128_000},
+		{label: "opus", name: "Opus 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "sonnet", name: "Sonnet 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "haiku", name: "Haiku 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{freeText: true},
+	}
+	sorted := sortModelEntries(entries)
+	// Cheapest input first (haiku < sonnet < opus), unknown pricing at the bottom, freeText last.
+	wantOrder := []string{"haiku", "sonnet", "opus", "unknown-local", ""}
+	for i, want := range wantOrder {
+		if sorted[i].label != want {
+			t.Fatalf("sorted[%d].label = %q, want %q (full=%+v)", i, sorted[i].label, want, sorted)
 		}
-		return len([]rune(row[:i]))
 	}
-	a := descCol(rows[1], "ascii row")
-	b := descCol(rows[2], "unicode row")
-	if a != b {
-		t.Fatalf("description column sheared: ascii row at rune col %d, unicode row at %d\nrows:\n%s\n%s", a, b, rows[1], rows[2])
+
+	hdr := modelPickerHeader(sorted)
+	for _, col := range []string{"Model", "Input", "Cache", "Output", "Context"} {
+		if !strings.Contains(hdr, col) {
+			t.Errorf("header %q missing column %q", hdr, col)
+		}
 	}
-	winA := descCol(rows[1], "1M")
-	winB := descCol(rows[2], "500K")
-	if winA != winB {
-		t.Fatalf("window column sheared: %d vs %d\nrows:\n%s\n%s", winA, winB, rows[1], rows[2])
+
+	rows := modelPickerRows(sorted, "sonnet")
+	if !strings.Contains(rows[1], "Sonnet 5.5 ✔") {
+		t.Errorf("current selection indicator missing on sonnet row: %q", rows[1])
+	}
+	for _, r := range rows[:3] {
+		if !strings.Contains(r, "$") || strings.Contains(r, "Marketing blurb") {
+			t.Errorf("expected $ pricing and no marketing description in row: %q", r)
+		}
 	}
 }

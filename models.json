@@ -59,7 +59,13 @@
       "price_in": 4.0,
       "price_out": 20.0,
       "price_cache_read": 0.2,
-      "_note": "Gemini 4 Carbon (Google, gemini-4-carbon), Google's strongest reasoning model. Replaces Gemini 3.1 Pro as the Gemini frontier model; the 3.1 Pro and 3 Pro preview ids are aliased so pins migrate. VERIFIED LIVE on Vertex (location global) 2026-11-18: generateContent, function calling, Google Search grounding. Gemini 4 REJECTS thinkingBudget (400 'Use thinking level instead') and takes only thinkingLevel LOW, MEDIUM or HIGH (MINIMAL 400s and there is no off), which is the thinking_levels flag. LIMITS from the models page: 1M in, 64K out. PRICING verified aistudio.google.com/docs/pricing 2026-11-18: $4/$20, cache $0.20 (0.05x, hence price_cache_read), flat across the whole window. That is the card from 2026-12-01; Google charges an introductory $2/$10 (cache $0.10) through 2026-11-30, and the catalog carries the standing price instead of a dated flip (Tim, 2026-11-18).",
+      "promo_pricing": {
+        "until": "2026-11-30",
+        "price_in": 2.0,
+        "price_out": 10.0,
+        "price_cache_read": 0.1
+      },
+      "_note": "Gemini 4 Carbon (Google, gemini-4-carbon), Google's strongest reasoning model. Replaces Gemini 3.1 Pro as the Gemini frontier model; the 3.1 Pro and 3 Pro preview ids are aliased so pins migrate. VERIFIED LIVE on Vertex (location global) 2026-11-18: generateContent, function calling, Google Search grounding. Gemini 4 REJECTS thinkingBudget (400 'Use thinking level instead') and takes only thinkingLevel LOW, MEDIUM or HIGH (MINIMAL 400s and there is no off), which is the thinking_levels flag. LIMITS from the models page: 1M in, 64K out. PRICING verified aistudio.google.com/docs/pricing 2026-11-18: standing $4/$20, cache $0.20 (0.05x) from 2026-12-01; introductory $2/$10 (cache $0.10) through 2026-11-30 via promo_pricing.",
       "pinnable": true,
       "group": "Gemini",
       "desc": "Deep reasoning",
@@ -133,7 +139,13 @@
       "price_in": 4.0,
       "price_out": 20.0,
       "price_cache_read": 0.2,
-      "_note": "Gemini 4 Argon (Google, gemini-4-argon). VERIFIED LIVE on Vertex (location global) 2026-11-28: generateContent, function calling, Google Search grounding. Takes thinkingLevel LOW, MEDIUM, or HIGH (XHIGH 400s), hence thinking_levels: true.",
+      "promo_pricing": {
+        "until": "2026-11-30",
+        "price_in": 2.0,
+        "price_out": 10.0,
+        "price_cache_read": 0.1
+      },
+      "_note": "Gemini 4 Argon (Google, gemini-4-argon). VERIFIED LIVE on Vertex (location global) 2026-11-28: generateContent, function calling, Google Search grounding. Takes thinkingLevel LOW, MEDIUM, or HIGH (XHIGH 400s), hence thinking_levels: true. Standing $4/$20 (cache $0.20) from 2026-12-01; introductory $2/$10 (cache $0.10) through 2026-11-30 via promo_pricing.",
       "pinnable": true,
       "group": "Gemini",
       "desc": "Fast frontier reasoning",
@@ -200,7 +212,13 @@
       "price_in": 1.5,
       "price_out": 7.5,
       "price_cache_read": 0.15,
-      "_note": "Gemini 3.8 Flash (Google, gemini-3.8-flash). Standing pricing $1.50/$7.50, cache $0.15 (introductory $0.75/$3.75 through 2026-12-31). Uses thinkingBudget (thinking_levels omitted).",
+      "promo_pricing": {
+        "until": "2026-12-31",
+        "price_in": 0.75,
+        "price_out": 3.75,
+        "price_cache_read": 0.075
+      },
+      "_note": "Gemini 3.8 Flash (Google, gemini-3.8-flash). Standing pricing $1.50/$7.50, cache $0.15 from 2027-01-01; introductory $0.75/$3.75 (cache $0.075) through 2026-12-31 via promo_pricing. Uses thinkingBudget (thinking_levels omitted).",
       "pinnable": true,
       "group": "Gemini",
       "desc": "Balanced speed & cost",
@@ -886,7 +904,13 @@
       "price_in": 4.0,
       "price_out": 20.0,
       "price_cache_read": 0.2,
-      "_note": "Gemini 4 Carbon/Argon standing card from 2026-12-01: $4/$20, cache $0.20 (aistudio.google.com/docs/pricing, verified 2026-11-18). The introductory $2/$10 through 2026-11-30 is deliberately not modeled."
+      "promo_pricing": {
+        "until": "2026-11-30",
+        "price_in": 2.0,
+        "price_out": 10.0,
+        "price_cache_read": 0.1
+      },
+      "_note": "Gemini 4 Carbon/Argon standing card from 2026-12-01: $4/$20, cache $0.20 (aistudio.google.com/docs/pricing, verified 2026-11-18); introductory $2/$10 (cache $0.10) through 2026-11-30."
     },
     {
       "match": [
@@ -926,9 +950,16 @@
         "gemini"
       ],
       "window": 1000000,
-      "price_in": 0.75,
-      "price_out": 3.75,
-      "_note": "windows: all gemini-3.x are 1M; pricing: tier-word rules above catch lite/pro, this row is the flash default (gemini-3.8-flash rate)"
+      "price_in": 1.5,
+      "price_out": 7.5,
+      "price_cache_read": 0.15,
+      "promo_pricing": {
+        "until": "2026-12-31",
+        "price_in": 0.75,
+        "price_out": 3.75,
+        "price_cache_read": 0.075
+      },
+      "_note": "windows: all gemini-3.x are 1M; pricing: tier-word rules above catch lite/pro, this row is the flash default (gemini-3.8-flash standing $1.50/$7.50 from 2027-01-01, promo $0.75/$3.75 through 2026-12-31)"
     },
     {
       "match": [

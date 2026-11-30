@@ -9,7 +9,15 @@ import (
 // substring-drift bug where pinning "gemini-3-pro" silently missed every shipped
 // gemini id (gemini-3.1-pro-preview / gemini-3.8-flash / gemini-3.5-flash-lite)
 // and dropped them all onto the Flash rate. Match by tier word within the vendor.
+func withPricingDate(t *testing.T, date string) {
+	t.Helper()
+	prev := pricingToday
+	pricingToday = func() string { return date }
+	t.Cleanup(func() { pricingToday = prev })
+}
+
 func TestModelPricingRealIDs(t *testing.T) {
+	withPricingDate(t, "2027-01-01") // test standing rates after 2026 promotional windows
 	cases := []struct {
 		id      string
 		in, out float64
@@ -80,6 +88,7 @@ func TestModelPricingRealIDs(t *testing.T) {
 // substring table silently dropped "terra"/"sol"/"luna" onto the default sonnet
 // rate. The catalog's label index closes that hole.
 func TestModelPricingByLabel(t *testing.T) {
+	withPricingDate(t, "2027-01-01")
 	cases := []struct {
 		label string
 		in    float64
@@ -139,6 +148,7 @@ func TestContextWindowFireworks(t *testing.T) {
 // 0.25x, kimi per-tier, glm-5p2 0.1x explicit); writes are always 1.25x input.
 // Pinned to the same numbers as apps/www/src/config/__tests__/ai-models.test.js.
 func TestModelPricingCacheRates(t *testing.T) {
+	withPricingDate(t, "2027-01-01")
 	cases := []struct {
 		id                    string
 		cacheRead, cacheWrite float64
@@ -310,6 +320,42 @@ func TestMinReasoningEffort(t *testing.T) {
 	}
 	if got := MinReasoningEffort("some-model-nobody-added"); got != "" {
 		t.Errorf("unknown floor = %q, want \"\"", got)
+	}
+}
+
+func TestPromoPricingWindows(t *testing.T) {
+	// 1. Inside Nov 2026 window (2026-11-30): Carbon/Argon at $2/$10/$0.10, 3.8 Flash at $0.75/$3.75/$0.075.
+	withPricingDate(t, "2026-11-30")
+	for _, m := range []string{"gemini-4-carbon", "gemini-pro", "gemini-3.1-pro-preview", "gemini-4-argon", "gemini-argon"} {
+		p := ModelPricing(m)
+		if p.Input != 2.0 || p.Output != 10.0 || p.CacheRead != 0.1 {
+			t.Errorf("2026-11-30 %s = %+v, want promo 2/10/0.1", m, p)
+		}
+		lp, ok := LookupModelPricing(m)
+		if !ok || lp != p {
+			t.Errorf("2026-11-30 LookupModelPricing(%s) = %+v (ok=%v), want %+v", m, lp, ok, p)
+		}
+	}
+	if p := ModelPricing("gemini-3.8-flash"); p.Input != 0.75 || p.Output != 3.75 || p.CacheRead != 0.075 {
+		t.Errorf("2026-11-30 gemini-3.8-flash = %+v, want promo 0.75/3.75/0.075", p)
+	}
+
+	// 2. Dec 1, 2026 (2026-12-01): Carbon/Argon automatically flip to standing $4/$20/$0.20;
+	// 3.8 Flash remains on promo through 2026-12-31.
+	withPricingDate(t, "2026-12-01")
+	for _, m := range []string{"gemini-4-carbon", "gemini-pro", "gemini-4-argon"} {
+		if p := ModelPricing(m); p.Input != 4.0 || p.Output != 20.0 || p.CacheRead != 0.2 {
+			t.Errorf("2026-12-01 %s = %+v, want standing 4/20/0.2", m, p)
+		}
+	}
+	if p := ModelPricing("gemini-3.8-flash"); p.Input != 0.75 || p.Output != 3.75 || p.CacheRead != 0.075 {
+		t.Errorf("2026-12-01 gemini-3.8-flash = %+v, want promo 0.75/3.75/0.075", p)
+	}
+
+	// 3. Jan 1, 2027 (2027-01-01): 3.8 Flash automatically flips to standing $1.50/$7.50/$0.15.
+	withPricingDate(t, "2027-01-01")
+	if p := ModelPricing("gemini-3.8-flash"); p.Input != 1.5 || p.Output != 7.5 || p.CacheRead != 0.15 {
+		t.Errorf("2027-01-01 gemini-3.8-flash = %+v, want standing 1.50/7.50/0.15", p)
 	}
 }
 
