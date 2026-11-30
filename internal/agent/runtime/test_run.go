@@ -26,25 +26,60 @@ func (s *Session) runTestsTool(ctx context.Context, input json.RawMessage) toolR
 	cctx, cancel := context.WithTimeout(ctx, bashTimeout)
 	defer cancel()
 
-	switch runner := detectTestRunner(s.root); runner {
+	workDir, relPath := resolveTestRoot(s.root, in.Path)
+	in.Path = relPath
+
+	switch runner := detectTestRunner(workDir); runner {
 	case "go":
-		return s.runGoTests(cctx, in)
+		return s.runGoTests(cctx, workDir, in)
 	case "pytest":
-		return s.runGenericTests(cctx, "pytest", pytestArgs(in), in)
+		return s.runGenericTests(cctx, workDir, "pytest", pytestArgs(in), in)
 	case "unittest":
-		return s.runGenericTests(cctx, pythonBin(), unittestArgs(in), in)
+		return s.runGenericTests(cctx, workDir, pythonBin(), unittestArgs(in), in)
 	case "jest":
-		return s.runGenericTests(cctx, "npx", jestArgs(in), in)
+		return s.runGenericTests(cctx, workDir, "npx", jestArgs(in), in)
 	case "npm":
-		return s.runGenericTests(cctx, "npm", []string{"test", "--silent"}, in)
+		return s.runGenericTests(cctx, workDir, "npm", []string{"test", "--silent"}, in)
 	case "cargo":
-		return s.runGenericTests(cctx, "cargo", cargoArgs(in), in)
+		return s.runGenericTests(cctx, workDir, "cargo", cargoArgs(in), in)
 	case "make":
-		return s.runGenericTests(cctx, "make", []string{"test"}, in)
+		return s.runGenericTests(cctx, workDir, "make", []string{"test"}, in)
 	default:
 		return errResult("run_tests couldn't detect a test runner here (go.mod, Python test files, package.json, Cargo.toml or a Makefile test target). " +
 			"Run the project's tests with bash instead: a passing bash test run counts as verification, including for completing the final todo.")
 	}
+}
+
+// resolveTestRoot finds the nearest enclosing sub-project root for path when
+// s.root itself is a multi-repo parent with no top-level test marker.
+func resolveTestRoot(root, path string) (string, string) {
+	if path == "" || detectTestRunner(root) != "" {
+		return root, path
+	}
+	trimmed := strings.TrimSuffix(path, "/...")
+	trimmed = strings.TrimSuffix(trimmed, "...")
+	cand := filepath.Clean(filepath.Join(root, trimmed))
+	if st, err := os.Stat(cand); err != nil || !st.IsDir() {
+		cand = filepath.Dir(cand)
+	}
+	cleanRoot := filepath.Clean(root)
+	for d := cand; len(d) > len(cleanRoot) && strings.HasPrefix(d, cleanRoot+string(filepath.Separator)); d = filepath.Dir(d) {
+		if detectTestRunner(d) != "" {
+			rel, err := filepath.Rel(d, filepath.Clean(filepath.Join(root, trimmed)))
+			if err != nil || rel == "." {
+				if strings.HasSuffix(path, "/...") || strings.HasSuffix(path, "...") {
+					return d, "./..."
+				}
+				return d, ""
+			}
+			rel = "./" + filepath.ToSlash(rel)
+			if strings.HasSuffix(path, "/...") {
+				rel += "/..."
+			}
+			return d, rel
+		}
+	}
+	return root, path
 }
 
 // detectTestRunner picks a runner from repo markers, most specific first: Go,
@@ -161,7 +196,7 @@ type goTestEvent struct {
 
 // runGoTests runs `go test -json` and reduces the event stream to a structured summary:
 // pass/fail/skip counts and, for each failing test, its captured output.
-func (s *Session) runGoTests(ctx context.Context, in tools.RunTestsInput) toolResult {
+func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsInput) toolResult {
 	pkg := "./..."
 	if in.Path != "" {
 		pkg = in.Path
@@ -172,7 +207,7 @@ func (s *Session) runGoTests(ctx context.Context, in tools.RunTestsInput) toolRe
 	}
 	args = append(args, pkg)
 	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = s.root
+	cmd.Dir = dir
 	out, _ := cmd.CombinedOutput() // non-zero exit on failure is expected; we parse the stream
 
 	var pass, fail, skip int
@@ -255,12 +290,12 @@ func (s *Session) runGoTests(ctx context.Context, in tools.RunTestsInput) toolRe
 
 // runGenericTests runs pytest/jest and returns the summary line plus the failing tail —
 // less structured than Go, but still the signal (counts + what failed), not the full log.
-func (s *Session) runGenericTests(ctx context.Context, bin string, args []string, in tools.RunTestsInput) toolResult {
+func (s *Session) runGenericTests(ctx context.Context, dir, bin string, args []string, in tools.RunTestsInput) toolResult {
 	if _, err := exec.LookPath(bin); err != nil {
 		return errResult(bin + " isn't on PATH — run the project's test command via bash instead.")
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = s.root
+	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	text := strings.TrimSpace(string(out))
 	s.markVerified(err == nil)

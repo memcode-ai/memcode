@@ -369,6 +369,24 @@ func TestSynthTitle(t *testing.T) {
 // TestNormalTurnEndDoesNotMutateTodos establishes that ending a turn with a
 // normal final assistant response never automatically marks pending/active todos
 // done — ending a turn and completing a task are independent events.
+func TestBashTestRunClearsRunTestsBlocker(t *testing.T) {
+	s := &Session{}
+	s.mu.Lock()
+	s.noteCompletionBlockerLocked(1, wire.Block{Name: tools.RunTests}, errResult("failed"))
+	if s.metrics.blockerSeq == 0 {
+		s.mu.Unlock()
+		t.Fatal("expected run_tests failure to set completion blocker")
+	}
+	s.noteCompletionBlockerLocked(2, wire.Block{
+		Name:  tools.Bash,
+		Input: []byte(`{"command":"go test ./..."}`),
+	}, textResult("ok"))
+	s.mu.Unlock()
+	if msg := s.unresolvedCompletionBlocker(); msg != "" {
+		t.Fatalf("expected passing bash test run to clear blocker, got %q", msg)
+	}
+}
+
 func TestNormalTurnEndDoesNotMutateTodos(t *testing.T) {
 	s := newTodoSession(t)
 	s.runner = llm.NewRunner(fakeStreamer{text: "Blocked on approval; leaving the task open."})

@@ -183,6 +183,15 @@ func (s *Session) execute(ctx context.Context, u wire.Block) toolResult {
 // todo tracker refuses to mark work done while one is unresolved, so a model
 // cannot paper over "GitHub(create PR) · failed" with "Task(done)".
 func (s *Session) noteCompletionBlockerLocked(seq int, u wire.Block, tr toolResult) {
+	if u.Name == tools.Bash && !tr.isError && s.metrics.blockerLabel == "test run" {
+		var in tools.BashInput
+		if json.Unmarshal(u.Input, &in) == nil && looksLikeTest(in.Command) {
+			s.metrics.blockerSeq = 0
+			s.metrics.blockerLabel = ""
+			s.metrics.blockerDetail = ""
+			return
+		}
+	}
 	label, ok := completionBlockerLabel(u)
 	if !ok {
 		return

@@ -74,3 +74,23 @@ func TestRunTestsAdvertised(t *testing.T) {
 		t.Fatal("run_tests should be advertised")
 	}
 }
+
+func TestResolveTestRoot(t *testing.T) {
+	parent := t.TempDir()
+	sub := filepath.Join(parent, "memcode")
+	pkg := filepath.Join(sub, "internal", "doctrine")
+	if err := os.MkdirAll(pkg, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sub, "go.mod"), []byte("module example.com/m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, rel := resolveTestRoot(parent, "memcode/internal/doctrine/...")
+	if dir != sub || rel != "./internal/doctrine/..." {
+		t.Fatalf("got (%q, %q), want (%q, %q)", dir, rel, sub, "./internal/doctrine/...")
+	}
+	if r := detectTestRunner(dir); r != "go" {
+		t.Fatalf("detectTestRunner(%q) = %q, want go", dir, r)
+	}
+}
