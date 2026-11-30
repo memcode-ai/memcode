@@ -114,3 +114,51 @@ func TestStatusRowModeLabel(t *testing.T) {
 		t.Fatalf("plan turn status = %q, want Planning…", got)
 	}
 }
+
+func TestQueuedRowsDeriveDirectlyFromRuntimeState(t *testing.T) {
+	st, _, _, _ := newRecRunnerCapture(t)
+	st.width = 100
+
+	renderQueued := func() string {
+		var b strings.Builder
+		for _, w := range st.queuedRows() {
+			if rt, ok := w.(ui.RichText); ok {
+				for _, sp := range rt.Spans {
+					b.WriteString(sp.Text)
+				}
+				b.WriteByte('\n')
+			}
+		}
+		return b.String()
+	}
+
+	// Scheduler-queued requests render during a busy turn without touching st.todos.
+	st.setBusy(runtime.OwnerTurn)
+	st.queued = []string{"fix the spinner label"}
+	if got := renderQueued(); !strings.Contains(got, "fix the spinner label") || !strings.Contains(got, "ctrl+enter to send now") {
+		t.Fatalf("queuedRows(busy) = %q", got)
+	}
+	if len(st.todos) != 0 {
+		t.Fatalf("queued requests must not pollute st.todos, got %+v", st.todos)
+	}
+
+	// Once drained/idle, queuedRows disappears cleanly.
+	st.queued = nil
+	st.setBusy(runtime.OwnerNone)
+	if got := st.queuedRows(); len(got) != 0 {
+		t.Fatalf("expected no queuedRows when idle and empty, got %d", len(got))
+	}
+
+	// Plan-deferred requests render directly from session.PlanDeferredTitles() without touching st.todos.
+	st.w.sess.DeferWhilePlanning("check on the CI job", "Check on the CI job")
+	if got := renderQueued(); !strings.Contains(got, "Check on the CI job") || !strings.Contains(got, "queued to run after the plan") {
+		t.Fatalf("queuedRows(planDeferred) = %q", got)
+	}
+	if len(st.todos) != 0 {
+		t.Fatalf("plan-deferred requests must not pollute st.todos, got %+v", st.todos)
+	}
+	st.w.sess.DrainPlanDeferred()
+	if got := st.queuedRows(); len(got) != 0 {
+		t.Fatalf("expected no queuedRows after DrainPlanDeferred, got %d", len(got))
+	}
+}

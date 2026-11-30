@@ -5,8 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/events"
-	"github.com/memcode-ai/memcode/internal/todos"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -97,58 +95,52 @@ func (s *Session) ClassifyPlanMessage(ctx context.Context, text, task, draft str
 
 // DeferWhilePlanning parks a message the plan-intake classifier judged SEPARATE from the
 // plan: it never reaches the scheduler while planning (so it can't corrupt the draft), and
-// is instead tracked on the todo list — same synthTitle guard noteSeparateRequests uses,
-// so raw prose never lands on the list even when the classifier gave no title — and stays
-// visible instead of silently vanishing until DrainPlanDeferred replays it.
-// Unlike noteSeparateRequests, there is no live turn's *messages to append an FYI note into —
-// this fires OUTSIDE any turn, off the composer's intake path.
+// is held in s.planDeferred (with a concise synthesized display title for the TUI's queued
+// strip via PlanDeferredTitles) until DrainPlanDeferred replays it on ExitPlan.
+//
+// Ownership invariant: parked user requests are runtime-scheduled state, NOT model-owned
+// tasks — DeferWhilePlanning intentionally never mutates s.todos.
 func (s *Session) DeferWhilePlanning(text, title string) {
 	text = strings.TrimSpace(text)
 	if text == "" {
 		return
 	}
-	s.planDeferred = append(s.planDeferred, separateAsk{Text: text, Title: title})
-
 	displayTitle := synthTitle(title, text)
 	if displayTitle == "" {
 		displayTitle = followupFallbackTitle
 	}
-	item := todos.Item{Title: displayTitle, Status: todos.StatusPending, Owner: "main"}
-	// This fires on the TUI intake thread while the plan turn's runLoop reads
-	// s.todos on the engine goroutine — mutate under todosMu and hand the
-	// snapshot to emit/observer without the lock.
-	s.todosMu.Lock()
-	if len(s.todos) == 0 {
-		// No active task placeholder to preserve here (planning has its own lifecycle, not a
-		// running task) — the deferred item can seed the list directly.
-		s.todos = todos.Normalize(todos.List{item})
-	} else {
-		s.todos = todos.Append(s.todos, todos.List{item})
-	}
-	cur := append(todos.List(nil), s.todos...)
-	s.todosMu.Unlock()
+	s.planDeferredMu.Lock()
+	s.planDeferred = append(s.planDeferred, separateAsk{Text: text, Title: displayTitle})
+	s.planDeferredMu.Unlock()
+}
 
-	// Same provenance snapshot todoTool emits (this path fires outside any turn, so
-	// there's no turn ctx to thread through) — without it the mutation is invisible
-	// in events.jsonl.
-	s.emit(context.Background(), events.KindTodosUpdated, map[string]any{"action": "add", "source": "plan_intake", "items": cur})
-
-	if s.observer != nil {
-		s.observer.Todos(cur)
+// PlanDeferredTitles returns the display titles of requests currently parked until the
+// active plan finishes, for direct presentation in the TUI's queued-request strip.
+func (s *Session) PlanDeferredTitles() []string {
+	s.planDeferredMu.Lock()
+	defer s.planDeferredMu.Unlock()
+	if len(s.planDeferred) == 0 {
+		return nil
 	}
-	// Same one-line marker noteSeparateRequests prints, for scrollback consistency.
-	s.toolLine(true, "Task", "add", cur.Summary(), false)
+	out := make([]string, len(s.planDeferred))
+	for i, it := range s.planDeferred {
+		out[i] = it.Title
+	}
+	return out
 }
 
 // DrainPlanDeferred pops and clears every message parked by DeferWhilePlanning, FIFO —
 // called on ExitPlan (Execute or Cancel) so parked messages run once the plan work that
 // pushed them aside is actually done, exactly as the user asked.
 func (s *Session) DrainPlanDeferred() []string {
+	s.planDeferredMu.Lock()
 	if len(s.planDeferred) == 0 {
+		s.planDeferredMu.Unlock()
 		return nil
 	}
 	items := s.planDeferred
 	s.planDeferred = nil
+	s.planDeferredMu.Unlock()
 	texts := make([]string, len(items))
 	for i, it := range items {
 		texts[i] = it.Text

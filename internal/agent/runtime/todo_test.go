@@ -199,153 +199,59 @@ func TestTodoReadOnlyExplorerRejects(t *testing.T) {
 	}
 }
 
-// TestNoteSeparateRequestsSeedsPlaceholderWhenEmpty: the FIRST separate-note in a session
-// with no todo list yet must seed a placeholder item for the CURRENT task (marked active,
-// from activeText) BEFORE the new separate item(s) — otherwise todos.Append's "promote the
-// first pending item to active" would wrongly promote the separate ask ahead of the work
-// actually in progress.
-func TestNoteSeparateRequestsSeedsPlaceholderWhenEmpty(t *testing.T) {
-	s := newTodoSession(t)
-	var messages []wire.Message
-	s.noteSeparateRequests(context.Background(), "fix the auth bug", "", []separateAsk{{Text: "add a dashboard page"}}, &messages)
+// TestNoteSeparateRequestsDoesNotMutateModelTodos: runtime-scheduled separate follow-ups
+// live in the scheduler (and render directly from scheduler state), never in the model's
+// todo checklist. Whether s.todos is empty or already holds model-created tasks,
+// noteSeparateRequests must leave s.todos untouched and append only the verbatim FYI note
+// to *messages so the model can acknowledge it.
+func TestNoteSeparateRequestsDoesNotMutateModelTodos(t *testing.T) {
+	t.Run("empty todo list stays empty", func(t *testing.T) {
+		s := newTodoSession(t)
+		var messages []wire.Message
+		raw := "btw which should be allow automatically, along with any other read only or harmless shell commands"
+		s.noteSeparateRequests(context.Background(), "fix the auth bug", "Fix auth bug", []separateAsk{
+			{Text: raw, Title: "Auto-allow read-only shell commands"},
+			{Text: "add a dashboard page", Title: "Add a dashboard page"},
+		}, &messages)
 
-	if len(s.todos) != 2 {
-		t.Fatalf("expected [placeholder, separate item], got %+v", s.todos)
-	}
-	if s.todos[0].Title != "fix the auth bug" || s.todos[0].Status != todos.StatusActive {
-		t.Fatalf("item 1 should be the active placeholder from activeText, got %+v", s.todos[0])
-	}
-	if s.todos[1].Title != "add a dashboard page" || s.todos[1].Status != todos.StatusPending {
-		t.Fatalf("item 2 should be the pending separate item, got %+v", s.todos[1])
-	}
+		if len(s.todos) != 0 {
+			t.Fatalf("runtime must not seed synthetic todos for queued requests, got %+v", s.todos)
+		}
+		if len(messages) != 1 {
+			t.Fatalf("expected 1 FYI message, got %d", len(messages))
+		}
+		text := messages[0].Blocks[0].Text
+		if !strings.Contains(text, raw) || !strings.Contains(text, "add a dashboard page") {
+			t.Fatalf("FYI note should quote queued requests verbatim, got %q", text)
+		}
+		if strings.Contains(text, "todo list") {
+			t.Fatalf("FYI note must not claim requests were added to the todo list, got %q", text)
+		}
+	})
 
-	// The FYI note must land in *messages so the model can acknowledge it.
-	if len(messages) != 1 || !strings.Contains(messages[0].Blocks[0].Text, "add a dashboard page") {
-		t.Fatalf("expected the FYI note appended to messages, got %+v", messages)
-	}
-}
+	t.Run("existing model-created tasks stay untouched and incomplete", func(t *testing.T) {
+		s := newTodoSession(t)
+		s.todo(t, `{"action":"create","items":[{"title":"inspect loader"},{"title":"add upsert"}]}`)
+		if todos.ActiveIndex(s.todos) != 0 || s.todos[0].Title != "inspect loader" {
+			t.Fatalf("precondition: item 1 should be active, got %+v", s.todos)
+		}
 
-// TestNoteSeparateRequestsUsesSynthesizedActiveTitle: the concrete bug this locks — the
-// placeholder seed for the ACTIVE task must use the classifier's synthesized activeTitle
-// (same call as the per-item verdicts) rather than clipping the raw activeText, exactly
-// like separate items already get a synthesized title instead of their verbatim text.
-func TestNoteSeparateRequestsUsesSynthesizedActiveTitle(t *testing.T) {
-	s := newTodoSession(t)
-	var messages []wire.Message
-	rawActive := "ok so first let's chase down why the auth middleware keeps dropping the session cookie on refresh"
-	s.noteSeparateRequests(context.Background(), rawActive, "Fix session cookie dropped on refresh", []separateAsk{{Text: "add a dashboard page"}}, &messages)
+		var messages []wire.Message
+		s.noteSeparateRequests(context.Background(), "inspect loader", "", []separateAsk{{Text: "fix the readme typo"}}, &messages)
 
-	if len(s.todos) != 2 {
-		t.Fatalf("expected [placeholder, separate item], got %+v", s.todos)
-	}
-	if s.todos[0].Title != "Fix session cookie dropped on refresh" || s.todos[0].Status != todos.StatusActive {
-		t.Fatalf("placeholder should use the synthesized activeTitle, got %+v", s.todos[0])
-	}
-	if strings.Contains(s.todos[0].Title, "chase down") {
-		t.Fatalf("placeholder must not be the verbatim raw activeText: %q", s.todos[0].Title)
-	}
-}
-
-// TestNoteSeparateRequestsAppendsWhenListExists: with an existing list (already has an
-// active item), no placeholder is seeded — no duplicate, existing active item untouched —
-// and the separate item(s) just append as pending.
-func TestNoteSeparateRequestsAppendsWhenListExists(t *testing.T) {
-	s := newTodoSession(t)
-	s.todo(t, `{"action":"create","items":[{"title":"inspect loader"},{"title":"add upsert"}]}`)
-	if todos.ActiveIndex(s.todos) != 0 || s.todos[0].Title != "inspect loader" {
-		t.Fatalf("precondition: item 1 should be active, got %+v", s.todos)
-	}
-
-	var messages []wire.Message
-	s.noteSeparateRequests(context.Background(), "inspect loader", "", []separateAsk{{Text: "fix the readme typo"}}, &messages)
-
-	if len(s.todos) != 3 {
-		t.Fatalf("expected 3 items (no duplicate placeholder), got %+v", s.todos)
-	}
-	if s.todos[0].Title != "inspect loader" || s.todos[0].Status != todos.StatusActive {
-		t.Fatalf("existing active item must stay untouched, got %+v", s.todos[0])
-	}
-	if s.todos[2].Title != "fix the readme typo" || s.todos[2].Status != todos.StatusPending {
-		t.Fatalf("the separate item should append as pending, got %+v", s.todos[2])
-	}
-	if len(messages) != 1 || !strings.Contains(messages[0].Blocks[0].Text, "fix the readme typo") {
-		t.Fatalf("expected the FYI note appended to messages, got %+v", messages)
-	}
-}
-
-// TestNoteSeparateRequestsUsesSynthesizedTitle: when the classifier supplied a Title, the
-// todo item's title is the SYNTHESIZED one, not the raw verbatim text — the concrete bug
-// this locks: a todo list of pasted user sentences is unreadable, so a concise imperative
-// title must be used. The raw text still appears verbatim in the FYI note (buildSeparateNote
-// quotes the user's actual words back to the model), so both are checked independently.
-func TestNoteSeparateRequestsUsesSynthesizedTitle(t *testing.T) {
-	s := newTodoSession(t)
-	var messages []wire.Message
-	raw := "btw which should be allow automatically, along with any other read only or harmless shell commands, it shouldn't prompt for that"
-	s.noteSeparateRequests(context.Background(), "do the active work", "", []separateAsk{{Text: raw, Title: "Auto-allow read-only shell commands"}}, &messages)
-
-	if len(s.todos) != 2 {
-		t.Fatalf("expected [placeholder, separate item], got %+v", s.todos)
-	}
-	if s.todos[1].Title != "Auto-allow read-only shell commands" {
-		t.Fatalf("todo title should be the synthesized title, got %q", s.todos[1].Title)
-	}
-	if strings.Contains(s.todos[1].Title, "btw") {
-		t.Fatalf("todo title must not be the verbatim raw text: %q", s.todos[1].Title)
-	}
-	// The FYI note to the model still carries the verbatim text.
-	if len(messages) != 1 || !strings.Contains(messages[0].Blocks[0].Text, raw) {
-		t.Fatalf("FYI note should still quote the raw text verbatim, got %+v", messages)
-	}
-}
-
-// TestNoteSeparateRequestsFallsBackToRawTextWhenNoTitle: when the classifier didn't supply
-// a title (Title is "") but the raw text is itself title-shaped (short, single line), the
-// todo uses the raw text rather than dropping the item or leaving an empty title.
-func TestNoteSeparateRequestsFallsBackToRawTextWhenNoTitle(t *testing.T) {
-	s := newTodoSession(t)
-	var messages []wire.Message
-	s.noteSeparateRequests(context.Background(), "do the active work", "", []separateAsk{{Text: "fix the flaky test"}}, &messages)
-
-	if len(s.todos) != 2 || s.todos[1].Title != "fix the flaky test" {
-		t.Fatalf("expected the fallback raw-text title, got %+v", s.todos)
-	}
-}
-
-// TestNoteSeparateRequestsNeverPastesLongProse locks the ENFORCED half of "synthesized,
-// not verbatim" — the incident this fixes: no title from the classifier plus a long musing
-// raw text used to clip 200 chars of user prose onto the list. Now anything that isn't
-// title-shaped gets the fixed fallback label, and the verbatim text appears ONLY in the
-// FYI note the model reads.
-func TestNoteSeparateRequestsNeverPastesLongProse(t *testing.T) {
-	s := newTodoSession(t)
-	var messages []wire.Message
-	raw := "I'm not sure scripts should be a tool vs a prompt with directions since the llm can use the standard tools to just read write, update, etc? it just needs to make the script executable and there might be more to it"
-	s.noteSeparateRequests(context.Background(), "do the active work", "", []separateAsk{{Text: raw}}, &messages)
-
-	if len(s.todos) != 2 {
-		t.Fatalf("expected [placeholder, separate item], got %+v", s.todos)
-	}
-	if s.todos[1].Title != followupFallbackTitle {
-		t.Fatalf("long prose with no title must get the fallback label, got %q", s.todos[1].Title)
-	}
-	if len(messages) != 1 || !strings.Contains(messages[0].Blocks[0].Text, raw) {
-		t.Fatalf("FYI note should still quote the raw text verbatim, got %+v", messages)
-	}
-}
-
-// TestNoteSeparateRequestsRejectsEchoedTitle: a "title" that is the raw message echoed
-// back (over-long or multi-line) is not a synthesis — the sink must refuse it, not
-// render it. Guards against the cheap model pasting the text into the title field.
-func TestNoteSeparateRequestsRejectsEchoedTitle(t *testing.T) {
-	s := newTodoSession(t)
-	var messages []wire.Message
-	raw := "I'm not sure scripts should be a tool vs a prompt with directions since the llm can use the standard tools to just read write, update, etc? it just needs to make the script executable"
-	s.noteSeparateRequests(context.Background(), "do the active work", "", []separateAsk{{Text: raw, Title: raw}}, &messages)
-
-	if s.todos[1].Title != followupFallbackTitle {
-		t.Fatalf("an echoed over-long title must be rejected for the fallback label, got %q", s.todos[1].Title)
-	}
+		if len(s.todos) != 2 {
+			t.Fatalf("expected only the 2 model-created tasks, got %+v", s.todos)
+		}
+		if s.todos[0].Title != "inspect loader" || s.todos[0].Status != todos.StatusActive {
+			t.Fatalf("existing active model task must stay untouched, got %+v", s.todos[0])
+		}
+		if s.todos[1].Title != "add upsert" || s.todos[1].Status != todos.StatusPending {
+			t.Fatalf("existing pending model task must stay untouched, got %+v", s.todos[1])
+		}
+		if len(messages) != 1 || !strings.Contains(messages[0].Blocks[0].Text, "fix the readme typo") {
+			t.Fatalf("expected the FYI note appended to messages, got %+v", messages)
+		}
+	})
 }
 
 // TestSynthTitle pins the guard's exact boundaries.

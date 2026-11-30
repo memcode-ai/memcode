@@ -113,9 +113,9 @@ func TestClassifyPlanMessageFailsOpenOnError(t *testing.T) {
 	}
 }
 
-// TestDeferWhilePlanningSynthesizesTitle: DeferWhilePlanning tracks the parked message on
-// the todo list using the classifier's synthesized title, never the raw text, and buffers
-// it for later replay by DrainPlanDeferred.
+// TestDeferWhilePlanningSynthesizesTitle: DeferWhilePlanning parks the message in
+// planDeferred with the classifier's synthesized title (exposed via PlanDeferredTitles
+// for the TUI's queued strip) without mutating model-owned s.todos.
 func TestDeferWhilePlanningSynthesizesTitle(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -128,11 +128,12 @@ func TestDeferWhilePlanningSynthesizesTitle(t *testing.T) {
 
 	s.DeferWhilePlanning("unrelated but the CI job keeps flaking, can you look at it", "Fix the flaky CI job")
 
-	if len(s.todos) != 1 {
-		t.Fatalf("expected one todo item, got %d", len(s.todos))
+	if len(s.todos) != 0 {
+		t.Fatalf("DeferWhilePlanning must not mutate model-owned s.todos, got %+v", s.todos)
 	}
-	if s.todos[0].Title != "Fix the flaky CI job" {
-		t.Fatalf("todo title = %q, want the synthesized title, never raw text", s.todos[0].Title)
+	titles := s.PlanDeferredTitles()
+	if len(titles) != 1 || titles[0] != "Fix the flaky CI job" {
+		t.Fatalf("PlanDeferredTitles = %#v, want [Fix the flaky CI job]", titles)
 	}
 	if len(s.planDeferred) != 1 || s.planDeferred[0].Text != "unrelated but the CI job keeps flaking, can you look at it" {
 		t.Fatalf("planDeferred = %#v, want the raw text buffered for replay", s.planDeferred)
@@ -141,7 +142,7 @@ func TestDeferWhilePlanningSynthesizesTitle(t *testing.T) {
 
 // TestDeferWhilePlanningFallsBackToClippedText: when the classifier gave no title (error/
 // timeout/parse miss) and the raw text is itself title-shaped (short, single line), the
-// todo uses the raw text — never left blank.
+// display title uses the raw text — never left blank, and never mutating s.todos.
 func TestDeferWhilePlanningFallsBackToClippedText(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -154,14 +155,17 @@ func TestDeferWhilePlanningFallsBackToClippedText(t *testing.T) {
 
 	s.DeferWhilePlanning("fix the readme typo", "")
 
-	if len(s.todos) != 1 || s.todos[0].Title != "fix the readme typo" {
-		t.Fatalf("expected the raw text as a fallback title, got %#v", s.todos)
+	if len(s.todos) != 0 {
+		t.Fatalf("DeferWhilePlanning must not mutate s.todos, got %#v", s.todos)
+	}
+	if titles := s.PlanDeferredTitles(); len(titles) != 1 || titles[0] != "fix the readme typo" {
+		t.Fatalf("expected the raw text as a fallback title, got %#v", titles)
 	}
 }
 
 // TestDeferWhilePlanningNeverPastesLongProse: with no title and a long musing raw text,
-// the list gets the fixed fallback label — never 200 chars of pasted user prose. The
-// verbatim text is still buffered in planDeferred for replay, so nothing is lost.
+// PlanDeferredTitles gets the fixed fallback label — never 200 chars of pasted user prose.
+// The verbatim text is still buffered in planDeferred for replay, so nothing is lost.
 func TestDeferWhilePlanningNeverPastesLongProse(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -175,8 +179,11 @@ func TestDeferWhilePlanningNeverPastesLongProse(t *testing.T) {
 	raw := "I'm not sure scripts should be a tool vs a prompt with directions since the llm can use the standard tools to just read write, update, etc? it just needs to make the script executable"
 	s.DeferWhilePlanning(raw, "")
 
-	if len(s.todos) != 1 || s.todos[0].Title != followupFallbackTitle {
-		t.Fatalf("long prose with no title must get the fallback label, got %#v", s.todos)
+	if len(s.todos) != 0 {
+		t.Fatalf("DeferWhilePlanning must not mutate s.todos, got %#v", s.todos)
+	}
+	if titles := s.PlanDeferredTitles(); len(titles) != 1 || titles[0] != followupFallbackTitle {
+		t.Fatalf("long prose with no title must get the fallback label, got %#v", titles)
 	}
 	if len(s.planDeferred) != 1 || s.planDeferred[0].Text != raw {
 		t.Fatalf("planDeferred = %#v, want the raw text buffered for replay", s.planDeferred)

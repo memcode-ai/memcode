@@ -450,7 +450,9 @@ func (s *Session) EnterPlan(ctx context.Context, opts ...PlanOpt) {
 	// drains synchronously after every turn that leaves planning — this nil catches what
 	// neither could (panic recovery mid-session), where silently replaying stale text
 	// into the NEW plan would be worse.
+	s.planDeferredMu.Lock()
 	s.planDeferred = nil
+	s.planDeferredMu.Unlock()
 	s.applyPlanEffects(ctx, s.planCtl.Enter(s.model, opts...))
 }
 

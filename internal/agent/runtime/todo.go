@@ -200,65 +200,28 @@ const (
 	activeFallbackTitle   = "Current task"
 )
 
-// noteSeparateRequests tracks genuinely SEPARATE follow-ups (the background classifier's
-// "not related" verdict) on the todo list, since a scheduler-driven mutation has no other
-// way to become visible: the model didn't call the todo tool itself, so this does the
-// append the model would have done, then tells the model it happened via an FYI note (see
-// buildSeparateNote) so it can acknowledge in its next reply.
+// noteSeparateRequests surfaces genuinely SEPARATE follow-ups (the background classifier's
+// "not related" verdict) to the model via a brief FYI note (see buildSeparateNote) so it
+// can acknowledge them in prose and stay focused on the current task.
 //
-// Each item's todo Title goes through synthTitle — the classifier's synthesized title,
-// or the raw text only when it is itself title-shaped, or the fixed fallback label.
-// The verbatim text is reserved for the FYI note the model sees (buildSeparateNote),
-// never the list a human scans.
-//
-// The first time this fires with an EMPTY todo list, it seeds a placeholder item for the
-// CURRENT task (marked active) before appending — without that seed, todos.Append's
-// "promote the first pending item to active" would wrongly promote the separate ask ahead
-// of the work actually in progress. The placeholder's title is synthTitle over activeTitle
-// (the SAME classify call's synthesized title for the active task) and activeText.
-func (s *Session) noteSeparateRequests(ctx context.Context, activeText, activeTitle string, items []separateAsk, messages *[]wire.Message) {
+// Ownership invariant: the scheduler owns queued requests (and the TUI renders them
+// directly from scheduler state), while the model owns s.todos. This function intentionally
+// NEVER mutates s.todos — inserting runtime-scheduled requests into the model's task
+// checklist duplicated scheduler state and left stranded synthetic todos behind.
+func (s *Session) noteSeparateRequests(_ context.Context, _, _ string, items []separateAsk, messages *[]wire.Message) {
 	if len(items) == 0 {
 		return
 	}
-	extra := make(todos.List, 0, len(items))
 	texts := make([]string, 0, len(items))
 	for _, it := range items {
 		text := strings.TrimSpace(it.Text)
 		if text == "" {
 			continue
 		}
-		title := synthTitle(it.Title, text)
-		if title == "" {
-			title = followupFallbackTitle
-		}
-		extra = append(extra, todos.Item{Title: title, Status: todos.StatusPending, Owner: "main"})
 		texts = append(texts, text)
 	}
-	if len(extra) == 0 {
+	if len(texts) == 0 {
 		return
 	}
-	s.todosMu.Lock()
-	if len(s.todos) == 0 {
-		placeholder := synthTitle(activeTitle, activeText)
-		if placeholder == "" {
-			placeholder = activeFallbackTitle
-		}
-		s.todos = todos.Normalize(todos.List{{Title: placeholder, Status: todos.StatusActive, Owner: "main"}})
-	}
-	s.todos = todos.Append(s.todos, extra)
-	cur := append(todos.List(nil), s.todos...)
-	s.todosMu.Unlock()
-
-	// Same provenance snapshot todoTool emits — this mutation was invisible in
-	// events.jsonl, which is what made the verbatim-title incident hard to trace.
-	s.emit(ctx, events.KindTodosUpdated, map[string]any{"action": "add", "source": "followup_classifier", "items": cur})
-
-	if s.observer != nil {
-		s.observer.Todos(cur)
-	}
-	// Same one-line marker todoTool itself prints, for scrollback consistency — this
-	// mutation didn't come from the model calling the tool, but it looks like it did.
-	s.toolLine(true, "Task", "add", cur.Summary(), false)
-
 	*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: buildSeparateNote(texts)}}})
 }

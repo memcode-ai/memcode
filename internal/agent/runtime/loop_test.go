@@ -53,8 +53,8 @@ func TestBuildSeparateNote(t *testing.T) {
 	if strings.Contains(note, "fold") {
 		t.Errorf("a separate note must NOT ask to fold it in: %q", note)
 	}
-	if !strings.Contains(note, "todo list") {
-		t.Errorf("separate note should mention the todo tracking: %q", note)
+	if !strings.Contains(note, "queued") || strings.Contains(note, "todo list") {
+		t.Errorf("separate note should mention queued scheduling (not todo list): %q", note)
 	}
 	if !strings.Contains(note, "NOT a") && !strings.Contains(note, "NOT refinements") {
 		t.Errorf("separate note should clearly distinguish itself from a refinement: %q", note)

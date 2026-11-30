@@ -233,7 +233,8 @@ type Session struct {
 	// being drafted (unrelated to planCtl.Task) — parked here instead of ever reaching the
 	// scheduler while planning, so they can't corrupt the plan draft. Drained (FIFO) by
 	// DrainPlanDeferred on ExitPlan (Execute or Cancel) and replayed through the scheduler.
-	planDeferred []separateAsk
+	planDeferredMu sync.Mutex
+	planDeferred   []separateAsk
 
 	// bg holds finished background results (report-back agents, background shells) posted
 	// while a turn runs; runLoop folds them in at the safe boundary. See bgevents.go.

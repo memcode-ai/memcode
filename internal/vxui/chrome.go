@@ -68,8 +68,12 @@ func (s *appState) statusRow() ui.Widget {
 		}}
 	}
 	spans := []ui.TextSpan{{Text: "○ idle", Style: s.sty.dim}}
-	if n := len(s.queued); n > 0 {
-		spans = append(spans, ui.TextSpan{Text: fmt.Sprintf("  · %d queued", n), Style: s.sty.muted})
+	queuedCount := len(s.queued)
+	if s.w != nil && s.w.sess != nil {
+		queuedCount += len(s.w.sess.PlanDeferredTitles())
+	}
+	if queuedCount > 0 {
+		spans = append(spans, ui.TextSpan{Text: fmt.Sprintf("  · %d queued", queuedCount), Style: s.sty.muted})
 	}
 	// Running background shells surface in the FOOTER only ("N shells") — one
 	// quiet cockpit segment, not a status-row banner. /jobs has the detail.
@@ -128,29 +132,49 @@ func (s *appState) subagentRows() []ui.Widget {
 	return rows
 }
 
-// queuedRows lists the messages waiting behind the running turn, just above the composer,
-// with the "send now" hint under the last one. Each is one clipped line; the full text is
-// what runs.
+// queuedRows lists runtime-scheduled requests waiting behind the active work (scheduler
+// queue during a turn, and plan-deferred requests parked until a plan exits), derived
+// directly from runtime state — never duplicated into the model's task checklist.
 func (s *appState) queuedRows() []ui.Widget {
-	if !s.busy() || len(s.queued) == 0 {
+	var deferred []string
+	if s.w != nil && s.w.sess != nil {
+		deferred = s.w.sess.PlanDeferredTitles()
+	}
+	showQueued := s.busy() && len(s.queued) > 0
+	if !showQueued && len(deferred) == 0 {
 		return nil
 	}
 	max := s.width - 6
 	if max < 20 {
 		max = 20
 	}
-	var rows []ui.Widget
-	for _, q := range s.queued {
+	clipLine := func(q string) string {
 		line := []rune(strings.Join(strings.Fields(q), " "))
 		if len(line) > max {
 			line = append(line[:max-1], '…')
 		}
-		rows = append(rows, ui.RichText{Spans: []ui.TextSpan{
-			{Text: "  ↳ ", Style: s.sty.muted},
-			{Text: string(line), Style: s.sty.dim},
-		}})
+		return string(line)
 	}
-	return append(rows, s.hintRow("    ctrl+enter to send now"), ui.SizedBox{Height: 1})
+	var rows []ui.Widget
+	if showQueued {
+		for _, q := range s.queued {
+			rows = append(rows, ui.RichText{Spans: []ui.TextSpan{
+				{Text: "  ↳ ", Style: s.sty.muted},
+				{Text: clipLine(q), Style: s.sty.dim},
+			}})
+		}
+		rows = append(rows, s.hintRow("    ctrl+enter to send now"))
+	}
+	if len(deferred) > 0 {
+		for _, d := range deferred {
+			rows = append(rows, ui.RichText{Spans: []ui.TextSpan{
+				{Text: "  ↳ ", Style: s.sty.muted},
+				{Text: clipLine(d), Style: s.sty.dim},
+			}})
+		}
+		rows = append(rows, s.hintRow("    queued to run after the plan"))
+	}
+	return append(rows, ui.SizedBox{Height: 1})
 }
 
 // composerRow draws the input line with a self-rendered block cursor (no hardware cursor).
