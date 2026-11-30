@@ -64,6 +64,8 @@ func IsTerminal(err error) bool {
 
 func terminalForFallback(err error) bool {
 	for _, sentinel := range []error{
+		context.Canceled,
+		context.DeadlineExceeded,
 		wire.ErrContextOverflow,    // compact-and-retry (runLoop)
 		wire.ErrStreamIncomplete,   // same-call transport retry (runLoop)
 		wire.ErrInsufficientCredit, // user action

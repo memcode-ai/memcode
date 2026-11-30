@@ -336,6 +336,36 @@ func TestRetryPolicy(t *testing.T) {
 	}
 }
 
+func TestNoRetryOnCallerDeadlineOrCancel(t *testing.T) {
+	if retryableNetErr(context.DeadlineExceeded) || retryableNetErr(context.Canceled) {
+		t.Fatal("context.DeadlineExceeded and context.Canceled must not be classified retryable")
+	}
+
+	cap := &capture{}
+	tr := newTestTransport(t, true, func(w http.ResponseWriter, r *http.Request) {
+		cap.record(r)
+		<-r.Context().Done()
+	})
+	var notifies int
+	tr.SetRetryNotify(func(attempt int, err error, delay time.Duration) { notifies++ })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := tr.Complete(ctx, wire.Request{
+		Pin:      "sonnet",
+		Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("x")}}},
+	})
+	if err == nil {
+		t.Fatal("expected deadline exceeded error")
+	}
+	if cap.count() != 1 {
+		t.Fatalf("expired caller context must not retry: calls = %d, want 1", cap.count())
+	}
+	if notifies != 0 {
+		t.Fatalf("expired caller context must not announce retries: notifies = %d, want 0", notifies)
+	}
+}
+
 // An upstream account out of credit is permanent even under a retryable
 // status: the gateway wraps it in a 502, and retrying only repeats it.
 func TestQuotaExhaustionIsNotRetried(t *testing.T) {

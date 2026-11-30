@@ -241,7 +241,7 @@ func (c *Client) requestWithRetry(ctx context.Context, method, path string, body
 		}
 		resp, err := c.request(ctx, method, path, body, stream, session)
 		if err != nil {
-			if retryableNetErr(err) && attempt < maxRetries {
+			if ctx.Err() == nil && retryableNetErr(err) && attempt < maxRetries {
 				delay := backoffDelay(attempt)
 				if c.retryNotify != nil {
 					c.retryNotify(attempt+1, err, delay)
@@ -275,7 +275,7 @@ func (c *Client) requestWithRetry(ctx context.Context, method, path string, body
 		// decide whether to retry.
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if attempt < maxRetries {
+		if ctx.Err() == nil && attempt < maxRetries {
 			// Honor Retry-After if present (429/503), otherwise exponential jitter.
 			delay, ok := retryAfterDelay(resp)
 			if !ok {

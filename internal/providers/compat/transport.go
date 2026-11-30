@@ -343,7 +343,7 @@ func (t *Transport) do(ctx context.Context, payload []byte, stream bool) (*http.
 		}
 		resp, err := t.http.Do(req)
 		if err != nil {
-			if retryableNetErr(err) && attempt < maxRetries {
+			if ctx.Err() == nil && retryableNetErr(err) && attempt < maxRetries {
 				if !t.sleep(ctx, attempt, err, backoffDelay(attempt)) {
 					return nil, ctx.Err()
 				}
@@ -356,7 +356,7 @@ func (t *Transport) do(ctx context.Context, payload []byte, stream bool) (*http.
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if attempt < maxRetries && !provcore.IsQuotaExhausted(string(raw)) {
+		if ctx.Err() == nil && attempt < maxRetries && !provcore.IsQuotaExhausted(string(raw)) {
 			delay, ok := retryAfterDelay(resp)
 			if !ok {
 				delay = backoffDelay(attempt)
@@ -372,6 +372,9 @@ func (t *Transport) do(ctx context.Context, payload []byte, stream bool) (*http.
 
 // sleep waits out one backoff (notifying first), returning false on cancel.
 func (t *Transport) sleep(ctx context.Context, attempt int, cause error, delay time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
 	if t.retryNotify != nil {
 		t.retryNotify(attempt+1, cause, delay)
 	}
@@ -406,6 +409,9 @@ func retryableStatus(status int) bool {
 // check retried permanent failures (bad TLS, unsupported scheme, NXDOMAIN)
 // three times each before surfacing them.
 func retryableNetErr(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false // the caller's ctx expired or was cancelled — never retry
+	}
 	// DNS: a transient resolver hiccup retries; NXDOMAIN is a config error.
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {

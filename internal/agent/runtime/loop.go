@@ -251,7 +251,12 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// silently with work half-done.
 			if errors.Is(err, wire.ErrStreamIncomplete) && streamRetries < maxStreamRetries {
 				streamRetries++
-				s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⊙ connection dropped mid-call — retrying (%d/%d)", streamRetries, maxStreamRetries)))
+				s.emit(ctx, events.KindNote, map[string]any{
+					"note":    "stream_incomplete_retry",
+					"attempt": streamRetries,
+					"max":     maxStreamRetries,
+					"error":   err.Error(),
+				})
 				select {
 				case <-ctx.Done():
 					return iterations, false, nil

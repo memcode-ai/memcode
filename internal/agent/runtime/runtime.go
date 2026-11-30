@@ -310,12 +310,19 @@ func New(st store.Store, runner *llm.Runner, root, model string, mode permission
 			"error":   err.Error(),
 		})
 	})
-	// Same-model retries after the transport's own are spent: the pinned model
-	// is retried, never swapped, and the user sees which model and why.
+	// Same-model retries after the transport's own are spent: record as a
+	// structured diagnostic event rather than polluting user scrollback. If all
+	// retries are exhausted, the terminal error still surfaces on the turn.
 	if runner != nil {
 		runner.SetRetryNotify(func(attempt int, err error, delay time.Duration) {
-			s.printf("  ⊙ %s failed (%s) — retrying the same model (%d/2, in %s)\n",
-				strings.ToLower(provider.DisplayName(s.pin)), provider.FriendlyError(err), attempt, delay.Round(time.Second))
+			s.emit(s.bgCtx, events.KindNote, map[string]any{
+				"note":    "same_model_retry",
+				"model":   strings.ToLower(provider.DisplayName(s.pin)),
+				"attempt": attempt,
+				"max":     2,
+				"delay":   delay.Round(time.Second).String(),
+				"error":   err.Error(),
+			})
 		})
 	}
 	return s
