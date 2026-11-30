@@ -420,9 +420,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				// when later asked to "kill the shell"). Tool turns already append at the
 				// bottom of the loop; the final text turn must too.
 				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
-				if strings.TrimSpace(resp.Text()) != "" {
-					s.settleFinalActiveTodo(ctx)
-				}
 				s.recordTurn(resp.Text(), nil) // final assistant message → episodic log
 				return iterations, true, nil
 			}

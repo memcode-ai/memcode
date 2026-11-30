@@ -9,6 +9,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/todos"
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -365,31 +366,21 @@ func TestSynthTitle(t *testing.T) {
 	}
 }
 
-func TestSettleFinalActiveTodo(t *testing.T) {
-	ctx := context.Background()
-
-	// Multiple pending items → left untouched.
+// TestNormalTurnEndDoesNotMutateTodos establishes that ending a turn with a
+// normal final assistant response never automatically marks pending/active todos
+// done — ending a turn and completing a task are independent events.
+func TestNormalTurnEndDoesNotMutateTodos(t *testing.T) {
 	s := newTodoSession(t)
-	s.todo(t, `{"action":"create","items":[{"title":"step 1"},{"title":"step 2"}]}`)
-	s.settleFinalActiveTodo(ctx)
-	if s.todos[0].Status != todos.StatusActive || s.todos[1].Status != todos.StatusPending {
-		t.Fatalf("multiple pending items should not auto-settle: %+v", s.todos)
-	}
-
-	// Single active item with unverified edit → left active.
+	s.runner = llm.NewRunner(fakeStreamer{text: "Blocked on approval; leaving the task open."})
+	s.todo(t, `{"action":"create","items":[{"title":"implement change"},{"title":"commit and push"}]}`)
 	s.todo(t, `{"action":"done"}`)
-	s.metrics.didEdit = true
-	s.metrics.lastEditSeq = 5
-	s.metrics.lastVerifyOKSeq = 0
-	s.settleFinalActiveTodo(ctx)
-	if s.todos[1].Status != todos.StatusActive {
-		t.Fatalf("unverified edit must block auto-settle: %+v", s.todos)
-	}
 
-	// Once verified → auto-settles the final active item to done.
-	s.metrics.lastVerifyOKSeq = 6
-	s.settleFinalActiveTodo(ctx)
-	if !s.todos.AllSettled() || s.todos[1].Status != todos.StatusDone {
-		t.Fatalf("verified final active item should auto-settle: %+v", s.todos)
+	messages := []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "text", Text: "status?"}}}}
+	_, ok, err := s.runLoop(context.Background(), promptSpec{mode: "chat"}, &messages)
+	if err != nil || !ok {
+		t.Fatalf("runLoop(ok=%v, err=%v)", ok, err)
+	}
+	if s.todos[0].Status != todos.StatusDone || s.todos[1].Status != todos.StatusActive {
+		t.Fatalf("normal final assistant response must not mutate todo status: %+v", s.todos)
 	}
 }

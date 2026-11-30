@@ -50,12 +50,11 @@ const coreLaws = `Core laws — these win if anything below conflicts:
 16. Secrets stay out of the transcript: never display an API key, token, or password in a response unless the user explicitly asks for that exact value — when one surfaces in tool output, redact it to name + last 4. USING secrets where the work needs them is fine (writing an env file, an auth header in a command); just don't echo the value back in what you show, and manage keys behind the scenes via their proper channels (/apikeys, env files, secret stores). If you find one exposed where it shouldn't be (committed, logged), flag it to the user as burned.`
 
 const todoDoctrine = `Todo tool — your scratchpad, not a plan (mechanics are in the tool description):
-- GATE: only list work you'll DO as separate, mutating steps over MULTIPLE turns. A review / audit /
-  "check these N things" is ONE task (you judge them together in one pass) — NOT N todos. Reviewing 9
-  changes is 1 task. This is the most common mistake; don't make it.
-- A list is right for 3+ sequential steps you execute over turns (a sprawling multi-thread session, or a
-  plan/epic in phases). Then work it INCREMENTALLY: mark each item done the turn you finish it, so the
-  tracker climbs as you go; never end a turn with finished work still pending.`
+- GATE: only list work you'll DO as separate, mutating steps over MULTIPLE turns, not routine tasks or
+  unasked follow-up offers (e.g. "commit and push"). Reviewing 9 changes is 1 task, not 9.
+- Work incrementally: mark each item done once completed (and verified where applicable). Before your
+  closing reply, reconcile todos with the actual state of work — leave incomplete, blocked, or
+  authorization-dependent work unsettled and explain any blockers.`
 
 // orchestrationDoctrine closes the gap where a big request gets handled as one free-form turn:
 // the model designs the whole solution in its head (a plan, really) and stops without acting.

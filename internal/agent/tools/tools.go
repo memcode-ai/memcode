@@ -671,7 +671,7 @@ func Defs() []wire.ToolDef {
 				"  create — start a checklist from `items`; the first becomes active\n" +
 				"  add    — push newly-discovered items (the routine growth path; don't resend the list)\n" +
 				"  start  — focus `index` (1-based), or the next pending item\n" +
-				"  done   — complete active item (or `index`); final item needs passing build/tests after last edit — mark done before your closing reply\n" +
+				"  done   — complete active item (or `index`); final item needs passing build/tests after last edit. Only mark completed, verified work done\n" +
 				"  block / skip — mark the active item (or `index`) blocked / intentionally skipped\n" +
 				"  update — REPLACE the whole list (repair/reorder only; use add/start/done for normal flow)\n" +
 				"  show   — return the checklist.",
