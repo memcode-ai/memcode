@@ -91,11 +91,6 @@ func isCodeFenceClose(line string, fenceChar byte, fenceLen int) bool {
 	return strings.Trim(plain[spaces+run:], " \t") == ""
 }
 
-func isCodeFence(line string) bool {
-	_, _, ok := parseCodeFenceOpen(line)
-	return ok
-}
-
 // isToolMarker reports whether a line begins a tool-activity block — either glyph the engine
 // uses to head one (⏺ for memcode/colored tools, ● for the rest). A ⎿ result sub-line is part
 // of the block above it, NOT a new block, so it deliberately isn't a marker.
@@ -184,10 +179,6 @@ func mdToANSILines(line string, width int) []string {
 		return out
 	}
 	return renderInlineLines(line, "", width)
-}
-
-func mdInline(s string) string {
-	return mdInlineWithWidth(s, 0)
 }
 
 func mdInlineWithWidth(s string, width int) string {
