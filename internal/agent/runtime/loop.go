@@ -132,25 +132,6 @@ func buildSteerNote(steers []string) string {
 		"switching to X\") before continuing.]\n" + strings.Join(steers, "\n")
 }
 
-// buildSeparateNote wraps drained SEPARATE follow-up text(s) (the classifier's "not
-// related" verdict) in the FYI-toned frame the model sees. Unlike buildSteerNote, this is
-// NOT "fold this in" — the request stays queued in the scheduler to run as its OWN turn
-// later; the model is just being told it happened so it can briefly acknowledge it, then
-// stay focused on the current task. Runtime-queued requests live in the scheduler and are
-// NEVER injected into the model-owned todo checklist.
-func buildSeparateNote(texts []string) string {
-	if len(texts) > 1 {
-		return fmt.Sprintf("[the user also asked %d separate thing(s) while you were working. They "+
-			"are NOT refinements of the current task — they are queued to run as their own turns "+
-			"later. No action needed now; briefly acknowledge them in your next reply, then stay "+
-			"focused on what you're doing.]\n", len(texts)) + strings.Join(texts, "\n")
-	}
-	return "[the user also asked this separate thing while you were working. It is NOT a " +
-		"refinement of the current task — it is queued to run as its own turn later. No action " +
-		"needed now; briefly acknowledge it in your next reply, then stay focused on what you're " +
-		"doing.]\n" + strings.Join(texts, "\n")
-}
-
 // runLoop drives the model↔tool loop on *messages until the model stops or the
 // iteration cap is hit. Shared by single-shot Run and interactive Chat.
 //
@@ -525,17 +506,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		// events instead of waiting behind it in the user's input queue.
 		if n := s.foldBackground(messages); n > 0 {
 			s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ↳ background work finished — folding %d result(s) into this turn", n)))
-		}
-
-		// SAME safe boundary, the other drain: genuinely SEPARATE follow-ups (the
-		// classifier's "not related" verdict) never touch the active transaction — they
-		// just sat invisibly in the queue until their own turn ran. Track them on the todo
-		// list now (so they're visible immediately, no model round-trip required) and give
-		// the model a brief FYI so it can acknowledge in prose too.
-		if s.separateDrain != nil {
-			if activeText, activeTitle, items := s.separateDrain(); len(items) > 0 {
-				s.noteSeparateRequests(ctx, activeText, activeTitle, items, messages)
-			}
 		}
 
 		// In-turn context management: same safe boundary. A long agentic turn re-sends its

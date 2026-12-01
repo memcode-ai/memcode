@@ -46,34 +46,28 @@ const (
 	cmdPending
 	cmdFold
 	cmdSendNow
-	cmdNoteSeparate
-	cmdDrainSeparate
 )
 
 type schedCmd struct {
-	kind        cmdKind
-	line        string
-	gate        GateInput
-	ids         []string
-	sep         []separateAsk
-	activeTitle string
-	result      TransactionResult
-	reply       chan schedReply
+	kind   cmdKind
+	line   string
+	gate   GateInput
+	ids    []string
+	result TransactionResult
+	reply  chan schedReply
 }
 
 type schedReply struct {
-	decision    Decision
-	tx          *Transaction
-	ctx         context.Context
-	ok          bool
-	steers      []string
-	snap        []string
-	activeID    string
-	active      string
-	activeTitle string
-	txs         []*Transaction
-	folded      []string
-	separate    []separateAsk
+	decision Decision
+	tx       *Transaction
+	ctx      context.Context
+	ok       bool
+	steers   []string
+	snap     []string
+	activeID string
+	active   string
+	pending  []PendingFollowup
+	folded   []string
 }
 
 // NewScheduler starts the actor goroutine; it runs until parent is cancelled. clock is
@@ -149,21 +143,16 @@ func (s *Scheduler) run(parent context.Context) {
 			case cmdDrain:
 				c.reply <- schedReply{steers: st.drainSteers()}
 			case cmdPending:
-				activeID, active, txs := st.pendingClassification()
-				c.reply <- schedReply{activeID: activeID, active: active, txs: txs}
+				activeID, active, pending := st.pendingClassification()
+				c.reply <- schedReply{activeID: activeID, active: active, pending: pending}
 			case cmdFold:
 				folded := st.foldQueued(c.line, c.ids) // c.line carries the expected active id
 				c.reply <- schedReply{folded: folded}
 				notify()
 			case cmdSendNow:
-				c.reply <- schedReply{folded: st.sendNow()}
+				folded := st.sendQueued(c.ids...)
+				c.reply <- schedReply{folded: folded}
 				notify()
-			case cmdNoteSeparate:
-				st.noteSeparate(c.sep, c.activeTitle)
-				c.reply <- schedReply{}
-			case cmdDrainSeparate:
-				title, items := st.drainSeparate()
-				c.reply <- schedReply{active: st.activeText(), activeTitle: title, separate: items}
 			case cmdSnapshot:
 				c.reply <- schedReply{snap: st.snapshot()}
 			}
@@ -222,48 +211,34 @@ func (s *Scheduler) Finish(result TransactionResult) (promoted bool) {
 // runLoop safe boundary to fold `+input` into the active turn.
 func (s *Scheduler) DrainSteers() []string { return s.send(schedCmd{kind: cmdDrain}).steers }
 
-// PendingClassification returns the active task's text and the queued transactions the
-// background follow-up classifier hasn't examined yet (marking them examined). The classifier
-// runs the cheap structured-output model OFF the actor goroutine, then calls FoldQueued with
-// the ids it judged related to the active task.
-func (s *Scheduler) PendingClassification() (activeID, active string, items []*Transaction) {
+// PendingClassification returns the active task's text and immutable value snapshots of
+// the queued transactions the background follow-up classifier hasn't examined yet
+// (atomically marking them examined). The classifier runs off the actor goroutine, then
+// calls FoldQueued with the ids it judged related to the active task.
+func (s *Scheduler) PendingClassification() (activeID, active string, items []PendingFollowup) {
 	r := s.send(schedCmd{kind: cmdPending})
-	return r.activeID, r.active, r.txs
+	return r.activeID, r.active, r.pending
 }
 
-// FoldQueued promotes the named queued transactions into the active transaction as steers
-// (the classifier's "related" verdict) and returns their folded texts. expectActive is the
-// active-tx id the classifier judged against — the fold is dropped if the active tx changed
-// since (so a refinement of a finished task can't steer an unrelated running turn).
+// FoldQueued atomically promotes the named queued transactions into the active transaction
+// as steers (the classifier's "related" verdict), removing them from the queue, and returns
+// their folded texts. expectActive is the active-tx id the classifier judged against — the
+// fold is dropped if the active tx changed since (so a refinement of a finished task can't
+// steer an unrelated running turn).
 func (s *Scheduler) FoldQueued(expectActive string, ids []string) []string {
 	return s.send(schedCmd{kind: cmdFold, line: expectActive, ids: ids}).folded
 }
 
+// SendQueued promotes the selected queued transaction(s) by ID (or every queued message
+// when no IDs are supplied) into steering on the running turn and removes them from the
+// queue. Returns the folded texts.
+func (s *Scheduler) SendQueued(ids ...string) []string {
+	return s.send(schedCmd{kind: cmdSendNow, ids: ids}).folded
+}
+
 // SendNow folds everything queued into the running turn (it lands at the next safe
 // boundary) instead of waiting for the turn to finish. Returns the folded texts.
-func (s *Scheduler) SendNow() []string { return s.send(schedCmd{kind: cmdSendNow}).folded }
-
-// NoteSeparate records items the background follow-up classifier judged SEPARATE from the
-// active task (the "not related" verdict) — they stay queued to run as their own turn
-// later, but this buffers them so the runLoop safe boundary can track them on the todo
-// list and give the model a brief FYI note (see DrainSeparate). activeTitle is the SAME
-// classify call's synthesized title for the CURRENT task (empty when synthesis failed).
-func (s *Scheduler) NoteSeparate(items []separateAsk, activeTitle string) {
-	if len(items) == 0 {
-		return
-	}
-	s.send(schedCmd{kind: cmdNoteSeparate, sep: items, activeTitle: activeTitle})
-}
-
-// DrainSeparate returns and clears the buffered separate-task items, along with the active
-// transaction's raw text and the classifier's synthesized title for it (for seeding a
-// "current task" placeholder todo item the first time this fires — both go through the
-// synthTitle guard, so raw prose never becomes a list title) — called at the runLoop
-// safe boundary.
-func (s *Scheduler) DrainSeparate() (activeText, activeTitle string, items []separateAsk) {
-	r := s.send(schedCmd{kind: cmdDrainSeparate})
-	return r.active, r.activeTitle, r.separate
-}
+func (s *Scheduler) SendNow() []string { return s.SendQueued() }
 
 // Snapshot returns the queued transactions' texts (for a quiet UI indicator).
 func (s *Scheduler) Snapshot() []string { return s.send(schedCmd{kind: cmdSnapshot}).snap }

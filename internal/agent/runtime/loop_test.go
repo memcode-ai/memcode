@@ -40,38 +40,3 @@ func TestBuildSteerNotePlural(t *testing.T) {
 		t.Errorf("plural note should state the count: %q", note)
 	}
 }
-
-// TestBuildSeparateNote: the FYI note for genuinely SEPARATE follow-ups (the classifier's
-// "not related" verdict) is a distinct tone from buildSteerNote — no "fold this in"
-// language, and it must mention the todo tracking (the model has no other way to learn a
-// mutation it didn't itself make).
-func TestBuildSeparateNote(t *testing.T) {
-	note := buildSeparateNote([]string{"add a dashboard page"})
-	if !strings.Contains(note, "add a dashboard page") {
-		t.Errorf("separate text missing: %q", note)
-	}
-	if strings.Contains(note, "fold") {
-		t.Errorf("a separate note must NOT ask to fold it in: %q", note)
-	}
-	if !strings.Contains(note, "queued") || strings.Contains(note, "todo list") {
-		t.Errorf("separate note should mention queued scheduling (not todo list): %q", note)
-	}
-	if !strings.Contains(note, "NOT a") && !strings.Contains(note, "NOT refinements") {
-		t.Errorf("separate note should clearly distinguish itself from a refinement: %q", note)
-	}
-}
-
-// TestBuildSeparateNotePlural mirrors the plural steer case: several separate follow-ups
-// batched in one classify pass state the count, not a singular "it".
-func TestBuildSeparateNotePlural(t *testing.T) {
-	texts := []string{"add a dashboard page", "fix the readme typo"}
-	note := buildSeparateNote(texts)
-	for _, want := range texts {
-		if !strings.Contains(note, want) {
-			t.Errorf("separate text missing: %q in %q", want, note)
-		}
-	}
-	if !strings.Contains(note, "2 separate thing(s)") {
-		t.Errorf("plural note should state the count: %q", note)
-	}
-}

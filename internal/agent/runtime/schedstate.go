@@ -14,37 +14,19 @@ import (
 // serializes every call. The clock is injected (callers pass `now`) so the behavior is
 // fully deterministic and unit-testable without timers.
 //
-// THE INVARIANT: nothing in here touches ChatState.messages. A queued transaction holds
-// only its Text; it becomes part of the conversation only when the executor promotes it
-// and runs it. Queued input is inert until promoted.
+// THE INVARIANT: nothing in here touches ChatState.messages, and message delivery is
+// strictly mutually exclusive:
+//   - Related follow-ups (foldQueued) and explicit send-now (sendNow / sendQueued)
+//     atomically transition DeliveryPending → DeliverySteerQueued and remove the
+//     transaction from queue; drainSteers transitions it to terminal DeliverySteered.
+//   - Unrelated follow-ups stay in queue in DeliveryPending and are NEVER surfaced
+//     into the active model's conversation; promote transitions them to terminal
+//     DeliveryPromoted after the active transaction completes.
 type schedState struct {
 	active *Transaction
 	queue  []*Transaction
 	last   time.Time // time of the last accept — for rapid-paste coalescing
 	seq    int       // transaction id counter (deterministic)
-
-	// separateNotes buffers items the background follow-up classifier judged SEPARATE
-	// (not a refinement of the active task) — mirrors the intent of the steer buffer, but
-	// these are never folded into the active transaction: they stay queued to run as their
-	// own turn later, and are only surfaced here so the runLoop safe boundary can track them
-	// on the todo list and give the model an FYI note. FIFO, drained by drainSeparate.
-	separateNotes []separateAsk
-	// separateTitle is the classifier's synthesized title for the CURRENT (active) task,
-	// from the SAME classify call that produced separateNotes — used to seed the placeholder
-	// todo item for the active task instead of clipping its raw text. Best-effort: only
-	// overwritten by a non-empty title, so a later batch that fails to synthesize one
-	// doesn't blank out an earlier good one before it's drained.
-	separateTitle string
-}
-
-// separateAsk is one SEPARATE (not-a-refinement) follow-up: Text is the user's verbatim
-// words (quoted back to the model in the FYI note — it must stay literal), Title is a
-// concise, synthesized todo-list title for it (never the raw text — a todo list of pasted
-// sentences is unreadable). Title is filled by the classifier when it can; noteSeparateRequests
-// falls back to a clipped Text when the classifier didn't supply one.
-type separateAsk struct {
-	Text  string
-	Title string
 }
 
 // queueCoalesceWindow merges queued submissions arriving in a rapid burst (a multi-line
@@ -81,18 +63,19 @@ type Decision struct {
 // onto this state's mutations. Abort (Esc/Ctrl-C) is a keypress, not a submitted line,
 // so it is not routed here.
 
-// pendingClassification returns the active task's text and the queued transactions the
-// background follow-up classifier hasn't examined yet, marking them examined in the SAME
-// actor step (peek+mark is atomic, so a slow classify can't make the next tick re-pull the
-// same item). Bounded by followupClassifyCap. Empty when idle (a fold needs an active turn).
-func (s *schedState) pendingClassification() (activeID, active string, items []*Transaction) {
-	if s.active == nil {
+// pendingClassification returns the active task's text and immutable value snapshots of
+// the queued transactions the background follow-up classifier hasn't examined yet,
+// marking them examined in the SAME actor step (peek+mark is atomic, so a slow classify
+// can't make the next tick re-pull the same item). Bounded by followupClassifyCap. Empty
+// when idle or cancelling.
+func (s *schedState) pendingClassification() (activeID, active string, items []PendingFollowup) {
+	if s.active == nil || s.active.State != TxRunning {
 		return "", "", nil
 	}
 	for _, tx := range s.queue {
-		if !tx.classified {
+		if !tx.classified && tx.Delivery == DeliveryPending {
 			tx.classified = true
-			items = append(items, tx)
+			items = append(items, PendingFollowup{ID: tx.ID, Text: tx.Text})
 			if len(items) >= followupClassifyCap {
 				break // bound one batch; the rest wait for the next tick
 			}
@@ -101,19 +84,20 @@ func (s *schedState) pendingClassification() (activeID, active string, items []*
 	return s.active.ID, s.active.Text, items
 }
 
-// foldQueued moves the named queued transactions into the active transaction as steers
-// (FIFO, preserving queue order) and returns their texts. Used by the classifier to promote
-// items it judged RELATED to the active task. Ids no longer in the queue (e.g. already
-// promoted by finish) are skipped — they simply run as their own turn instead.
+// foldQueued atomically moves the named queued transactions into the active transaction
+// as steers (FIFO, preserving queue order) and removes them from s.queue. Used by both
+// the classifier (expectActive != "") and explicit send-now (expectActive == "").
+// Ids no longer in the queue (already steered by SendNow, promoted by Finish, or dropped
+// by Cancel) or not in DeliveryPending are skipped — duplicate delivery is impossible.
 func (s *schedState) foldQueued(expectActive string, ids []string) []string {
-	if s.active == nil || len(ids) == 0 {
+	if s.active == nil || s.active.State != TxRunning || len(ids) == 0 {
 		return nil
 	}
 	// The classifier judged these items RELATED to the task that was active when it
 	// snapshotted. If the active tx has since changed (Finish promoted the next while
-	// the ~20s classify call was in flight), folding them would steer an UNRELATED turn
-	// with a refinement of the finished task — drop them instead (they run as their own
-	// turns, still queued).
+	// the classify call was in flight), folding them would steer an UNRELATED turn
+	// with a refinement of the finished task — drop the fold (they remain queued or
+	// already promoted to run once as their own turns).
 	if expectActive != "" && s.active.ID != expectActive {
 		return nil
 	}
@@ -121,30 +105,53 @@ func (s *schedState) foldQueued(expectActive string, ids []string) []string {
 	for _, id := range ids {
 		want[id] = true
 	}
+	prevTail := ""
+	if len(s.queue) > 0 {
+		prevTail = s.queue[len(s.queue)-1].ID
+	}
 	var folded []string
 	kept := s.queue[:0]
 	for _, tx := range s.queue {
-		if want[tx.ID] {
-			s.active.steers = append(s.active.steers, SteerEvent{Text: tx.Text, At: tx.CreatedAt})
+		if want[tx.ID] && tx.Delivery == DeliveryPending {
+			tx.Delivery = DeliverySteerQueued
 			tx.State = TxCompleted // folded into the active turn; it has no independent run
+			s.active.steers = append(s.active.steers, SteerEvent{Text: tx.Text, At: tx.CreatedAt, tx: tx})
 			folded = append(folded, tx.Text)
 			continue
 		}
 		kept = append(kept, tx)
 	}
 	s.queue = kept
+	newTail := ""
+	if len(s.queue) > 0 {
+		newTail = s.queue[len(s.queue)-1].ID
+	}
+	if newTail != prevTail {
+		s.last = time.Time{} // tail changed; never coalesce a new paste onto an older survivor
+	}
 	return folded
+}
+
+// sendQueued promotes the selected queued transaction(s) (or the entire queue when ids is
+// empty) into steering on the active transaction and removes them from the queue.
+func (s *schedState) sendQueued(ids ...string) []string {
+	if s.active == nil || s.active.State != TxRunning || len(s.queue) == 0 {
+		return nil
+	}
+	if len(ids) == 0 {
+		ids = make([]string, len(s.queue))
+		for i, tx := range s.queue {
+			ids[i] = tx.ID
+		}
+	}
+	return s.foldQueued("", ids)
 }
 
 // sendNow folds every queued transaction into the active one as steers, in queue order:
 // the user's "send now", which doesn't wait for the classifier's verdict. Returns their
 // texts (nil when idle or nothing is queued).
 func (s *schedState) sendNow() []string {
-	ids := make([]string, len(s.queue))
-	for i, tx := range s.queue {
-		ids[i] = tx.ID
-	}
-	return s.foldQueued("", ids)
+	return s.sendQueued()
 }
 
 // stripMarker removes a single leading routing marker (`+`/`>`/`!`) so the stored
@@ -186,6 +193,7 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 	case ActStartTurn:
 		s.last = now
 		tx := s.newTx(text, now, TxRunning)
+		tx.Delivery = DeliveryPromoted
 		tx.Research = gate.Research
 		tx.StartedAt = now
 		s.active = tx
@@ -193,20 +201,28 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 
 	case ActSteer:
 		s.last = now
-		if s.active != nil {
-			s.active.steers = append(s.active.steers, SteerEvent{Text: text, At: now})
+		if s.active != nil && s.active.State == TxRunning {
+			stx := s.newTx(text, now, TxCompleted)
+			stx.Delivery = DeliverySteerQueued
+			s.active.steers = append(s.active.steers, SteerEvent{Text: text, At: now, tx: stx})
 		}
 		return Decision{Kind: DecisionSteered}
 
 	case ActCoalesce:
-		s.last = now
 		last := s.queue[len(s.queue)-1]
-		last.Text += "\n" + text
-		return Decision{Kind: DecisionCoalesced, Pos: len(s.queue), Tx: last}
+		if !last.classified && last.Delivery == DeliveryPending {
+			s.last = now
+			last.Text += "\n" + text
+			return Decision{Kind: DecisionCoalesced, Pos: len(s.queue), Tx: last}
+		}
+		// Tail was already snapshotted for classification — never mutate a snapshotted Text;
+		// mint a fresh queued transaction so both lines are classified cleanly without races.
+		fallthrough
 
 	default: // ActQueue
 		s.last = now
 		tx := s.newTx(text, now, TxQueued)
+		tx.Delivery = DeliveryPending
 		tx.Research = gate.Research
 		tx.classified = gate.Internal // system text is never follow-up-classified against the active task
 		s.queue = append(s.queue, tx)
@@ -215,17 +231,23 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 }
 
 // cancel marks the active transaction cancelling (the actor invokes the real ctx cancel)
-// and DISCARDS the queue. Interrupt means STOP — not "abort this unit, then promote the
-// next queued item and keep going." Queued transactions are inert (they never touched
-// ChatState.messages), so dropping them is clean; the active unit resolves to TxCancelled
-// when finish runs, and promote() then finds an empty queue, so nothing auto-starts.
+// and DISCARDS the queue and any undrained steers. Interrupt means STOP — not "abort this
+// unit, then promote the next queued item and keep going."
 func (s *schedState) cancel() bool {
 	if s.active == nil {
 		return false
 	}
 	s.active.State = TxCancelling
+	for _, e := range s.active.steers {
+		if e.tx != nil {
+			e.tx.State = TxCancelled
+			e.tx.Delivery = DeliveryDiscarded
+		}
+	}
+	s.active.steers = nil
 	for _, tx := range s.queue {
 		tx.State = TxCancelled
+		tx.Delivery = DeliveryDiscarded
 	}
 	s.queue = nil
 	s.last = time.Time{} // a cancel is a coalesce boundary — the next paste starts fresh
@@ -247,19 +269,37 @@ func (s *schedState) finish(result TransactionResult, now time.Time) *Transactio
 		result.State = st
 		s.active.Result = result
 		s.active.EndedAt = now
-		// A steer that was folded in but never drained (the classifier folded it right as the
-		// turn ended, before runLoop's next safe boundary) would otherwise vanish — removed
-		// from the queue, never injected. Re-queue it at the FRONT so it runs next instead of
-		// being silently dropped. Normal steers are already drained by here, so this is empty.
-		if st != TxCancelled && len(s.active.steers) > 0 {
-			texts := make([]string, len(s.active.steers))
-			for i, e := range s.active.steers {
-				texts[i] = e.Text
+		if st == TxCancelled {
+			for _, e := range s.active.steers {
+				if e.tx != nil {
+					e.tx.State = TxCancelled
+					e.tx.Delivery = DeliveryDiscarded
+				}
 			}
 			s.active.steers = nil
-			leftover := s.newTx(strings.Join(texts, "\n"), now, TxQueued)
-			leftover.classified = true // already judged related; don't re-classify it
-			s.queue = append([]*Transaction{leftover}, s.queue...)
+		} else if len(s.active.steers) > 0 {
+			// A steer that was folded in right as the turn ended (never drained by
+			// drainSteers, so still in DeliverySteerQueued and NEVER seen by the finished
+			// model call) is returned to DeliveryPending at the FRONT of the queue so
+			// promote() runs it once instead of losing it.
+			requeued := make([]*Transaction, 0, len(s.active.steers))
+			for _, e := range s.active.steers {
+				if e.tx != nil && e.tx.Delivery == DeliverySteerQueued {
+					e.tx.Delivery = DeliveryPending
+					e.tx.State = TxQueued
+					e.tx.classified = true
+					requeued = append(requeued, e.tx)
+				} else if e.tx == nil {
+					leftover := s.newTx(e.Text, now, TxQueued)
+					leftover.Delivery = DeliveryPending
+					leftover.classified = true
+					requeued = append(requeued, leftover)
+				}
+			}
+			s.active.steers = nil
+			if len(requeued) > 0 {
+				s.queue = append(requeued, s.queue...)
+			}
 		}
 	}
 	s.last = time.Time{} // turn boundary — never coalesce a new paste into a pre-finish item
@@ -267,66 +307,38 @@ func (s *schedState) finish(result TransactionResult, now time.Time) *Transactio
 	return s.active
 }
 
-// promote pops the next queued transaction into the active slot.
+// promote pops the next pending queued transaction into the active slot, transitioning
+// its delivery state from DeliveryPending to terminal DeliveryPromoted.
 func (s *schedState) promote(now time.Time) *Transaction {
-	if len(s.queue) == 0 {
-		return nil
+	for len(s.queue) > 0 {
+		next := s.queue[0]
+		s.queue = s.queue[1:]
+		if next.Delivery != DeliveryPending {
+			continue
+		}
+		next.Delivery = DeliveryPromoted
+		next.State = TxRunning
+		next.StartedAt = now
+		return next
 	}
-	next := s.queue[0]
-	s.queue = s.queue[1:]
-	next.State = TxRunning
-	next.StartedAt = now
-	return next
+	return nil
 }
 
-// drainSteers pops and returns the active transaction's pending steer texts (FIFO).
-// Called at the runLoop safe boundary to fold steers into the active turn.
+// drainSteers pops and returns the active transaction's pending steer texts (FIFO),
+// marking each as terminal DeliverySteered so it can never be re-queued or promoted.
 func (s *schedState) drainSteers() []string {
-	if s.active == nil || len(s.active.steers) == 0 {
+	if s.active == nil || s.active.State != TxRunning || len(s.active.steers) == 0 {
 		return nil
 	}
 	out := make([]string, len(s.active.steers))
 	for i, e := range s.active.steers {
 		out[i] = e.Text
+		if e.tx != nil {
+			e.tx.Delivery = DeliverySteered
+		}
 	}
 	s.active.steers = nil
 	return out
-}
-
-// noteSeparate appends items the classifier judged SEPARATE from the active task (append-
-// only buffer, mirrors the intent of the steer list but never touches the active
-// transaction's steers — these stay queued to run as their own turn later). activeTitle is
-// the SAME classify call's synthesized title for the CURRENT task; a non-empty value
-// overwrites the buffered title (see separateTitle), an empty one leaves it as-is.
-func (s *schedState) noteSeparate(items []separateAsk, activeTitle string) {
-	s.separateNotes = append(s.separateNotes, items...)
-	if t := strings.TrimSpace(activeTitle); t != "" {
-		s.separateTitle = t
-	}
-}
-
-// drainSeparate pops and returns the buffered separate-task items (FIFO) along with the
-// buffered synthesized active-task title, clearing both. Called at the runLoop safe
-// boundary to track the items on the todo list and seed its placeholder title.
-func (s *schedState) drainSeparate() (title string, items []separateAsk) {
-	if len(s.separateNotes) == 0 {
-		return "", nil
-	}
-	items = s.separateNotes
-	s.separateNotes = nil
-	title = s.separateTitle
-	s.separateTitle = ""
-	return title, items
-}
-
-// activeText returns the active transaction's text, or "" when idle — a nil-safe
-// accessor so the separate-note drain can hand back "what's currently running" for a
-// placeholder todo item without callers reaching into s.active themselves.
-func (s *schedState) activeText() string {
-	if s.active == nil {
-		return ""
-	}
-	return s.active.Text
 }
 
 // snapshot returns the queued transactions' texts in order (for `/queue`).

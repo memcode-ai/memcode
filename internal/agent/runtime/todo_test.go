@@ -199,61 +199,6 @@ func TestTodoReadOnlyExplorerRejects(t *testing.T) {
 	}
 }
 
-// TestNoteSeparateRequestsDoesNotMutateModelTodos: runtime-scheduled separate follow-ups
-// live in the scheduler (and render directly from scheduler state), never in the model's
-// todo checklist. Whether s.todos is empty or already holds model-created tasks,
-// noteSeparateRequests must leave s.todos untouched and append only the verbatim FYI note
-// to *messages so the model can acknowledge it.
-func TestNoteSeparateRequestsDoesNotMutateModelTodos(t *testing.T) {
-	t.Run("empty todo list stays empty", func(t *testing.T) {
-		s := newTodoSession(t)
-		var messages []wire.Message
-		raw := "btw which should be allow automatically, along with any other read only or harmless shell commands"
-		s.noteSeparateRequests(context.Background(), "fix the auth bug", "Fix auth bug", []separateAsk{
-			{Text: raw, Title: "Auto-allow read-only shell commands"},
-			{Text: "add a dashboard page", Title: "Add a dashboard page"},
-		}, &messages)
-
-		if len(s.todos) != 0 {
-			t.Fatalf("runtime must not seed synthetic todos for queued requests, got %+v", s.todos)
-		}
-		if len(messages) != 1 {
-			t.Fatalf("expected 1 FYI message, got %d", len(messages))
-		}
-		text := messages[0].Blocks[0].Text
-		if !strings.Contains(text, raw) || !strings.Contains(text, "add a dashboard page") {
-			t.Fatalf("FYI note should quote queued requests verbatim, got %q", text)
-		}
-		if strings.Contains(text, "todo list") {
-			t.Fatalf("FYI note must not claim requests were added to the todo list, got %q", text)
-		}
-	})
-
-	t.Run("existing model-created tasks stay untouched and incomplete", func(t *testing.T) {
-		s := newTodoSession(t)
-		s.todo(t, `{"action":"create","items":[{"title":"inspect loader"},{"title":"add upsert"}]}`)
-		if todos.ActiveIndex(s.todos) != 0 || s.todos[0].Title != "inspect loader" {
-			t.Fatalf("precondition: item 1 should be active, got %+v", s.todos)
-		}
-
-		var messages []wire.Message
-		s.noteSeparateRequests(context.Background(), "inspect loader", "", []separateAsk{{Text: "fix the readme typo"}}, &messages)
-
-		if len(s.todos) != 2 {
-			t.Fatalf("expected only the 2 model-created tasks, got %+v", s.todos)
-		}
-		if s.todos[0].Title != "inspect loader" || s.todos[0].Status != todos.StatusActive {
-			t.Fatalf("existing active model task must stay untouched, got %+v", s.todos[0])
-		}
-		if s.todos[1].Title != "add upsert" || s.todos[1].Status != todos.StatusPending {
-			t.Fatalf("existing pending model task must stay untouched, got %+v", s.todos[1])
-		}
-		if len(messages) != 1 || !strings.Contains(messages[0].Blocks[0].Text, "fix the readme typo") {
-			t.Fatalf("expected the FYI note appended to messages, got %+v", messages)
-		}
-	})
-}
-
 // TestSynthTitle pins the guard's exact boundaries.
 func TestSynthTitle(t *testing.T) {
 	long := strings.Repeat("x", rawTitleMax+1)

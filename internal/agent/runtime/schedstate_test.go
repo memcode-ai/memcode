@@ -320,47 +320,92 @@ func TestSnapshot(t *testing.T) {
 	}
 }
 
-// Spec: noteSeparate buffers texts (append-only, FIFO) plus a best-effort synthesized
-// active-task title; drainSeparate pops and clears both once — mirrors drainSteers's spec.
-func TestNoteAndDrainSeparate(t *testing.T) {
+// Spec: mutually exclusive delivery states — every non-cancelled queued item terminates
+// in DeliverySteered XOR DeliveryPromoted, and SendQueued promotes only the selected item.
+func TestMutuallyExclusiveDeliveryAndSelectedSendNow(t *testing.T) {
 	var s schedState
-	if title, got := s.drainSeparate(); got != nil || title != "" {
-		t.Fatalf("drainSeparate on an empty buffer should be nil/empty, got title=%q items=%#v", title, got)
+	active := s.accept("active work", GateInput{}, at(0)).Tx
+	if active.Delivery != DeliveryPromoted {
+		t.Fatalf("started active tx Delivery = %q, want %q", active.Delivery, DeliveryPromoted)
 	}
-	s.noteSeparate([]separateAsk{{Text: "add a dashboard page", Title: "Add a dashboard page"}}, "Fix the auth bug")
-	s.noteSeparate([]separateAsk{{Text: "fix the readme typo"}, {Text: "also rotate the logs"}}, "")
-	title, got := s.drainSeparate()
-	want := []string{"add a dashboard page", "fix the readme typo", "also rotate the logs"}
-	if len(got) != len(want) {
-		t.Fatalf("drainSeparate = %#v, want %#v", got, want)
-	}
-	for i := range want {
-		if got[i].Text != want[i] {
-			t.Fatalf("drainSeparate[%d] = %q, want %q", i, got[i].Text, want[i])
+
+	q1 := s.accept("keep queued first", GateInput{}, at(1000)).Tx
+	q2 := s.accept("selected send-now item", GateInput{}, at(2000)).Tx
+	q3 := s.accept("related classifier item", GateInput{}, at(3000)).Tx
+	for _, q := range []*Transaction{q1, q2, q3} {
+		if q.Delivery != DeliveryPending {
+			t.Fatalf("queued tx Delivery = %q, want %q", q.Delivery, DeliveryPending)
 		}
 	}
-	if got[0].Title != "Add a dashboard page" {
-		t.Fatalf("drainSeparate[0].Title = %q, want the synthesized title", got[0].Title)
+
+	// Explicit targeted send-now promotes ONLY q2 into steering and removes it from queue.
+	sent := s.sendQueued(q2.ID)
+	if len(sent) != 1 || sent[0] != "selected send-now item" {
+		t.Fatalf("sendQueued(q2) = %#v", sent)
 	}
-	// A later noteSeparate call with an empty activeTitle must not blank out the earlier
-	// non-empty one — best-effort, keep the last GOOD title until it's drained.
-	if title != "Fix the auth bug" {
-		t.Fatalf("drainSeparate title = %q, want the synthesized active-task title", title)
+	if q2.Delivery != DeliverySteerQueued {
+		t.Fatalf("q2 Delivery = %q, want %q", q2.Delivery, DeliverySteerQueued)
 	}
-	// Draining clears the buffer — a second drain returns nothing.
-	if againTitle, again := s.drainSeparate(); again != nil || againTitle != "" {
-		t.Fatalf("a second drainSeparate must return nothing, got title=%q items=%#v", againTitle, again)
+	if snap := s.snapshot(); len(snap) != 2 || snap[0] != q1.Text || snap[1] != q3.Text {
+		t.Fatalf("queue after targeted sendQueued = %#v", snap)
+	}
+
+	// Classifier folds q3 while q2 was already sent-now; passing [q2, q3] must NOT duplicate q2.
+	folded := s.foldQueued(active.ID, []string{q2.ID, q3.ID})
+	if len(folded) != 1 || folded[0] != "related classifier item" {
+		t.Fatalf("foldQueued([q2, q3]) = %#v, want only q3", folded)
+	}
+
+	// DrainSteers delivers q2 and q3 once into the active turn and transitions them to DeliverySteered.
+	steers := s.drainSteers()
+	if len(steers) != 2 || steers[0] != q2.Text || steers[1] != q3.Text {
+		t.Fatalf("drainSteers = %#v, want [q2, q3]", steers)
+	}
+	if q2.Delivery != DeliverySteered || q3.Delivery != DeliverySteered {
+		t.Fatalf("drained steers must be DeliverySteered: q2=%q q3=%q", q2.Delivery, q3.Delivery)
+	}
+
+	// Finish promotes ONLY q1 (the sole remaining pending item) exactly once.
+	next := s.finish(TransactionResult{State: TxCompleted}, at(4000))
+	if next == nil || next.ID != q1.ID || next.Delivery != DeliveryPromoted {
+		t.Fatalf("finish promoted %+v, want q1 in DeliveryPromoted", next)
+	}
+	if next2 := s.finish(TransactionResult{State: TxCompleted}, at(5000)); next2 != nil {
+		t.Fatalf("expected empty queue after q1 completes, got %+v", next2)
 	}
 }
 
-// Spec: activeText is a nil-safe accessor — "" when idle, the active tx's text otherwise.
-func TestActiveText(t *testing.T) {
+// Spec: rapid-paste coalescing must never mutate a transaction's Text after
+// pendingClassification has already snapshotted it for async classification, and
+// operations during TxCancelling are rejected cleanly.
+func TestCoalesceRespectsSnapshotAndCancellingGuards(t *testing.T) {
 	var s schedState
-	if got := s.activeText(); got != "" {
-		t.Fatalf("idle activeText should be empty, got %q", got)
+	s.accept("active", GateInput{}, at(0))
+	q1 := s.accept("line 1", GateInput{}, at(100)).Tx
+	_, _, snaps := s.pendingClassification()
+	if len(snaps) != 1 || snaps[0].Text != "line 1" {
+		t.Fatalf("snapshot = %+v", snaps)
 	}
-	s.accept("do the thing", GateInput{}, at(0))
-	if got := s.activeText(); got != "do the thing" {
-		t.Fatalf("activeText = %q, want the active tx's text", got)
+
+	// Arrive within 400ms coalesce window AFTER snapshot: must mint a new queued tx,
+	// leaving q1.Text immutable.
+	d := s.accept("line 2", GateInput{}, at(200))
+	if d.Kind != DecisionQueued || q1.Text != "line 1" || len(s.queue) != 2 {
+		t.Fatalf("expected separate queued tx after snapshot; kind=%v q1=%q queue=%+v", d.Kind, q1.Text, s.snapshot())
+	}
+
+	// Fold q2 into steers, then cancel before drainSteers: both queued and undrained
+	// steers become DeliveryDiscarded and nothing can fold/drain while cancelling.
+	q2 := d.Tx
+	s.sendQueued(q2.ID)
+	s.cancel()
+	if q1.Delivery != DeliveryDiscarded || q2.Delivery != DeliveryDiscarded {
+		t.Fatalf("cancel must discard both queued and undrained steers: q1=%q q2=%q", q1.Delivery, q2.Delivery)
+	}
+	if _, _, p := s.pendingClassification(); len(p) != 0 {
+		t.Fatalf("pendingClassification during cancelling = %+v, want empty", p)
+	}
+	if steers := s.drainSteers(); len(steers) != 0 {
+		t.Fatalf("drainSteers during cancelling = %#v, want empty", steers)
 	}
 }

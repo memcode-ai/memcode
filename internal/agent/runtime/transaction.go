@@ -32,13 +32,34 @@ func (s TxState) terminal() bool {
 	return false
 }
 
-// SteerEvent is a `+input` the user submitted while a transaction was active: recorded
-// immediately, then folded into the SAME transaction at the next safe boundary in
-// runLoop (after tool_results, before the next model call). It cannot affect an
-// in-flight model call — that is what cancel is for.
+// DeliveryState tracks the authoritative, mutually exclusive delivery lifecycle
+// of a message submitted to the scheduler. Every non-cancelled user submission
+// terminates in either DeliverySteered (injected into the active transaction's
+// conversation) OR DeliveryPromoted (run as its own transaction), never both.
+type DeliveryState string
+
+const (
+	DeliveryPending     DeliveryState = "pending"      // queued behind active; inert (never shown to active model)
+	DeliverySteerQueued DeliveryState = "steer_queued" // atomically removed from queue; buffered in active.steers
+	DeliverySteered     DeliveryState = "steered"      // drained into active turn's conversation (terminal)
+	DeliveryPromoted    DeliveryState = "promoted"     // promoted to active transaction to run once (terminal)
+	DeliveryDiscarded   DeliveryState = "discarded"    // cancelled/aborted before delivery (terminal)
+)
+
+// PendingFollowup is an immutable value snapshot of a queued transaction handed
+// to the asynchronous follow-up classifier (never a live *Transaction pointer).
+type PendingFollowup struct {
+	ID   string
+	Text string
+}
+
+// SteerEvent is a mid-turn steer (`+input`, classifier-folded refinement, or
+// explicit SendNow/SendQueued) buffered on the active transaction and folded
+// into the SAME transaction at the next safe boundary in runLoop.
 type SteerEvent struct {
 	Text string
 	At   time.Time
+	tx   *Transaction
 }
 
 // TransactionResult is a transaction's outcome. v1 records only the terminal state and
@@ -59,15 +80,16 @@ type Transaction struct {
 	Text      string // the user intent (paste-expanded, routing marker stripped)
 	Research  bool   // request-scoped /research turn
 	State     TxState
+	Delivery  DeliveryState
 	CreatedAt time.Time
 	StartedAt time.Time
 	EndedAt   time.Time
 	steers    []SteerEvent
 	Result    TransactionResult
 
-	// classified is set once the executor's safe-boundary follow-up classifier has looked
-	// at this QUEUED transaction (related → folded into the active turn as a steer;
-	// unrelated → left queued). It stops the boundary from re-classifying (and re-spending
-	// an LLM call on) the same queued item every tool iteration. Mutated only via schedState.
+	// classified is set once the background follow-up classifier has snapshotted this
+	// QUEUED transaction (related → atomically moved to active.steers; unrelated → left
+	// inert in queue). Also prevents rapid-paste coalescing from mutating Text after a
+	// snapshot was already taken. Mutated only via schedState.
 	classified bool
 }

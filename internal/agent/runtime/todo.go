@@ -8,7 +8,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // todoTool mutates the agent's in-memory work tracker (s.todos) — its scratchpad
@@ -193,35 +192,7 @@ const (
 	synthTitleMax = 100 // longer is not a synthesis — it's the message echoed back
 	rawTitleMax   = 60  // a raw message this short already reads as a title
 
-	// followupFallbackTitle labels a follow-up whose synthesized title never arrived and
-	// whose raw text is too long to read as one; activeFallbackTitle seeds the placeholder
-	// for the in-progress task in the same situation.
+	// followupFallbackTitle labels a parked plan-mode follow-up whose synthesized title
+	// never arrived and whose raw text is too long to read as one.
 	followupFallbackTitle = "Queued follow-up"
-	activeFallbackTitle   = "Current task"
 )
-
-// noteSeparateRequests surfaces genuinely SEPARATE follow-ups (the background classifier's
-// "not related" verdict) to the model via a brief FYI note (see buildSeparateNote) so it
-// can acknowledge them in prose and stay focused on the current task.
-//
-// Ownership invariant: the scheduler owns queued requests (and the TUI renders them
-// directly from scheduler state), while the model owns s.todos. This function intentionally
-// NEVER mutates s.todos — inserting runtime-scheduled requests into the model's task
-// checklist duplicated scheduler state and left stranded synthetic todos behind.
-func (s *Session) noteSeparateRequests(_ context.Context, _, _ string, items []separateAsk, messages *[]wire.Message) {
-	if len(items) == 0 {
-		return
-	}
-	texts := make([]string, 0, len(items))
-	for _, it := range items {
-		text := strings.TrimSpace(it.Text)
-		if text == "" {
-			continue
-		}
-		texts = append(texts, text)
-	}
-	if len(texts) == 0 {
-		return
-	}
-	*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: buildSeparateNote(texts)}}})
-}

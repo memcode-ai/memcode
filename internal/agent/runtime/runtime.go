@@ -222,14 +222,6 @@ type Session struct {
 	// interactive steering there. Wired by the TUI to the scheduler's DrainSteers.
 	steerDrain func() []string
 
-	// separateDrain, when set, returns any texts the background follow-up classifier judged
-	// SEPARATE from the active task (a disparate follow-up, not a refinement) along with the
-	// active task's raw text AND the classifier's synthesized title for it (same call, no
-	// extra cost); runLoop tracks them on the todo list and gives the model a brief FYI note
-	// at the same safe boundary steers fold in at. Nil in headless Run(). Wired by the TUI to
-	// the scheduler's DrainSeparate.
-	separateDrain func() (activeText string, activeTitle string, items []separateAsk)
-
 	// planDeferred holds messages the plan-intake classifier judged SEPARATE from the plan
 	// being drafted (unrelated to planCtl.Task) — parked here instead of ever reaching the
 	// scheduler while planning, so they can't corrupt the plan draft. Drained (FIFO) by
@@ -249,13 +241,6 @@ type Session struct {
 // SetSteerDrain wires the interactive steer source (the transaction scheduler). runLoop
 // calls it between tool iterations to fold mid-turn `+steer` input into the active turn.
 func (s *Session) SetSteerDrain(f func() []string) { s.steerDrain = f }
-
-// SetSeparateDrain wires the interactive separate-task source (the transaction scheduler).
-// runLoop calls it between tool iterations to track genuinely disparate follow-ups on the
-// todo list instead of leaving them invisible in the queue.
-func (s *Session) SetSeparateDrain(f func() (activeText string, activeTitle string, items []separateAsk)) {
-	s.separateDrain = f
-}
 
 // Result reports measurable outcomes of a session (used by the A/B harness).
 type Result struct {

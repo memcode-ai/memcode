@@ -69,42 +69,96 @@ func TestSchedulerCancelDiscardsQueue(t *testing.T) {
 	}
 }
 
-// TestSchedulerNoteAndDrainSeparate proves the actor plumbing for the separate-task
-// buffer: NoteSeparate/DrainSeparate round-trip through the actor goroutine, and
-// DrainSeparate reports the active transaction's text and the classifier's synthesized
-// title for it alongside the buffered texts — mirrors TestSchedulerActorFlow's coverage
-// of FoldQueued's plumbing.
-func TestSchedulerNoteAndDrainSeparate(t *testing.T) {
+// TestSchedulerConcurrentDeliveryExclusivity hammers the Scheduler actor from concurrent
+// producer, classifier, manual send-now, and executor goroutines under -race, verifying
+// that every submitted message is delivered AT MOST ONCE and EXACTLY ONCE (either via
+// DrainSteers into an active turn OR via TakeActive as its own promoted transaction).
+func TestSchedulerConcurrentDeliveryExclusivity(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	s := NewScheduler(ctx, nil, func() time.Time { return t0 })
 
-	if active, title, items := s.DrainSeparate(); active != "" || title != "" || items != nil {
-		t.Fatalf("idle drain should be empty, got active=%q title=%q items=%#v", active, title, items)
+	var clockNs int64
+	clock := func() time.Time {
+		clockNs += int64(time.Second) // keep submissions outside coalesce window so each has distinct text
+		return t0.Add(time.Duration(clockNs))
+	}
+	s := NewScheduler(ctx, nil, clock)
+
+	const total = 60
+	delivered := make(chan string, total*2)
+	doneExec := make(chan struct{})
+
+	// Executor loop: takes active transactions, drains steers mid-turn, finishes, and repeats.
+	go func() {
+		defer close(doneExec)
+		seen := 0
+		for seen < total {
+			tx, _, ok := s.TakeActive()
+			if !ok {
+				time.Sleep(time.Millisecond)
+				continue
+			}
+			delivered <- tx.Text
+			seen++
+			time.Sleep(2 * time.Millisecond)
+			for _, st := range s.DrainSteers() {
+				delivered <- st
+				seen++
+			}
+			s.Finish(TransactionResult{State: TxCompleted})
+		}
+	}()
+
+	// Async classifier + occasional manual SendQueued racing against execution.
+	stopClassify := make(chan struct{})
+	go func() {
+		i := 0
+		for {
+			select {
+			case <-stopClassify:
+				return
+			default:
+				activeID, _, pending := s.PendingClassification()
+				if len(pending) > 0 {
+					var foldIDs []string
+					for j, p := range pending {
+						if (i+j)%2 == 0 {
+							foldIDs = append(foldIDs, p.ID)
+						}
+					}
+					if i%3 == 0 {
+						s.SendQueued(pending[0].ID)
+					}
+					if len(foldIDs) > 0 {
+						s.FoldQueued(activeID, foldIDs)
+					}
+					i++
+				}
+				time.Sleep(time.Millisecond)
+			}
+		}
+	}()
+
+	var want []string
+	for i := 0; i < total; i++ {
+		msg := "msg_" + time.Duration(i+1).String()
+		want = append(want, msg)
+		s.Accept(msg, GateInput{})
+		if i%4 == 0 {
+			time.Sleep(time.Millisecond)
+		}
 	}
 
-	s.Accept("active work", GateInput{}) // starts the active transaction
-	s.NoteSeparate([]separateAsk{{Text: "add a dashboard page", Title: "Add a dashboard page"}}, "Fix the auth bug")
-	s.NoteSeparate([]separateAsk{{Text: "fix the readme typo", Title: "Fix the readme typo"}}, "")
+	<-doneExec
+	close(stopClassify)
 
-	active, activeTitle, items := s.DrainSeparate()
-	if active != "active work" {
-		t.Fatalf("DrainSeparate active = %q, want the running transaction's text", active)
+	counts := map[string]int{}
+	for len(delivered) > 0 {
+		counts[<-delivered]++
 	}
-	if activeTitle != "Fix the auth bug" {
-		t.Fatalf("DrainSeparate activeTitle = %q, want the synthesized title from the note that supplied one", activeTitle)
-	}
-	want := []string{"add a dashboard page", "fix the readme typo"}
-	if len(items) != len(want) || items[0].Text != want[0] || items[1].Text != want[1] {
-		t.Fatalf("DrainSeparate items = %#v, want %#v", items, want)
-	}
-	// Draining clears the buffer.
-	if _, _, items := s.DrainSeparate(); items != nil {
-		t.Fatalf("a second drain should return nothing, got %#v", items)
-	}
-	// NoteSeparate with no items is a no-op, not a panic or a phantom entry.
-	s.NoteSeparate(nil, "")
-	if _, _, items := s.DrainSeparate(); items != nil {
-		t.Fatalf("noting an empty slice should add nothing, got %#v", items)
+	for _, msg := range want {
+		if c := counts[msg]; c != 1 {
+			t.Fatalf("message %q delivered %d times, want exactly 1", msg, c)
+		}
 	}
 }

@@ -97,6 +97,14 @@ func (s *Session) ClassifyPlanMessage(ctx context.Context, text, task, draft str
 	return out.Related, strings.TrimSpace(out.Title)
 }
 
+// separateAsk is one parked plan-mode request: Text is the user's verbatim ask (replayed
+// when the plan exits), and Title is the concise synthesized display label shown in the
+// TUI's queued strip while parked.
+type separateAsk struct {
+	Text  string
+	Title string
+}
+
 // DeferWhilePlanning parks a message the plan-intake classifier judged SEPARATE from the
 // plan: it never reaches the scheduler while planning (so it can't corrupt the draft), and
 // is held in s.planDeferred (with a concise synthesized display title for the TUI's queued

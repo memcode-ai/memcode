@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
+	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -149,8 +150,9 @@ func TestClassifyFollowupsCarriesContext(t *testing.T) {
 	s := newSess(st, prov, root, "sonnet", permissions.ModeAsk, io.Discard)
 	s.setSessionID("sess_ctx_test")
 	armApplyForTest(s, "1. build the scripts package\n2. wire the tool registry")
+	s.applyTodoAction("create", wireToTodos([]tools.TodoItemWire{{Title: "Integrate restored conversation history"}}), tools.TodoInput{})
 
-	if _, _, ok := s.ClassifyFollowups(ctx, "Begin implementing the approved plan now.", []string{"hm, tool vs prompt?"}); !ok {
+	if _, _, ok := s.ClassifyFollowups(ctx, "Begin implementing the approved plan now.", []string{"don't render history on startup", "also handle backticks"}); !ok {
 		t.Fatal("classify should succeed")
 	}
 	prompt := prov.last.Messages[0].Blocks[0].Text
@@ -159,9 +161,17 @@ func TestClassifyFollowupsCarriesContext(t *testing.T) {
 		"drafting the scripts tool plan now",
 		"APPROVED PLAN BEING EXECUTED",
 		"build the scripts package",
+		"ACTIVE TASK CHECKLIST",
+		"Integrate restored conversation history",
 	} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("classify prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	toolDesc := prov.last.Tools[0].Description
+	for _, cue := range []string{"don't do X", "also handle Y", "constraints", "partial cancellations"} {
+		if !strings.Contains(toolDesc, cue) {
+			t.Errorf("classifyFollowupTool description missing %q:\n%s", cue, toolDesc)
 		}
 	}
 	if prov.last.MaxTokens != 0 {
