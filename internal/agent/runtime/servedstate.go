@@ -3,6 +3,7 @@ package runtime
 import (
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/memcode-ai/memcode/internal/wire"
 )
@@ -154,6 +155,9 @@ func (s *Session) onReasoning(delta string) {
 	t := s.reasoningTail + delta
 	if len(t) > reasoningTailMax {
 		t = t[len(t)-reasoningTailMax:]
+		for len(t) > 0 && !utf8.RuneStart(t[0]) {
+			t = t[1:]
+		}
 	}
 	s.reasoningTail = t
 }
@@ -183,6 +187,22 @@ func (s *Session) SetStreamIdleForTest(idle time.Duration) {
 		s.lastStreamAt = time.Now().Add(-idle)
 	}
 }
+
+// ReasoningTail returns the raw buffered tail of this turn's streamed reasoning
+// summary so front-ends can render multiline or mathematical snippets without
+// mutating stored history.
+func (s *Session) ReasoningTail() string {
+	if s == nil {
+		return ""
+	}
+	s.dispMu.Lock()
+	t := s.reasoningTail
+	s.dispMu.Unlock()
+	return t
+}
+
+// AppendReasoningForTest feeds a streamed reasoning delta in front-end tests.
+func (s *Session) AppendReasoningForTest(delta string) { s.onReasoning(delta) }
 
 // ReasoningSnippet is the latest line of this turn's streamed reasoning
 // summary ("" when the vendor streams none or the turn hasn't reasoned yet).

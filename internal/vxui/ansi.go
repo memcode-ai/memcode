@@ -53,8 +53,18 @@ func applySGR(st *ui.Style, params string) {
 			*st = ui.Style{}
 		case n == 1:
 			st.Attribute |= ui.AttrBold
+		case n == 2:
+			st.Attribute |= ui.AttrDim
+		case n == 3:
+			st.Attribute |= ui.AttrItalic
+		case n == 9:
+			st.Attribute |= ui.AttrStrikethrough
 		case n == 22:
-			st.Attribute &^= ui.AttrBold
+			st.Attribute &^= ui.AttrBold | ui.AttrDim
+		case n == 23:
+			st.Attribute &^= ui.AttrItalic
+		case n == 29:
+			st.Attribute &^= ui.AttrStrikethrough
 		case n == 39:
 			st.Foreground = 0
 		case n == 49:

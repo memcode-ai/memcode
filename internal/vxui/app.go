@@ -256,10 +256,18 @@ type appState struct {
 	// kept so the UI can ask on its own: "your site finished building, open it?"
 	askFn func(context.Context, runtime.AskRequest) runtime.AskResponse
 
-	appendBuf   strings.Builder // line-buffers engine output (scrollback wants whole lines)
-	inCodeFence bool            // stream state: inside a ``` block
-	lastBlank   bool            // stream state: scrollback currently ends blank
-	lastTool    bool            // stream state: last non-blank scrollback line was tool-block content
+	appendBuf      strings.Builder // line-buffers engine output (scrollback wants whole lines)
+	inCodeFence    bool            // stream state: inside a ``` or ~~~ block
+	codeFenceChar  byte            // stream state: opening fence delimiter ('`' or '~')
+	codeFenceLen   int             // stream state: opening fence run length (>= 3)
+	inMathBlock    bool            // stream state: inside a multiline $$, \[, or \( block
+	mathDelim      string          // stream state: expected closer ("$$", `\]`, or `\)`)
+	mathPrefix     string          // stream state: prose before the math opener on its line
+	mathStandalone bool            // stream state: opener began the line (no prose prefix)
+	mathBuf        strings.Builder // stream state: accumulated multiline LaTeX body
+	pendingBlank   bool            // stream state: a blank separator arrived in an earlier chunk
+	lastBlank      bool            // stream state: scrollback currently ends blank
+	lastTool       bool            // stream state: last non-blank scrollback line was tool-block content
 
 	// matrix intro (rendered in the live region so the framework handles width/clip/position)
 	intro       bool
@@ -278,8 +286,16 @@ func (s *appState) InitState() {
 	s.ectx = ctx.EventContext()
 
 	// Engine output → scrollback. Marshalled onto the UI thread; line-buffered because vaxis
-	// scrollback only commits whole, newline-terminated lines.
+	// scrollback only commits whole, newline-terminated lines. During InitState (inside
+	// ui.NewApp, before NewRunner attaches the primary-screen backend), suppress synchronous
+	// dispatches from StartChat so resumed sessions start blank instead of panicking.
+	var inInit atomic.Bool
+	inInit.Store(true)
+	defer inInit.Store(false)
 	s.w.sess.SetOutput(writerFunc(func(b []byte) (int, error) {
+		if inInit.Load() {
+			return len(b), nil
+		}
 		text := string(b)
 		s.rt.Dispatch(func() { s.appendChunk(text) })
 		return len(b), nil
@@ -337,7 +353,6 @@ func (s *appState) InitState() {
 		s.rt.Dispatch(func() { s.SetState(func() { s.queued = q }) })
 	}}, time.Now)
 	s.w.sess.SetSteerDrain(s.sched.DrainSteers)
-	s.w.sess.SetSeparateDrain(s.sched.DrainSeparate)
 	s.classifyKick = make(chan struct{}, 1)
 	go s.w.sess.RunFollowupClassifier(s.w.ctx, s.sched, s.classifyKick)
 	s.chat = s.w.sess.StartChat(s.w.ctx)
@@ -429,23 +444,12 @@ func (s *appState) appendChunk(text string) {
 	}
 }
 
-// flushAppend commits any trailing partial line at end of turn (responses rarely end in \n),
-// styled through the same markdown path.
+// flushAppend commits any trailing partial line or open math block at end of turn
+// (responses rarely end in \n), styled through the shared markdown + math path.
 func (s *appState) flushAppend() {
-	rem := s.appendBuf.String()
-	s.appendBuf.Reset()
-	if strings.TrimSpace(stripSGR(rem)) == "" {
-		return
+	if out := s.flushOutput(); out != "" {
+		s.ectx.AppendString(out + "\n")
 	}
-	line := styleScrollbackLine(rem)
-	if s.inCodeFence {
-		line = renderCodeLine(rem)
-	}
-	if strings.ContainsRune(line, 0x1b) && !strings.HasSuffix(line, sgrReset) {
-		line += sgrReset
-	}
-	s.ectx.AppendString(line + "\n")
-	s.lastBlank = false
 }
 
 // sysln prints a front-end line (slash output, echoes) to scrollback. UI thread only.
@@ -1950,15 +1954,10 @@ func (s *appState) runAsyncAs(label string, fn func(context.Context) string) {
 
 // printBlock appends multi-line text to scrollback, markdown-rendered + indented like prose.
 func (s *appState) printBlock(text string) {
-	if strings.TrimSpace(text) == "" {
-		return
-	}
-	for _, line := range strings.Split(strings.TrimRight(text, "\n"), "\n") {
-		r := mdToANSI(line)
-		if strings.ContainsRune(r, 0x1b) && !strings.HasSuffix(r, sgrReset) {
-			r += sgrReset
-		}
-		s.ectx.AppendString("  " + r + "\n")
+	if out := renderMarkdownBlock(text, s.width); out != "" {
+		s.ectx.AppendString(out + "\n")
+		s.lastBlank = false
+		s.lastTool = false
 	}
 }
 

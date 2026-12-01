@@ -90,23 +90,24 @@ func (s *appState) statusRow() ui.Widget {
 	return ui.RichText{Spans: spans}
 }
 
-// reasoningRow is the latest line of the model's streamed reasoning summary,
-// clipped to one row under the status line. nil when idle or when the serving
-// vendor streams no summary.
+// reasoningRow is the latest thought or equation from the model's streamed reasoning
+// summary, rendered through the shared Markdown/LaTeX pipeline. nil when idle or when
+// the serving vendor streams no summary.
 func (s *appState) reasoningRow() ui.Widget {
 	if !s.busy() || (s.busyOwner == runtime.OwnerAsync && s.asyncLabel != "") {
 		return nil
 	}
-	line := s.w.sess.ReasoningSnippet()
+	line := formatReasoningSnippet(s.w.sess.ReasoningTail(), s.width)
 	if line == "" {
 		return nil
 	}
+	if strings.IndexByte(line, '\n') >= 0 {
+		line = strings.ReplaceAll(line, "\n", "\n    ")
+	}
 	// Wrapped in full, never clipped to one row: a cut-off thought tells the
 	// reader nothing.
-	return ui.RichText{Spans: []ui.TextSpan{
-		{Text: "  ↳ ", Style: s.sty.muted},
-		{Text: line, Style: s.sty.dim},
-	}, SoftWrap: true}
+	spans := append([]ui.TextSpan{{Text: "  ↳ ", Style: s.sty.muted}}, parseANSISpans(line)...)
+	return ui.RichText{Spans: spans, SoftWrap: true}
 }
 
 // subagentRows shows each running sub-agent live (Explore scouts, workers):
