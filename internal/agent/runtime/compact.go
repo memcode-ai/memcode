@@ -235,18 +235,27 @@ func envInt(name string) int {
 
 // compactIfNeeded compacts the running history when its estimated size exceeds the
 // budget, at a safe turn boundary BEFORE the next turn is assembled (so the smaller
-// prompt is what gets routed — keeping the turn on the cheap lane). Plan mode is
-// exempt: its research history is the raw material for synthesis. Best-effort — any
-// failure leaves the history untouched.
+// prompt is what gets routed — keeping the turn on the cheap lane). Mid-session plan
+// and research continuations (HasStartedTurn) are exempt so in-flight analytical
+// context stays raw for synthesis, while a brand-new /plan or /research compacts
+// oversized finished history before turn 1 begins. Best-effort — any failure leaves
+// the history untouched.
 func (s *Session) compactIfNeeded(ctx context.Context, st *ChatState) {
-	if s.planCtl.Analytical() || s.compactBudget() <= 0 {
+	if (s.planCtl.Analytical() && s.planCtl.HasStartedTurn()) || s.compactBudget() <= 0 {
 		return
 	}
 	est := compaction.EstimateTokens(st.messages)
 	if est <= s.compactBudget() || !s.compactWouldHelp(est) {
 		return
 	}
-	if line, ok := s.compact(ctx, st, false); ok {
+	keep := compactKeepRecent
+	if n := compaction.CountTurns(st.messages); n > 1 && n <= keep {
+		// Fewer than compactKeepRecent giant turns (e.g. multi-hundred-K research
+		// runs) already crossed the window budget: keep the latest turn verbatim
+		// and summarize the older ones instead of skipping compaction altogether.
+		keep = 1
+	}
+	if line, ok := s.compactMessages(ctx, &st.messages, keep, false); ok {
 		s.printf("%s\n", metaStyle.Render("  "+line))
 	}
 }
@@ -268,6 +277,32 @@ func (s *Session) compact(ctx context.Context, st *ChatState, manual bool) (stri
 // overflow path (loop.go): a turn that overflowed even Anthropic's window must shrink
 // hard, so keep far fewer recent turns than the proactive budget trigger does.
 const compactKeepRecentOnOverflow = 2
+
+// recoverContextOverflow shrinks *messages after a real wire.ErrContextOverflow
+// in any mode (chat, plan, or research). It first offloads stale raw tool_result
+// payloads (which rescues a single tool-heavy turn even when there is only 1
+// user turn), then summarizes older completed turns — dropping keepRecent to 1
+// when ≤2 huge turns already overflowed so the active turn stays raw while prior
+// turns compact.
+func (s *Session) recoverContextOverflow(ctx context.Context, messages *[]wire.Message) (string, bool) {
+	before := compaction.EstimateTokens(*messages)
+	evicted := compaction.EvictStaleToolResults(*messages, 4)
+	keep := compactKeepRecentOnOverflow
+	if compaction.CountTurns(*messages) <= keep {
+		keep = 1
+	}
+	line, compacted := s.compactMessages(ctx, messages, keep, false)
+	if compacted {
+		if evicted > 0 {
+			return fmt.Sprintf("offloaded %d tool output(s), %s", evicted, line), true
+		}
+		return line, true
+	}
+	if evicted > 0 && compaction.EstimateTokens(*messages) < before {
+		return fmt.Sprintf("offloaded %d stale tool output(s)", evicted), true
+	}
+	return "", false
+}
 
 // compactMessages summarizes the older turns of a message slice into a single warm
 // block and keeps the last keepRecent turns raw. The summarizer is ALWAYS Anthropic

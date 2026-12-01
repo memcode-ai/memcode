@@ -101,6 +101,7 @@ type Controller struct {
 
 	revision      int // times the current plan has been revised (event trail)
 	reflectRounds int // extra research rounds the reflection gate triggered
+	turns         int // analytical turns started in this session (0 until first BeginTurn)
 
 	savedModel string // model to restore when leaving plan mode
 	// policyOverride holds per-OPERATION policy for the plan in flight, e.g.
@@ -162,6 +163,7 @@ func (c *Controller) Enter(currentModel string, opts ...Opt) Effects {
 	c.epoch++
 	c.revision = 0
 	c.reflectRounds = 0
+	c.turns = 0
 	c.lastPlan = "" // a fresh plan session — never carry a prior plan as this one's contract
 	c.applyText = ""
 	c.slug = "" // fresh plan → a fresh saved-plan file
@@ -222,6 +224,9 @@ func (c *Controller) PolicyOverride(target string) map[string]any {
 func (c *Controller) BeginTurn() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.phase.Planning() {
+		c.turns++
+	}
 	if c.phase == Presented {
 		c.phase = Researching
 	}
@@ -432,6 +437,19 @@ func (c *Controller) Planning() bool { return c.Mode() == "plan" }
 
 // Researching reports whether "research" mode is active.
 func (c *Controller) Researching() bool { return c.Mode() == "research" }
+
+// HasStartedTurn reports whether at least one analytical turn has entered
+// runLoop in the current plan/research session. False right after Enter (before
+// the first turn runs), allowing pre-turn compaction to shrink finished prior
+// conversation history before turn 1 of a fresh /plan or /research begins.
+func (c *Controller) HasStartedTurn() bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.phase.Planning() && c.turns > 0
+}
 
 // IsApplying reports the apply phase — the old Applying boolean.
 func (c *Controller) IsApplying() bool { return c.Phase() == Applying }

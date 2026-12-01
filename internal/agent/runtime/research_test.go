@@ -771,3 +771,181 @@ func TestResearchFollowupPromptIsModeAware(t *testing.T) {
 		t.Fatalf("expected research-aware classify prompt headers, got:\n%s", prompt)
 	}
 }
+
+func TestResearchExitsOnSynthesisButStaysOnInterrupt(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// 1. Interrupted/errored research before synthesis finishes MUST stay in
+	// research mode so typing "continue" resumes with scratchpad/read-only policy.
+	cctx, cancel := context.WithCancel(ctx)
+	provInterrupt := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				cancel()
+				return wire.Response{}, context.Canceled
+			},
+		},
+	}
+	s := newSess(st, provInterrupt, t.TempDir(), "gemini-pro", permissions.ModeAsk, io.Discard)
+	s.EnterResearch(ctx, "investigate parser")
+	msgs := []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("investigate parser")}}}
+	_, completed, err := s.runLoop(cctx, s.planSpec("Subsystems: a").withMode("research"), &msgs)
+	if completed || err != nil {
+		t.Fatalf("interrupted runLoop: completed=%v err=%v", completed, err)
+	}
+	if !s.Researching() || !s.Analytical() {
+		t.Fatal("interrupted research must remain in research mode so 'continue' resumes cleanly")
+	}
+
+	// 2. Once synthesis completes, research mode exits automatically (unlike /plan,
+	// there is no approval card to wait on).
+	provComplete := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{Blocks: []wire.Block{wire.TextBlock("done gathering")}}, nil
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Blocks: []wire.Block{{
+						Type:  "tool_use",
+						ID:    "refl-1",
+						Name:  "record_reflection",
+						Input: json.RawMessage(`{"sufficient":true,"decision":"synthesize"}`),
+					}},
+				}, nil
+			},
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Blocks: []wire.Block{wire.TextBlock(strings.Repeat("Final research synthesis report. ", 10))},
+				}, nil
+			},
+		},
+	}
+	sDone := newSess(st, provComplete, t.TempDir(), "gemini-pro", permissions.ModeAsk, io.Discard)
+	sDone.EnterResearch(ctx, "investigate parser")
+	msgsDone := []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("investigate parser")}}}
+	_, completed, err = sDone.runLoop(ctx, sDone.planSpec("Subsystems: a").withMode("research"), &msgsDone)
+	if err != nil || !completed {
+		t.Fatalf("completed runLoop failed: completed=%v err=%v", completed, err)
+	}
+	if sDone.Researching() || sDone.Analytical() {
+		t.Fatalf("completed research synthesis must exit research mode; got Researching=%v Analytical=%v",
+			sDone.Researching(), sDone.Analytical())
+	}
+}
+
+func TestResearchPreTurnAndReactiveOverflowCompaction(t *testing.T) {
+	t.Setenv("MEMCODE_COMPACT_BUDGET", "500")
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Part 1: Starting a brand-new /research (EnterResearch called before runTurn)
+	// over oversized prior history (even just 2 huge turns <= compactKeepRecent)
+	// compacts the finished prior turn before Turn 1 starts, while mid-session
+	// continuations (after BeginTurn) skip proactive compaction.
+	provPre := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			func(req wire.Request, _ wire.StreamHandler) (wire.Response, error) {
+				if req.Mode != "compact" {
+					t.Fatalf("expected compact side-call, got mode=%q", req.Mode)
+				}
+				return wire.Response{Blocks: []wire.Block{wire.TextBlock("Dense summary of turn 1.")}}, nil
+			},
+		},
+	}
+	s := newSess(st, provPre, t.TempDir(), "gemini-pro", permissions.ModeAsk, io.Discard)
+	chat := &ChatState{
+		messages: []wire.Message{
+			{Role: "user", Blocks: []wire.Block{wire.TextBlock(strings.Repeat("turn1-ask ", 300))}},
+			{Role: "assistant", Blocks: []wire.Block{wire.TextBlock(strings.Repeat("turn1-synthesis ", 400))}},
+			{Role: "user", Blocks: []wire.Block{wire.TextBlock("short follow-up")}},
+			{Role: "assistant", Blocks: []wire.Block{wire.TextBlock("short reply")}},
+		},
+	}
+	s.EnterResearch(ctx, "second research question")
+	if s.planCtl.HasStartedTurn() {
+		t.Fatal("HasStartedTurn must be false before BeginTurn")
+	}
+	s.compactIfNeeded(ctx, chat)
+	if provPre.calls != 1 {
+		t.Fatalf("expected pre-turn compaction on fresh /research entry, got %d calls", provPre.calls)
+	}
+	if !strings.Contains(chat.messages[0].Blocks[0].Text, "Dense summary of turn 1.") {
+		t.Fatalf("expected compacted summary at head of chat.messages, got %q", chat.messages[0].Blocks[0].Text)
+	}
+
+	// Once turn 1 starts (BeginTurn), mid-research continuations must NOT proactively compact.
+	s.planCtl.BeginTurn()
+	s.lastCompactAfter = 0
+	chat.messages = append(chat.messages,
+		wire.Message{Role: "user", Blocks: []wire.Block{wire.TextBlock(strings.Repeat("in-flight ", 500))}},
+		wire.Message{Role: "assistant", Blocks: []wire.Block{wire.TextBlock("working")}},
+	)
+	s.compactIfNeeded(ctx, chat)
+	if provPre.calls != 1 {
+		t.Fatalf("mid-research continuation must skip proactive compactIfNeeded, calls=%d", provPre.calls)
+	}
+
+	// Part 2: If a /research turn genuinely hits wire.ErrContextOverflow in runLoop,
+	// reactive recovery offloads/compacts and retries instead of failing the turn.
+	provOverflow := &scriptedStreamProvider{
+		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
+			// 1st main_loop call overflows
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{}, wire.ErrContextOverflow
+			},
+			// Reactive compactor side-call summarizes prior turn (keep=1 because 2 turns total)
+			func(req wire.Request, _ wire.StreamHandler) (wire.Response, error) {
+				if req.Mode != "compact" {
+					t.Fatalf("expected compact call after overflow, got mode=%q", req.Mode)
+				}
+				return wire.Response{Blocks: []wire.Block{wire.TextBlock("Compacted prior research.")}}, nil
+			},
+			// Retried main_loop succeeds (no tools -> enters reflectGate)
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{Blocks: []wire.Block{wire.TextBlock("evidence ready")}}, nil
+			},
+			// reflectGate -> synthesize
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Blocks: []wire.Block{{
+						Type:  "tool_use",
+						ID:    "refl-ov",
+						Name:  "record_reflection",
+						Input: json.RawMessage(`{"sufficient":true,"decision":"synthesize"}`),
+					}},
+				}, nil
+			},
+			// draftPlan synthesis succeeds
+			func(wire.Request, wire.StreamHandler) (wire.Response, error) {
+				return wire.Response{
+					Blocks: []wire.Block{wire.TextBlock(strings.Repeat("Recovered research synthesis. ", 10))},
+				}, nil
+			},
+		},
+	}
+	var out bytes.Buffer
+	sOv := newSess(st, provOverflow, t.TempDir(), "gemini-pro", permissions.ModeAsk, &out)
+	sOv.EnterResearch(ctx, "new topic")
+	ovMsgs := []wire.Message{
+		{Role: "user", Blocks: []wire.Block{wire.TextBlock(strings.Repeat("prior research ", 500))}},
+		{Role: "assistant", Blocks: []wire.Block{wire.TextBlock(strings.Repeat("prior synthesis ", 500))}},
+		{Role: "user", Blocks: []wire.Block{wire.TextBlock("new research prompt")}},
+	}
+	_, completed, err := sOv.runLoop(ctx, sOv.planSpec("Subsystems: a").withMode("research"), &ovMsgs)
+	if err != nil || !completed {
+		t.Fatalf("research runLoop must recover from ErrContextOverflow: completed=%v err=%v", completed, err)
+	}
+	if !strings.Contains(out.String(), "Recovered research synthesis.") {
+		t.Fatalf("expected recovered synthesis in output, got:\n%s", out.String())
+	}
+}

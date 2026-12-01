@@ -181,6 +181,11 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 	defer func() {
 		if s.turn.gather != nil && s.turn.gather.total > 0 {
 			mode, budget := s.gatherMode()
+			if mode == "chat" && (startPhase.Planning() || isResearchTurn(ctx)) {
+				// Completed /research exits research mode at synthesis end before this
+				// defer runs; preserve its analytical gather attribution.
+				mode, budget = "plan", planGatherBudget
+			}
 			sum := s.turn.gather.summary(mode, budget)
 			if s.scope != "" { // scout sub-agents tag their scope so /analyze can attribute over-reads
 				sum["scope"] = s.scope
@@ -233,11 +238,12 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// Reactive end of the routing ladder: the prompt overflowed the window on
 			// every backend (the gateway already absorbs cheap-lane overflow up to Anthropic's
 			// 1M). Compact HARD at this safe boundary — the last model call didn't append
-			// anything, so *messages still ends on a complete turn — and retry. Bounded so
-			// an irreducible prompt fails cleanly.
-			if errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries && !s.planCtl.Analytical() {
+			// anything, so *messages still ends on a complete turn — and retry, including in
+			// plan/research modes (proactive mid-turn eviction stays off there for cache
+			// stability, but an actual window overflow must compact rather than crash).
+			if errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries {
 				overflowRetries++
-				if line, ok := s.compactMessages(ctx, messages, compactKeepRecentOnOverflow, false); ok {
+				if line, ok := s.recoverContextOverflow(ctx, messages); ok {
 					s.printf("%s\n", metaStyle.Render("  ⊙ context overflow — "+line+"; retrying"))
 					continue
 				}
@@ -1051,9 +1057,17 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 	// isn't actually ready. The pin guard
 	// (only a plan-SHAPED synthesis replaces the contract — the clobber bug) lives inside
 	// Present; Effects.SavePlan fires the durable copy only when the pin was replaced.
-	if pol := s.analysisPolicy(ctx); plan != "" && (pol == nil || pol.ExecutionApproval) {
-		eff, _ := s.planCtl.Present(plan)
-		s.applyPlanEffects(ctx, eff)
+	if pol := s.analysisPolicy(ctx); plan != "" {
+		if pol == nil || pol.ExecutionApproval {
+			eff, _ := s.planCtl.Present(plan)
+			s.applyPlanEffects(ctx, eff)
+		} else if s.planCtl.Researching() {
+			// Research has no approval selector: once synthesis lands, the run is
+			// complete — exit research mode so the footer badge clears and subsequent
+			// turns run and compact normally. (Interrupted/errored runs return before
+			// here and stay in research mode so "continue" keeps research policy.)
+			s.ExitPlan(ctx, false)
+		}
 	}
 	return iterations, true, nil
 }
@@ -1081,6 +1095,7 @@ var streamRetryBackoff = func(attempt int) time.Duration {
 
 func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations *int) (wire.Response, string, error) {
 	var resp wire.Response
+	overflowRetries := 0
 	// No routing hint rides this call any more. It used to carry the turn's risk
 	// signal so the plan-WRITING call landed on the same tier as the research
 	// loop — a real inversion bug when it didn't. Both now run on the pinned
@@ -1091,6 +1106,13 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		var err error
 		resp, err = s.complete(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), *committedOut, false) // stream
 		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries {
+				overflowRetries++
+				if line, ok := s.recoverContextOverflow(ctx, messages); ok {
+					s.printf("%s\n", metaStyle.Render("  ⊙ context overflow — "+line+"; retrying"))
+					continue
+				}
+			}
 			return resp, "", err
 		}
 		*committedOut += resp.OutputTokens

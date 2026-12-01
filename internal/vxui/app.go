@@ -736,12 +736,15 @@ func (s *appState) startTurn() {
 				// that this plan looked like it needed reviewing.
 				s.SetState(func() { s.planAutoStep = "" })
 				s.runAlwaysStep(step)
-			} else if s.w.sess.Researching() && res.State == runtime.TxCompleted && len(s.w.sess.PlanDeferredTitles()) > 0 {
-				// Research has no approval selector: if unrelated requests were parked while
-				// the research turn was running, exit research mode once synthesis completes
-				// and drain them as normal chat turns so they never inherit research state.
-				s.w.sess.ExitPlan(s.w.ctx, false)
-				s.refreshFooter()
+			} else if res.State == runtime.TxCompleted && len(s.w.sess.PlanDeferredTitles()) > 0 &&
+				(!s.w.sess.Analytical() || s.w.sess.Researching()) {
+				// Research has no approval selector: completed synthesis exits research mode in
+				// synthesizePlan (and if an empty completion left it set, clear it here too),
+				// then drain any unrelated requests parked during research as normal chat turns.
+				if s.w.sess.Researching() {
+					s.w.sess.ExitPlan(s.w.ctx, false)
+					s.refreshFooter()
+				}
 				s.drainPlanDeferred(runtime.ExitCancel)
 			}
 			// Run the promoted queued tx too. In yolo, Finish already promoted a follow-up
