@@ -57,12 +57,16 @@ func applySGR(st *ui.Style, params string) {
 			st.Attribute |= ui.AttrDim
 		case n == 3:
 			st.Attribute |= ui.AttrItalic
+		case n == 4:
+			st.UnderlineStyle = ui.UnderlineStyle(1) // UnderlineSingle
 		case n == 9:
 			st.Attribute |= ui.AttrStrikethrough
 		case n == 22:
 			st.Attribute &^= ui.AttrBold | ui.AttrDim
 		case n == 23:
 			st.Attribute &^= ui.AttrItalic
+		case n == 24:
+			st.UnderlineStyle = 0
 		case n == 29:
 			st.Attribute &^= ui.AttrStrikethrough
 		case n == 39:

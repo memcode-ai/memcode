@@ -114,9 +114,20 @@ func (s *appState) reasoningRow() ui.Widget {
 	if strings.IndexByte(line, '\n') >= 0 {
 		line = strings.ReplaceAll(line, "\n", "\n    ")
 	}
-	// Wrapped in full, never clipped to one row: a cut-off thought tells the
-	// reader nothing.
-	spans := append([]ui.TextSpan{{Text: "  ↳ ", Style: s.sty.muted}}, parseANSISpans(line)...)
+	// Wrapped in full, never clipped to one row. Keep uniform muted/dim foreground
+	// color across all spans (never switching inline `code` or headings to bright
+	// accent colors), while preserving bold, italic, underline, and strikethrough.
+	parsed := parseANSISpans(line)
+	spans := make([]ui.TextSpan, 0, len(parsed)+1)
+	spans = append(spans, ui.TextSpan{Text: "  ↳ ", Style: s.sty.muted})
+	for _, sp := range parsed {
+		sp.Style.Foreground = s.sty.dim.Foreground
+		sp.Style.Background = s.sty.dim.Background
+		if sp.Style.UnderlineStyle != 0 {
+			sp.Style.UnderlineColor = s.sty.dim.Foreground
+		}
+		spans = append(spans, sp)
+	}
 	return ui.RichText{Spans: spans, SoftWrap: true}
 }
 

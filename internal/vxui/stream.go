@@ -21,13 +21,15 @@ import (
 const sgrReset = "\x1b[0m"
 
 var (
-	mdHeader = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$`)
-	mdRule   = regexp.MustCompile(`^\s*(-{3,}|\*{3,}|_{3,})\s*$`)
-	mdBullet = regexp.MustCompile(`^(\s*)[-*+]\s+(.*)$`)
-	mdBold   = regexp.MustCompile(`\*\*([^*]+?)\*\*`)
-	mdItalic = regexp.MustCompile(`\*([^*\s][^*]*?)\*`)
-	ansiRe   = regexp.MustCompile("\x1b\\[[0-9;]*m")
-	phRe     = regexp.MustCompile("\x00([0-9]+)\x00")
+	mdHeader    = regexp.MustCompile(`^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$`)
+	mdRule      = regexp.MustCompile(`^\s*(-{3,}|\*{3,}|_{3,})\s*$`)
+	mdBullet    = regexp.MustCompile(`^(\s*)[-*+]\s+(.*)$`)
+	mdBold      = regexp.MustCompile(`\*\*([^*]+?)\*\*`)
+	mdItalic    = regexp.MustCompile(`\*([^*\s][^*]*?)\*`)
+	mdUnderline = regexp.MustCompile(`(?i)<(?:u|ins)>([^<]+?)</(?:u|ins)>`)
+	mdStrike    = regexp.MustCompile(`~~([^~]+?)~~`)
+	ansiRe      = regexp.MustCompile("\x1b\\[[0-9;]*m")
+	phRe        = regexp.MustCompile("\x00([0-9]+)\x00")
 )
 
 func stripSGR(s string) string {
@@ -295,6 +297,13 @@ func applyEmphasis(s, outerSGR string) string {
 	})
 	s = mdItalic.ReplaceAllStringFunc(s, func(m string) string {
 		return "\x1b[3m" + strings.Trim(m, "*") + "\x1b[23m" + outerSGR
+	})
+	s = mdUnderline.ReplaceAllStringFunc(s, func(m string) string {
+		sub := mdUnderline.FindStringSubmatch(m)
+		return "\x1b[4m" + sub[1] + "\x1b[24m" + outerSGR
+	})
+	s = mdStrike.ReplaceAllStringFunc(s, func(m string) string {
+		return "\x1b[9m" + strings.Trim(m, "~") + "\x1b[29m" + outerSGR
 	})
 	return s
 }

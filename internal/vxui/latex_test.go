@@ -371,12 +371,32 @@ func TestLiveReasoningRowRendersMathAndReflowsOnResize(t *testing.T) {
 		t.Fatalf("live reasoning row did not render streamed inline math:\n%s", app.Text())
 	}
 
-	// Inline code backticks and bold emphasis in reasoning blocks render without raw markers.
-	sess.AppendReasoningForTest("\nExpanded `CLUKnowledgeBase` for `@property` in **clu_kb.py**")
+	// Inline code backticks, bold, italic, and underline in reasoning blocks render
+	// properly while keeping EVERY reasoning span uniformly in muted dim color!
+	sess.AppendReasoningForTest("\nExpanded `CLUKnowledgeBase` for *italic* and <u>underlined</u> `@property` in **clu_kb.py**")
 	as.SetState(func() {})
 	app.Pump(80, 24)
-	if !app.Contains("Expanded CLUKnowledgeBase for @property in clu_kb.py") || app.Contains("`CLUKnowledgeBase`") {
-		t.Fatalf("live reasoning row did not render inline markdown backticks/bold:\n%s", app.Text())
+	if !app.Contains("Expanded CLUKnowledgeBase for italic and underlined @property in clu_kb.py") || app.Contains("`CLUKnowledgeBase`") || app.Contains("<u>") {
+		t.Fatalf("live reasoning row did not render inline markdown backticks/bold/italic/underline:\n%s", app.Text())
+	}
+	rt := as.reasoningRow().(ui.RichText)
+	sawBold, sawItalic, sawUnderline := false, false, false
+	for _, sp := range rt.Spans[1:] { // skip leading "  ↳ " marker
+		if sp.Style.Foreground != as.sty.dim.Foreground {
+			t.Fatalf("reasoning span %q changed foreground color (%v != dim %v)", sp.Text, sp.Style.Foreground, as.sty.dim.Foreground)
+		}
+		if sp.Style.Attribute&ui.AttrBold != 0 {
+			sawBold = true
+		}
+		if sp.Style.Attribute&ui.AttrItalic != 0 {
+			sawItalic = true
+		}
+		if sp.Style.UnderlineStyle != 0 {
+			sawUnderline = true
+		}
+	}
+	if !sawBold || !sawItalic || !sawUnderline {
+		t.Fatalf("reasoning row lost text attributes: bold=%v italic=%v underline=%v", sawBold, sawItalic, sawUnderline)
 	}
 
 	// Stream a display math block in reasoning and resize the terminal.

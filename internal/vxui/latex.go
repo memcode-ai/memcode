@@ -1014,6 +1014,12 @@ func formatReasoningSnippet(tail string, termWidth int) string {
 		} else if m := mdBullet.FindStringSubmatch(raw); m != nil {
 			raw = strings.TrimSpace(m[2])
 		}
+		// Vendor reasoning summaries often emit standalone "**Section Title**" headers;
+		// unwrap whole-line bold wrappers so headings stay normal-weight muted text while
+		// keeping inline **bold** emphasis inside sentences.
+		if strings.HasPrefix(raw, "**") && strings.HasSuffix(raw, "**") && len(raw) > 4 && !strings.Contains(raw[2:len(raw)-2], "**") {
+			raw = strings.TrimSpace(raw[2 : len(raw)-2])
+		}
 		if raw == "" || raw == "$$" || raw == `\[` || raw == `\]` {
 			continue
 		}
