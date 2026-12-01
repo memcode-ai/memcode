@@ -307,6 +307,12 @@ func (s *appState) footerRow() ui.Widget {
 		frame := string(spinFrames[s.spin%len(spinFrames)])
 		add(fmt.Sprintf("%s %d shell%s", frame, len(sh), pluralS(len(sh))), s.sty.info)
 	}
+	// Live in-session event monitors — distinct from background shells so the user
+	// sees active watches separately in the footer.
+	if mons := s.w.sess.RunningMonitors(); len(mons) > 0 {
+		frame := string(spinFrames[s.spin%len(spinFrames)])
+		add(fmt.Sprintf("%s %d monitor%s", frame, len(mons), pluralS(len(mons))), s.sty.info)
+	}
 	// Website builds the session is watching: the same live spinner, with the
 	// site and how long it has been building (or a count when several are).
 	if b := s.w.sess.RunningSiteBuilds(); len(b) > 0 {

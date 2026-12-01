@@ -276,7 +276,7 @@ func (s *Session) dispatch(ctx context.Context, u wire.Block) toolResult {
 	if s.isResearchMode(ctx) {
 		switch u.Name {
 		case tools.EnterPlan, tools.CancelPlan, tools.ExecutePlan,
-			tools.Dispatch, tools.Agent, tools.Site, tools.Todo, tools.MCPCodeExec:
+			tools.Dispatch, tools.Agent, tools.Monitor, tools.Site, tools.Todo, tools.MCPCodeExec:
 			return errResult("denied: " + u.Name + " is unavailable in /research mode")
 		}
 	}
@@ -341,6 +341,8 @@ func (s *Session) dispatch(ctx context.Context, u wire.Block) toolResult {
 		return s.applyPatch(ctx, u.Input)
 	case tools.Bash:
 		return s.bash(ctx, u.Input)
+	case tools.Monitor:
+		return s.monitorTool(ctx, u.Input)
 	case tools.MCPCodeExec:
 		return s.codeExec(ctx, u.Input)
 	case tools.Memcode:
@@ -834,7 +836,7 @@ func abnormalExitReason(cctx context.Context, runErr error, exitCode int) string
 // state — these are withheld during read-only research (explorer / plan mode).
 func isMutatingTool(name string) bool {
 	switch name {
-	case tools.EditFile, tools.ApplyPatch, tools.Bash, tools.Todo, tools.MCPCodeExec:
+	case tools.EditFile, tools.ApplyPatch, tools.Bash, tools.Monitor, tools.Todo, tools.MCPCodeExec:
 		return true
 	}
 	return false
@@ -1043,6 +1045,15 @@ func (s *Session) allowTool(name string) bool {
 		// plan→approve gate), not a Read Only chat session (same reasoning), and NOT from
 		// inside a spawned agent (purpose Agent) so it can't recursively fan out agents.
 		return !s.readOnly && !s.planCtl.Planning() && !s.chatReadOnly && s.purpose != llm.Agent
+	}
+	if name == tools.Monitor {
+		// Background event monitors run only in normal executive sessions (never in
+		// read-only explorers, plan/research modes, Read Only chat, or when bash is
+		// blocked by policy).
+		if !s.toolPolicy.Empty() && !s.toolPolicy.Allows(tools.Bash) {
+			return false
+		}
+		return !s.readOnly && !s.planCtl.Planning() && !s.planCtl.Researching() && !s.chatReadOnly
 	}
 	if name == tools.RecallPlan {
 		// Read-only recall of a saved plan. Offered in normal chat AND plan mode (resuming or

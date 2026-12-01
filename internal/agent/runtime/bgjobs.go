@@ -132,26 +132,54 @@ func (s *Session) runShellBackground(ctx context.Context, command string) {
 // aren't shown — they live in the session log, not the user's working set.
 func (s *Session) JobsRender() string {
 	running := s.runningOrdered()
-	if len(running) == 0 {
+	mons := s.MonitorsRender()
+	if len(running) == 0 && mons == "" {
 		return "no running shells."
 	}
 	var b strings.Builder
 	for i, v := range running {
 		fmt.Fprintf(&b, "shell %d  %s  %s\n", i+1, time.Since(v.Started).Round(time.Second), clip(v.Command, 50))
 	}
-	b.WriteString("\n/tail <n> · /kill <n>")
+	if mons != "" {
+		b.WriteString(mons + "\n")
+	}
+	if mons != "" {
+		b.WriteString("\n/tail <n|mN> · /kill <n|mN>")
+	} else {
+		b.WriteString("\n/tail <n> · /kill <n>")
+	}
 	return s.redactor.Redact(strings.TrimRight(b.String(), "\n"))
 }
 
-// KillJobArg powers /kill (and the agent's jobs-kill). The arg is a SHELL SLOT: empty
-// stops the lone running shell (lists when several); a slot that isn't running shows
-// what IS running instead of a dead-end.
+// KillJobArg powers /kill (and the agent's jobs-kill). The arg is a SHELL SLOT (1..N)
+// or MONITOR SLOT (m1..mN): empty stops the lone running shell or monitor.
 func (s *Session) KillJobArg(arg string) string {
 	arg = strings.TrimSpace(arg)
+	if mslot, ok := parseMonitorSlotArg(arg); ok {
+		mons := s.RunningMonitors()
+		if mslot > len(mons) {
+			return fmt.Sprintf("no running monitor m%d.", mslot)
+		}
+		v := mons[mslot-1]
+		if s.bgJobs.Kill(v.ID) {
+			return fmt.Sprintf("stopped monitor m%d — %s", mslot, clip(v.Description, 50))
+		}
+		return fmt.Sprintf("monitor m%d already stopped.", mslot)
+	}
 	running := s.runningOrdered()
+	mons := s.RunningMonitors()
 	if arg == "" {
+		if len(running) == 0 && len(mons) == 1 {
+			v := mons[0]
+			if s.bgJobs.Kill(v.ID) {
+				return fmt.Sprintf("stopped monitor m1 — %s", clip(v.Description, 50))
+			}
+		}
 		switch len(running) {
 		case 0:
+			if len(mons) > 1 {
+				return "several monitors running — say /kill m<n>:\n" + s.MonitorsRender()
+			}
 			return "no running shells."
 		case 1:
 			return s.stopShell(1, running[0])
@@ -161,7 +189,7 @@ func (s *Session) KillJobArg(arg string) string {
 	}
 	slot, err := strconv.Atoi(arg)
 	if err != nil {
-		return "usage: /kill <shell-number>  (or /kill alone for the only running shell)"
+		return "usage: /kill <shell-number|mN>  (or /kill alone for the only running shell/monitor)"
 	}
 	v, ok := s.jobForSlot(slot)
 	if !ok {
@@ -180,10 +208,31 @@ func (s *Session) stopShell(slot int, v jobs.View) string {
 	return fmt.Sprintf("shell %d already stopped.", slot)
 }
 
-// TailJobArg powers /tail: the arg is a shell slot; empty tails the lone running shell.
+// TailJobArg powers /tail: the arg is a shell slot (1..N) or monitor slot (m1..mN).
 func (s *Session) TailJobArg(arg string) string {
 	arg = strings.TrimSpace(arg)
+	if mslot, ok := parseMonitorSlotArg(arg); ok {
+		mons := s.RunningMonitors()
+		if mslot > len(mons) {
+			return fmt.Sprintf("no running monitor m%d.", mslot)
+		}
+		v := mons[mslot-1]
+		out, _ := s.bgJobs.Tail(v.ID, 20)
+		if strings.TrimSpace(out) == "" {
+			out = "(no output yet)"
+		}
+		return s.redactor.Redact(fmt.Sprintf("monitor m%d — %s:\n%s", mslot, clip(v.Description, 40), out))
+	}
 	running := s.runningOrdered()
+	mons := s.RunningMonitors()
+	if arg == "" && len(running) == 0 && len(mons) == 1 {
+		v := mons[0]
+		out, _ := s.bgJobs.Tail(v.ID, 20)
+		if strings.TrimSpace(out) == "" {
+			out = "(no output yet)"
+		}
+		return s.redactor.Redact(fmt.Sprintf("monitor m1 — %s:\n%s", clip(v.Description, 40), out))
+	}
 	var slot int
 	switch {
 	case arg == "" && len(running) == 0:

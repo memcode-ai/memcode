@@ -2,6 +2,8 @@ package vxui
 
 import (
 	"context"
+	"encoding/json"
+	stdruntime "runtime"
 	"strings"
 	"testing"
 	"time"
@@ -190,5 +192,35 @@ func TestQueuedRowsDeriveDirectlyFromRuntimeState(t *testing.T) {
 	st.w.sess.DrainPlanDeferred()
 	if got := st.queuedRows(); len(got) != 0 {
 		t.Fatalf("expected no queuedRows after DrainPlanDeferred, got %d", len(got))
+	}
+}
+
+func TestFooterDisplaysMonitorsSeparatelyFromShells(t *testing.T) {
+	if stdruntime.GOOS == "windows" {
+		t.Skip("unix shell fixture")
+	}
+	t.Setenv("MEMCODE_SANDBOX", "0")
+	st, _, _, _ := newRecRunnerCapture(t)
+	st.width = 120
+	defer st.w.sess.KillAllJobs()
+
+	// Start 1 background shell and 2 monitors via tools.
+	_ = st.w.sess.RunShellLine(context.Background(), "$ sleep 30 &")
+	for _, desc := range []string{"Watch CI", "Watch logs"} {
+		raw, _ := json.Marshal(map[string]any{
+			"command":     "sleep 30",
+			"description": desc,
+		})
+		_ = st.w.sess.MonitorForTest(context.Background(), raw)
+	}
+
+	rt := st.footerRow().(ui.RichText)
+	var b strings.Builder
+	for _, sp := range rt.Spans {
+		b.WriteString(sp.Text)
+	}
+	footer := b.String()
+	if !strings.Contains(footer, "1 shell") || !strings.Contains(footer, "2 monitors") {
+		t.Fatalf("footer must display shells and monitors separately, got: %q", footer)
 	}
 }

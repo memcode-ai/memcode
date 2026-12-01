@@ -61,13 +61,17 @@ import (
 //
 // 2026-11-28: +100B for bash's outside_sandbox flag — the one sanctioned way
 // out of the always-on OS shield, which must be visible to the model.
+//
+// 2026-12-01: +1.1KB (38_100 -> 39_200) for the first-class `monitor` tool
+// (start/status/cancel over line-delimited shell scripts and optional WebSocket
+// streams with timeout + dedup controls), trimmed to dense field descriptions.
 func TestToolDefsWireBudget(t *testing.T) {
 	core, err := json.Marshal(Defs())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(core) > 38_100 {
-		t.Errorf("core tool defs = %dB (~%d tokens) on the wire — over the 38KB budget; trim descriptions/schemas or raise deliberately", len(core), len(core)/4)
+	if len(core) > 39_200 {
+		t.Errorf("core tool defs = %dB (~%d tokens) on the wire — over the 39.2KB budget; trim descriptions/schemas or raise deliberately", len(core), len(core)/4)
 	}
 	browser, err := json.Marshal(BrowserDefs())
 	if err != nil {

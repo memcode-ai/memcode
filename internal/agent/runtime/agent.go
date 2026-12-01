@@ -103,6 +103,7 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 		out = &nestedOutput{parent: s}
 	}
 	sub := New(st, runner, root, model, s.effectiveMode(), out)
+	defer sub.KillAllJobs() // monitors/shells started by a foreground sub-agent stop when it exits
 	if spec.Show {
 		if s.width > 8 {
 			sub.width = s.width - nestedIndent // its diffs fit beside the rail

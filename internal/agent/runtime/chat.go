@@ -537,6 +537,19 @@ func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transac
 		s.observer.Busy(true)
 		defer s.observer.Busy(false)
 	}
+	if tx.Internal {
+		// System-injected wakeup (monitor event, finished background shell/agent, or
+		// internal apply kickoff): NEVER parse $ shell commands or @file attachments
+		// from untrusted external output, and NEVER overwrite s.lastUserText or grant
+		// testEditIntent authorization unless this is the internal apply kickoff.
+		if tx.Text != applyExecuteInstruction {
+			s.testEditIntent = false
+		}
+		s.setTurnEffort(s.effortOverride)
+		s.clearReasoning()
+		s.runTurn(ctx, st, input.Bundle{Text: tx.Text})
+		return
+	}
 	dec := input.Parse(tx.Text, s.root) // for attachments + the `$` shell lane; routing is the scheduler's
 	if dec.Route == input.Shell {
 		s.runShell(ctx, dec.Bundle.Text)

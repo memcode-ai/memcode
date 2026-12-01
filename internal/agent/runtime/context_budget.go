@@ -221,6 +221,7 @@ func (s *Session) ensureArtifactIndexLocked() {
 	}
 	scan("reports", &s.metrics.reportsSpilled)
 	scan("artifacts", &s.metrics.artifactsSpilled)
+	scan("monitors", &s.metrics.monitorsStarted)
 }
 
 // writeImmutableSessionFile writes data to an owner-only (0600) file inside an
@@ -1074,6 +1075,17 @@ func (s *Session) operationalStateEnvelope() string {
 			labels = append(labels, fmt.Sprintf("#%d (%s)", sh.ID, clip(sh.Command, 60)))
 		}
 		fmt.Fprintf(&b, "- Running background shells: %s\n", strings.Join(labels, ", "))
+	}
+	if mons := s.bgJobs.ListMonitors(); len(mons) > 0 {
+		b.WriteString("- Event monitors (already-drained events will NOT re-fire; inspect log via read_file):\n")
+		limit := min(len(mons), 8)
+		for _, m := range mons[:limit] {
+			line := fmt.Sprintf("  • id=%d [%s] %s (events=%d)", m.ID, m.Status, clip(m.Description, 60), m.EventsTotal)
+			if m.LogPath != "" {
+				line += " · log=" + m.LogPath
+			}
+			b.WriteString(line + "\n")
+		}
 	}
 
 	// 8. Saved artifact & report references on disk

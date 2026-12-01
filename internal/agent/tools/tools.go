@@ -19,6 +19,7 @@ const (
 	Ripgrep          = "ripgrep"
 	CodeQuery        = "code_query" // deterministic "where does X live" — ranked evidence in one call (no model loop)
 	Bash             = "bash"
+	Monitor          = "monitor"       // generic async event-observation primitive (line-delimited command or WebSocket)
 	MCPCodeExec      = "mcp_code_exec" // orchestrate the connected MCP servers from a Python script ("code execution with MCP"); only the printed result returns
 	GitDiff          = "git_diff"
 	EditFile         = "edit_file"
@@ -176,6 +177,23 @@ type (
 		// OutsideSandbox runs the command without memcode's OS sandbox, for a tool
 		// that starts its own sandbox (those can't nest). Always asks the user.
 		OutsideSandbox bool `json:"outside_sandbox,omitempty"`
+	}
+	MonitorWSInput struct {
+		URL       string   `json:"url"`
+		Protocols []string `json:"protocols,omitempty"`
+	}
+	// MonitorInput drives the first-class monitor tool: observe line-delimited
+	// events from a background shell script or WebSocket stream without LLM polling.
+	MonitorInput struct {
+		Action         string          `json:"action,omitempty"`          // "start" (default when command/ws set) | "status" | "cancel"
+		ID             int             `json:"id,omitempty"`              // monitor id or slot for status/cancel
+		Command        string          `json:"command,omitempty"`         // shell script producing line-delimited events on stdout
+		WS             *MonitorWSInput `json:"ws,omitempty"`              // optional WebSocket endpoint {url, protocols} (mutually exclusive with command)
+		Cwd            string          `json:"cwd,omitempty"`             // optional working directory for command
+		Description    string          `json:"description,omitempty"`     // short 3-8 word label for TUI markers & status
+		TimeoutMS      int             `json:"timeout_ms,omitempty"`      // watch deadline in ms (default 300000 = 5m; max 1800000 = 30m, 600000 = 10m one-shot)
+		DedupWindowMS  *int            `json:"dedup_window_ms,omitempty"` // duplicate-suppression window in ms (default 30000; 0 disables)
+		OutsideSandbox bool            `json:"outside_sandbox,omitempty"` // run outside memcode's OS sandbox (asks the user)
 	}
 	// MCPMCPCodeExecInput drives the mcp_code_exec tool: a Python 3 script that calls a
 	// whitelisted set of read-only memcode tools as functions and prints ONLY the
@@ -538,6 +556,21 @@ func Defs() []wire.ToolDef {
 				"background":      boolean("run as a detached background job (long-running commands); returns immediately and hands its exit result back as a new turn"),
 				"outside_sandbox": boolean("only if told the command can't run in memcode's sandbox: run outside it (asks the user)"),
 			}, "command"),
+		},
+		{
+			Name:        Monitor,
+			Description: "Watch an async event source in the background with zero LLM polling — distinct from bash (actions/servers) and agent (LLM delegation). Pass `command` (shell script printing line-delimited events on stdout: log errors, file changes, CI/release transitions) or `ws` ({url, protocols}). Events are deduplicated, rate-limited, logged to disk, and delivered when actionable (wakes idle sessions; folds at tool boundaries when busy). Bounded by `timeout_ms` (default 5m, max 30m). Actions: `start` (default), `status`, `cancel`. Gated like bash.",
+			InputSchema: obj(map[string]any{
+				"action":          enum("start (default) | status | cancel", []string{"start", "status", "cancel"}),
+				"id":              intSchema("monitor id or slot for status/cancel"),
+				"command":         str("shell script emitting line-delimited stdout events (exclusive with ws)"),
+				"ws":              obj(map[string]any{"url": str("public ws:// or wss:// URL"), "protocols": arr("subprotocol tokens", str("token"))}, "url"),
+				"cwd":             str("optional working directory"),
+				"description":     str("short 3-8 word watch label"),
+				"timeout_ms":      intSchema("deadline in ms (default 300000; max 1800000)"),
+				"dedup_window_ms": intSchema("dedup window in ms (default 30000; 0 disables)"),
+				"outside_sandbox": boolean("run outside OS sandbox (asks user)"),
+			}),
 		},
 		{
 			Name:        MCPCodeExec,

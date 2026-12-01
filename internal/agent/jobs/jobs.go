@@ -25,33 +25,55 @@ import (
 type Status string
 
 const (
-	Running Status = "running"
-	Exited  Status = "exited" // finished with exit 0
-	Failed  Status = "failed" // finished non-zero
-	Killed  Status = "killed" // we killed it (/kill or session end)
+	Running  Status = "running"
+	Exited   Status = "exited"    // finished with exit 0
+	Failed   Status = "failed"    // finished non-zero
+	Killed   Status = "killed"    // we killed it (/kill or session end)
+	TimedOut Status = "timed_out" // reached its configured monitor deadline
 )
 
-// View is an immutable snapshot of a job for callers (footer, /jobs, /tail).
+// Kind distinguishes background shell jobs from structured event monitors
+// sharing the same Registry.
+type Kind string
+
+const (
+	KindShell   Kind = "shell"
+	KindMonitor Kind = "monitor"
+)
+
+// View is an immutable snapshot of a job for callers (footer, /jobs, /tail, monitor status).
 type View struct {
-	ID      int
-	Command string
-	Status  Status
-	Exit    int
-	Started time.Time
-	Ended   time.Time
+	ID              int
+	Kind            Kind
+	Command         string
+	Description     string
+	LogPath         string
+	Status          Status
+	Exit            int
+	Started         time.Time
+	Ended           time.Time
+	Deadline        time.Time
+	EventsTotal     int
+	EventsCoalesced int
+	SuppressedDupes int
 }
 
 type job struct {
 	id         int
+	kind       Kind
 	command    string
+	desc       string
 	cwd        string
 	started    time.Time
+	deadline   time.Time
 	status     Status
 	exit       int
 	ended      time.Time
 	cmd        *exec.Cmd
+	cancelFn   context.CancelFunc
 	out        stringer
 	reportBack bool // promoted foreground command — hand its result back to the model on completion
+	mon        *monitorState
 }
 
 // stringer is the job's output sink read by /tail and report-back. Both the capped ring
@@ -108,7 +130,7 @@ func Start(r *Registry, ctx context.Context, command, cwd string) (View, error) 
 func (r *Registry) track(ctx context.Context, c *exec.Cmd, out stringer, done <-chan error, command, cwd string, started time.Time, reportBack bool) View {
 	r.mu.Lock()
 	r.next++
-	j := &job{id: r.next, command: command, cwd: cwd, started: started, status: Running, cmd: c, out: out, reportBack: reportBack}
+	j := &job{id: r.next, kind: KindShell, command: command, cwd: cwd, started: started, status: Running, cmd: c, out: out, reportBack: reportBack}
 	r.jobs[j.id] = j
 	v := view(j)
 	r.mu.Unlock()
@@ -282,12 +304,15 @@ func (r *Registry) finish(j *job, st Status, exit int) {
 	}
 }
 
-// List returns snapshots of all jobs, running first then most-recent.
+// List returns snapshots of all shell jobs, running first then most-recent.
 func (r *Registry) List() []View {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	var out []View
 	for _, j := range r.jobs {
+		if j.kind == KindMonitor {
+			continue
+		}
 		out = append(out, view(j))
 	}
 	// running first, then by id desc (most recent first)
@@ -295,20 +320,20 @@ func (r *Registry) List() []View {
 	return out
 }
 
-// Running returns how many jobs are still running (for the footer "N shells").
+// Running returns how many shell jobs are still running (for the footer "N shells").
 func (r *Registry) Running() int {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	n := 0
 	for _, j := range r.jobs {
-		if j.status == Running {
+		if j.kind != KindMonitor && j.status == Running {
 			n++
 		}
 	}
 	return n
 }
 
-// Tail returns the last n lines of a job's captured output.
+// Tail returns the last n lines of a job's (shell or monitor) captured output.
 func (r *Registry) Tail(id, n int) (string, bool) {
 	r.mu.Lock()
 	j, ok := r.jobs[id]
@@ -323,7 +348,7 @@ func (r *Registry) Tail(id, n int) (string, bool) {
 	return strings.Join(lines, "\n"), true
 }
 
-// Kill terminates a running job's process group. Returns whether a running job was killed.
+// Kill terminates a running job's process group (or WebSocket monitor). Returns whether a running job was killed.
 func (r *Registry) Kill(id int) bool {
 	r.mu.Lock()
 	j, ok := r.jobs[id]
@@ -334,30 +359,70 @@ func (r *Registry) Kill(id int) bool {
 	j.status = Killed
 	j.ended = time.Now()
 	c := j.cmd
+	cancel := j.cancelFn
+	if j.mon != nil {
+		j.mon.markKilled()
+	}
 	r.mu.Unlock()
-	killGroup(c)
+	if cancel != nil {
+		cancel()
+	}
+	if c != nil {
+		killGroup(c)
+	}
 	return true
 }
 
-// KillAll terminates every running job — call on session end so nothing orphans.
+// KillAll terminates every running job and monitor — call on session end so nothing orphans.
 func (r *Registry) KillAll() {
 	r.mu.Lock()
 	var cs []*exec.Cmd
+	var cancels []context.CancelFunc
 	for _, j := range r.jobs {
 		if j.status == Running {
 			j.status = Killed
 			j.ended = time.Now()
-			cs = append(cs, j.cmd)
+			if j.cmd != nil {
+				cs = append(cs, j.cmd)
+			}
+			if j.cancelFn != nil {
+				cancels = append(cancels, j.cancelFn)
+			}
+			if j.mon != nil {
+				j.mon.markKilled()
+			}
 		}
 	}
 	r.mu.Unlock()
+	for _, fn := range cancels {
+		fn()
+	}
 	for _, c := range cs {
 		killGroup(c)
 	}
 }
 
 func view(j *job) View {
-	return View{ID: j.id, Command: j.command, Status: j.status, Exit: j.exit, Started: j.started, Ended: j.ended}
+	v := View{
+		ID:          j.id,
+		Kind:        j.kind,
+		Command:     j.command,
+		Description: j.desc,
+		Status:      j.status,
+		Exit:        j.exit,
+		Started:     j.started,
+		Ended:       j.ended,
+		Deadline:    j.deadline,
+	}
+	if j.mon != nil {
+		j.mon.mu.Lock()
+		v.LogPath = j.mon.logPath
+		v.EventsTotal = j.mon.totalEvents
+		v.EventsCoalesced = j.mon.coalesced
+		v.SuppressedDupes = j.mon.suppressedDupes
+		j.mon.mu.Unlock()
+	}
+	return v
 }
 
 func sortViews(vs []View) {

@@ -54,10 +54,14 @@ func backgroundNote(items []string) string {
 	return b.String()
 }
 
-// foldBackground appends pending background results to the conversation. It returns
-// how many were folded. Called only at the loop's safe boundary.
+// foldBackground appends pending background results and unread monitor event
+// batches to the conversation at the loop's safe boundary. Returns how many
+// items were folded.
 func (s *Session) foldBackground(messages *[]wire.Message) int {
 	items := s.TakeBackground()
+	for _, mr := range s.DrainMonitorReports() {
+		items = append(items, mr.PromptText)
+	}
 	if len(items) == 0 {
 		return 0
 	}

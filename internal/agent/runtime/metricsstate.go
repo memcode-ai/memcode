@@ -18,4 +18,5 @@ type metricsState struct {
 	readHashes       map[string]string // path → content hash when last read/wrote (stale-edit guard; lazily inited)
 	reportsSpilled   int               // sub-agent reports written to .memcode/sessions/<id>/reports/ (names the files)
 	artifactsSpilled int               // oversized tool outputs/blocks written to .memcode/sessions/<id>/artifacts/
+	monitorsStarted  int               // monitors started in .memcode/sessions/<id>/monitors/
 }

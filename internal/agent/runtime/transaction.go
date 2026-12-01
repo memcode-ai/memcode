@@ -79,6 +79,7 @@ type Transaction struct {
 	ID        string // "tx_<n>" — unique within a session, deterministic for tests
 	Text      string // the user intent (paste-expanded, routing marker stripped)
 	Research  bool   // request-scoped /research turn
+	Internal  bool   // system/monitor/background-injected turn — never user authority or $ shell
 	State     TxState
 	Delivery  DeliveryState
 	CreatedAt time.Time

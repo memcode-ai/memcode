@@ -407,12 +407,23 @@ func (s *appState) InitState() {
 		// Background-agent visibility: 1s poll announcing new detached agents in
 		// the transcript and feeding the live panel (activity/elapsed/tokens).
 		s.startAgentTicker()
-		// Shell spinner: animates the footer's "N shell" segment while background
-		// shells run, even when the app is otherwise idle. The running check happens
-		// OFF the UI thread (registry mutex, no subprocess) and the tick only reaches
-		// the UI when there's something to animate — zero Dispatch traffic when no
-		// shells run. While busy, the turn spinner already advances s.spin, so this
-		// one stands down (the !busy gate) instead of double-speeding the frames.
+		// Immediate monitor wakeup: whenever a running Monitor buffers actionable
+		// events or reaches a terminal state, wake refreshFooter immediately so an
+		// idle session starts a turn within milliseconds instead of waiting 5s.
+		if wake := s.w.sess.MonitorWake(); wake != nil {
+			go func() {
+				for {
+					select {
+					case <-s.w.ctx.Done():
+						return
+					case <-wake:
+						s.refreshFooter()
+					}
+				}
+			}()
+		}
+		// Shell/monitor spinner: animates the footer's live segments while background
+		// shells, monitors, or site builds run, even when the app is otherwise idle.
 		go func() {
 			t := time.NewTicker(150 * time.Millisecond)
 			defer t.Stop()
@@ -421,7 +432,7 @@ func (s *appState) InitState() {
 				case <-s.w.ctx.Done():
 					return
 				case <-t.C:
-					if len(s.w.sess.RunningShells()) == 0 && len(s.w.sess.RunningSiteBuilds()) == 0 {
+					if len(s.w.sess.RunningShells()) == 0 && len(s.w.sess.RunningMonitors()) == 0 && len(s.w.sess.RunningSiteBuilds()) == 0 {
 						continue
 					}
 					s.rt.Dispatch(func() {
@@ -534,6 +545,18 @@ func (s *appState) refreshFooter() {
 						fmt.Sprintf("  ↳ background shell %s — handing the result back to the agent", verb),
 						sb.ReportPrompt(),
 					)
+				}
+				// When idle, drain actionable Monitor events / terminal transitions and wake
+				// the agent immediately. While a turn is running, foldBackground drains them
+				// directly at the loop's safe boundary (avoiding race/duplicate delivery).
+				if s.busyOwner != runtime.OwnerTurn {
+					for _, mr := range s.w.sess.DrainMonitorReports() {
+						marker := fmt.Sprintf("  ↳ monitor #%d (%s) — %d event(s) arrived", mr.ID, clipStr(mr.Description, 40), mr.EventsCount)
+						if mr.Done && mr.EventsCount == 0 {
+							marker = fmt.Sprintf("  ↳ monitor #%d (%s) — %s", mr.ID, clipStr(mr.Description, 40), mr.Status)
+						}
+						s.injectTurn(marker, mr.PromptText)
+					}
 				}
 			}
 			s.SetState(func() {

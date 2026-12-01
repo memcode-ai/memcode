@@ -200,19 +200,22 @@ type Session struct {
 	conversational bool // an interactive multi-turn session (StartChat), not a one-shot run
 	// runtimeAuth supplies the machine's runtime authorizations for a task
 	// trial run. Injected by the host so the engine never reads gateway config.
-	runtimeAuth          func() runtimes.Authorizations
-	lastCompactAfter     int // est tokens right after the last compaction pass — the back-off baseline
-	lastCompactProjected int // projected tokens right after the last compaction pass
-	contextPolicy        ContextPolicy
-	compactStrategy      CompactionStrategy // optional test/custom compaction strategy override
-	compactMu            sync.Mutex         // serializes compaction passes against concurrent history mutation
-	compactionStatus     CompactionStatus   // first-class compaction lifecycle state — read under dispMu
-	compactionSeq        atomic.Int64       // incremented on each installed compaction
-	turnRunning          atomic.Bool        // true while a foreground runLoop turn owns the conversation
-	artifactInitSession  string             // sessionID whose on-disk artifact/report sequence numbers were indexed
-	spilledArtifacts     []spilledArtifact  // persisted subagent reports & tool outputs for operational-state recovery
-	steeredHistory       []string           // mid-turn user steering notes recorded this session
-	queueSnapshot        func() []string    // optional scheduler queue reader for operational-state envelope
+	runtimeAuth            func() runtimes.Authorizations
+	lastCompactAfter       int // est tokens right after the last compaction pass — the back-off baseline
+	lastCompactProjected   int // projected tokens right after the last compaction pass
+	contextPolicy          ContextPolicy
+	compactStrategy        CompactionStrategy // optional test/custom compaction strategy override
+	compactMu              sync.Mutex         // serializes compaction passes against concurrent history mutation
+	compactionStatus       CompactionStatus   // first-class compaction lifecycle state — read under dispMu
+	compactionSeq          atomic.Int64       // incremented on each installed compaction
+	turnRunning            atomic.Bool        // true while a foreground runLoop turn owns the conversation
+	artifactInitSession    string             // sessionID whose on-disk artifact/report sequence numbers were indexed
+	spilledArtifacts       []spilledArtifact  // persisted subagent reports & tool outputs for operational-state recovery
+	steeredHistory         []string           // mid-turn user steering notes recorded this session
+	queueSnapshot          func() []string    // optional scheduler queue reader for operational-state envelope
+	monitorWake            chan struct{}      // non-blocking wake signal when a monitor emits events or terminates
+	monitorRateGapOverride time.Duration      // test override for monitor wakeup rate interval
+	allowPrivateWSForTest  bool               // test-only flag allowing loopback WebSocket monitors
 
 	// hotPaths is the cross-turn HOT working set: read_file paths the session
 	// keeps re-reading (fed from each turn's gather counts in runLoop's defer,
@@ -270,25 +273,26 @@ type Result struct {
 // New constructs a Session.
 func New(st store.Store, runner *llm.Runner, root, model string, mode permissions.Mode, out io.Writer) *Session {
 	s := &Session{
-		store:      st,
-		runner:     runner,
-		prov:       runner.Provider(), // raw provider, for capability checks only
-		purpose:    llm.MainLoop,      // top-level default; explore sub-agents override to llm.Explore
-		root:       root,
-		model:      model,
-		scoutModel: catalog.ModelLuna,
-		policy:     &policy.Resolver{Session: policy.Set{}},
-		mode:       mode,
-		out:        out,
-		approve:    stdinApprover(out),
-		ask:        stdinAsker(out),
-		redactor:   secrets.NewFromEnv(),
-		mood:       mood.NewTracker(),
-		cadence:    mood.NewCadenceTracker(),
-		bgJobs:     jobs.New(),
-		bgCtx:      context.Background(), // replaced with the session ctx in StartChat/Run
-		turn:       newTurnState(),       // non-nil default; runLoop replaces it each turn
-		planCtl:    &plan.Controller{},
+		store:       st,
+		runner:      runner,
+		prov:        runner.Provider(), // raw provider, for capability checks only
+		purpose:     llm.MainLoop,      // top-level default; explore sub-agents override to llm.Explore
+		root:        root,
+		model:       model,
+		scoutModel:  catalog.ModelLuna,
+		policy:      &policy.Resolver{Session: policy.Set{}},
+		mode:        mode,
+		out:         out,
+		approve:     stdinApprover(out),
+		ask:         stdinAsker(out),
+		redactor:    secrets.NewFromEnv(),
+		mood:        mood.NewTracker(),
+		cadence:     mood.NewCadenceTracker(),
+		bgJobs:      jobs.New(),
+		monitorWake: make(chan struct{}, 1),
+		bgCtx:       context.Background(), // replaced with the session ctx in StartChat/Run
+		turn:        newTurnState(),       // non-nil default; runLoop replaces it each turn
+		planCtl:     &plan.Controller{},
 		// Medium is memcode's default effort: the vendor default for Opus 5.5,
 		// Haiku 5.5, Gemini 4 Carbon and GPT-6, and quick enough to stay
 		// interactive. The user changes it with /effort; it is never auto-picked.

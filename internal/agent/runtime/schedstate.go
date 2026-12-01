@@ -195,6 +195,7 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 		tx := s.newTx(text, now, TxRunning)
 		tx.Delivery = DeliveryPromoted
 		tx.Research = gate.Research
+		tx.Internal = gate.Internal
 		tx.StartedAt = now
 		s.active = tx
 		return Decision{Kind: DecisionStarted, Tx: tx}
@@ -224,6 +225,7 @@ func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision
 		tx := s.newTx(text, now, TxQueued)
 		tx.Delivery = DeliveryPending
 		tx.Research = gate.Research
+		tx.Internal = gate.Internal
 		tx.classified = gate.Internal // system text is never follow-up-classified against the active task
 		s.queue = append(s.queue, tx)
 		return Decision{Kind: DecisionQueued, Pos: len(s.queue), Tx: tx}

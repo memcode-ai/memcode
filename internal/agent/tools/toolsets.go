@@ -17,7 +17,7 @@ var toolsetDefs = map[string][]string{
 	// Reading and editing files in the project.
 	"files": {ReadFile, ListDir, Glob, Ripgrep, GitDiff, EditFile, ApplyPatch},
 	// Executing commands on the machine (each still risk-gated per action).
-	"shell": {Bash, Script, RunTests, Trace},
+	"shell": {Bash, Monitor, Script, RunTests, Trace},
 	// Understanding code: navigation, diagnostics, structure.
 	"code": {CodeQuery, CodeNav, Diagnostics, RepoMap},
 	// The public internet: search, fetch, GitHub, publishing.
