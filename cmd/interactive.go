@@ -66,6 +66,13 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 	runner := llm.NewRunner(prov)
 	// os.Stdout is a placeholder; tui.Run redirects output through SetOutput.
 	sess := runtime.New(st, runner, cfg.Root, model, mode, os.Stdout)
+	defer sess.CloseSleepInhibitor()
+	if sleepMode, _, warn := config.PreventSleep(cfg); warn != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", warn)
+		sess.SetPreventSleepMode(sleepMode)
+	} else {
+		sess.SetPreventSleepMode(sleepMode)
+	}
 	// A trial run inside task creation may need a subscription runtime, and only
 	// the CLI knows what this machine has been authorised for. Passed as a
 	// function so a grant made mid-session is visible without a restart.

@@ -16,6 +16,8 @@ import (
 // high). This is a deliberate user action (/advisor, or "Ask an advisor" in plan
 // mode), not part of the coding-inference path. Returns (text, ok).
 func (s *Session) AskAdvisor(ctx context.Context, question, effort string) (string, bool) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "advisor")
+	defer endSleep()
 	adv, ok := s.prov.(provider.Advisor)
 	if !ok {
 		return "advisor unavailable on this backend (needs the memcode gateway)", false
@@ -45,6 +47,8 @@ func (s *Session) AskAdvisor(ctx context.Context, question, effort string) (stri
 // model, and any revision the critique prompts runs back on the pinned model.
 // Returns the critique prose and the model that produced it.
 func (s *Session) ReviewPlanWith(ctx context.Context, plan, model string) (string, string) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "plan-review")
+	defer endSleep()
 	plan = strings.TrimSpace(plan)
 	if plan == "" {
 		return "", ""

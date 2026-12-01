@@ -145,6 +145,8 @@ func (s *Session) savePlan(plan string) {
 // It makes NO changes; the interactive TUI is where a plan is iterated on and
 // then executed.
 func (s *Session) RunPlan(ctx context.Context, task string) (string, error) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "plan")
+	defer endSleep()
 	s.setSessionID(newSessionID())
 	s.approvals = s.loadApprovals(ctx)
 	s.EnterPlan(ctx, WithTask(task)) // research-only tools + reasoning model; records plan_started

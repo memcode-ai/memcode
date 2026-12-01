@@ -87,6 +87,12 @@ func (s *Session) resolveMonitorTarget(idOrSlot int) (jobs.View, int, bool) {
 	return jobs.View{}, 0, false
 }
 
+// HasPendingMonitorReports reports whether any monitor has actionable output or a
+// terminal transition ready to drain.
+func (s *Session) HasPendingMonitorReports() bool {
+	return s != nil && s.bgJobs != nil && s.bgJobs.HasPendingMonitorBatches()
+}
+
 // DrainMonitorReports drains all pending monitor event batches and terminal
 // transitions (each delivered at most once) and frames them explicitly as
 // untrusted external data.

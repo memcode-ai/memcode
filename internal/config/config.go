@@ -187,6 +187,12 @@ type Config struct {
 	// Context configures graduated context-window management thresholds (% of
 	// effective model budget). nil uses the built-in defaults (70/80/85/90).
 	Context *ContextConfig `json:"context,omitempty"`
+
+	// PreventSleep configures automatic idle system sleep prevention while active
+	// work or qualifying monitors run: "ac" (default — AC/mains power only),
+	// "always" (AC and battery), or "off" (disabled). Empty defers to user-level
+	// prefs.json, then "ac". Overridden by MEMCODE_PREVENT_SLEEP.
+	PreventSleep string `json:"prevent_sleep,omitempty"`
 }
 
 // ContextConfig holds optional percentage overrides for the graduated

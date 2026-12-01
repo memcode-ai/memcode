@@ -231,6 +231,8 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 		s.runShell(ctx, dec.Bundle.Text)
 		return
 	}
+	ctx, endSleep := s.BeginSleepWork(ctx, "submit")
+	defer endSleep()
 
 	// Read the interaction friction of this turn (deterministic, local). An
 	// explicit interrupt is itself a friction signal, so nudge it up.
@@ -359,6 +361,8 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 // message, log it, and run the agent loop (plan-aware). Shared by the line-REPL Submit
 // and the TUI transaction executor (RunTransaction).
 func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "turn")
+	defer endSleep()
 	// Turn boundary = resume boundary: snapshot the history when this turn ends
 	// (idempotent on the recursive apply chain — the last write wins with the same
 	// content). Gate on the SESSION context, not the turn ctx: under the scheduler
@@ -533,6 +537,8 @@ func (s *Session) scoreTurn(ctx context.Context, text string) {
 // just scores and runs. A `$`-prefixed transaction takes the direct-shell lane. Steers
 // submitted into this transaction while it runs are folded in by runLoop (SetSteerDrain).
 func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transaction) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "transaction")
+	defer endSleep()
 	if s.observer != nil {
 		s.observer.Busy(true)
 		defer s.observer.Busy(false)
@@ -607,8 +613,11 @@ func (s *Session) EndChat(ctx context.Context) {
 	}
 	s.runSessionHooks(ctx, hooks.SessionEnd) // fire-and-forget (bounded by the per-hook timeout)
 	s.KillAllJobs()                          // reap background jobs so nothing (dev servers, watchers) orphans
-	s.closeMCP()                             // tear down MCP server connections (subprocesses / HTTP sessions)
-	s.lspMgr.Close()                         // shut down resident language servers (nil-safe)
+	if s.sleep != nil {
+		s.sleep.ReleaseAll() // guarantee sleep assertion is dropped when chat ends
+	}
+	s.closeMCP()     // tear down MCP server connections (subprocesses / HTTP sessions)
+	s.lspMgr.Close() // shut down resident language servers (nil-safe)
 	s.emitSessionFinished(ctx, map[string]any{"interactive": true})
 	s.endSessionLog()
 }

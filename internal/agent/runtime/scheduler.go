@@ -2,7 +2,10 @@ package runtime
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/sleep"
 )
 
 // Scheduler is the actor wrapper around schedState: ONE owner goroutine (run) holds the
@@ -21,10 +24,11 @@ import (
 // stores the cancel, so Cancel() is just a command and the executor never owns
 // cancellation state.
 type Scheduler struct {
-	cmds chan schedCmd
-	obs  SchedulerObserver
-	now  func() time.Time
-	done chan struct{} // closed when the actor goroutine exits, so send() can't hang post-teardown
+	cmds  chan schedCmd
+	obs   SchedulerObserver
+	now   func() time.Time
+	done  chan struct{} // closed when the actor goroutine exits, so send() can't hang post-teardown
+	sleep atomic.Pointer[sleep.Controller]
 }
 
 // SchedulerObserver is notified (best-effort) when the active/queued set changes, so a
@@ -81,11 +85,41 @@ func NewScheduler(parent context.Context, obs SchedulerObserver, clock func() ti
 	return s
 }
 
+// SetSleepController attaches a session-level sleep controller so active and
+// promoted queued transactions hold one continuous sleep lease across turns.
+func (s *Scheduler) SetSleepController(ctrl *sleep.Controller) {
+	if s == nil {
+		return
+	}
+	s.sleep.Store(ctrl)
+}
+
 func (s *Scheduler) run(parent context.Context) {
 	defer close(s.done) // unblock any send() waiting on a torn-down scheduler
 	var st schedState
 	var activeCancel context.CancelFunc
+	var schedSleepCtx context.Context
+	var schedSleepEnd func()
 	dispatched := false // is the current active tx already handed to the executor?
+
+	syncSleep := func() {
+		if st.active != nil {
+			if schedSleepEnd == nil {
+				if ctrl := s.sleep.Load(); ctrl != nil {
+					schedSleepCtx, schedSleepEnd = ctrl.BeginRootWork(parent, "scheduler")
+				}
+			}
+		} else if schedSleepEnd != nil {
+			schedSleepEnd()
+			schedSleepEnd = nil
+			schedSleepCtx = nil
+		}
+	}
+	defer func() {
+		if schedSleepEnd != nil {
+			schedSleepEnd()
+		}
+	}()
 
 	notify := func() {
 		if s.obs != nil {
@@ -100,7 +134,9 @@ func (s *Scheduler) run(parent context.Context) {
 		case c := <-s.cmds:
 			switch c.kind {
 			case cmdAccept:
-				c.reply <- schedReply{decision: st.accept(c.line, c.gate, s.now())}
+				dec := st.accept(c.line, c.gate, s.now())
+				syncSleep()
+				c.reply <- schedReply{decision: dec}
 				notify()
 			case cmdCancel:
 				ok := st.cancel()
@@ -116,6 +152,7 @@ func (s *Scheduler) run(parent context.Context) {
 						dispatched = false
 					}
 				}
+				syncSleep()
 				c.reply <- schedReply{ok: ok}
 				notify()
 			case cmdTake:
@@ -127,7 +164,12 @@ func (s *Scheduler) run(parent context.Context) {
 					c.reply <- schedReply{ok: false}
 					break
 				}
-				ctx, cancel := context.WithCancel(parent)
+				syncSleep()
+				baseCtx := parent
+				if schedSleepCtx != nil {
+					baseCtx = schedSleepCtx
+				}
+				ctx, cancel := context.WithCancel(baseCtx)
 				activeCancel = cancel
 				dispatched = true
 				c.reply <- schedReply{tx: st.active, ctx: ctx, ok: true}
@@ -138,6 +180,7 @@ func (s *Scheduler) run(parent context.Context) {
 				next := st.finish(c.result, s.now()) // mark terminal + promote the next (FIFO)
 				activeCancel = nil
 				dispatched = false
+				syncSleep()
 				c.reply <- schedReply{tx: next, ok: next != nil} // ok = a tx was promoted → kick the executor
 				notify()
 			case cmdDrain:

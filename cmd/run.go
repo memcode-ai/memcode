@@ -135,6 +135,13 @@ for local gateway development. Never store keys in .memcode.`,
 
 		noContext, _ := cmd.Flags().GetBool("no-context")
 		sess := runtime.New(st, runner, cfg.Root, model, mode, userOut())
+		defer sess.CloseSleepInhibitor()
+		if sleepMode, _, warn := config.PreventSleep(cfg); warn != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", warn)
+			sess.SetPreventSleepMode(sleepMode)
+		} else {
+			sess.SetPreventSleepMode(sleepMode)
+		}
 		sess.SetEffortOverride(cfg.Effort) // the remembered thinking effort ("" → medium); an agent job's pin overrides it below
 		if err := runtime.ValidateContextConfig(cfg.Context); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: %v (clamping to valid range)\n", err)

@@ -93,13 +93,26 @@ type ShellReport struct {
 
 // Registry owns the live background jobs for a session.
 type Registry struct {
-	mu      sync.Mutex
-	jobs    map[int]*job
-	next    int
-	reports []ShellReport // finished promoted commands awaiting hand-back to the model
+	mu          sync.Mutex
+	jobs        map[int]*job
+	next        int
+	reports     []ShellReport // finished promoted commands awaiting hand-back to the model
+	monitorHook func(id int) func()
 }
 
 func New() *Registry { return &Registry{jobs: map[int]*job{}} }
+
+// SetMonitorHook installs a lifecycle callback invoked whenever a bounded monitor
+// starts running. The returned release function is invoked once when the monitor
+// is killed, its terminal transition is drained, or its wakeup handoff grace expires.
+func (r *Registry) SetMonitorHook(fn func(id int) func()) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.monitorHook = fn
+	r.mu.Unlock()
+}
 
 // Start launches command (via the platform shell) in cwd as a detached background
 // job and returns its View. ctx should be a LONG-LIVED context (session/background)

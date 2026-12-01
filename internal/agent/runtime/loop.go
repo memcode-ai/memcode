@@ -142,6 +142,13 @@ func buildSteerNote(steers []string) string {
 // synthesizePlan) — never by the research model just because it stopped calling
 // tools.
 func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.Message) (iterations int, completed bool, err error) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "loop")
+	defer endSleep()
+	if s.purpose == llm.MainLoop {
+		c := ctx
+		prevSleepCtx := s.activeTurnSleepCtx.Swap(&c)
+		defer s.activeTurnSleepCtx.Store(prevSleepCtx)
+	}
 	s.turnRunning.Store(true)
 	defer s.turnRunning.Store(false)
 	committedOut := 0       // output tokens from completed model calls this turn (live ↓ counter)
@@ -901,7 +908,7 @@ func (s *Session) askUserOnly(ctx context.Context, refl reflection) string {
 					" stay as explicit open questions]:\n")
 				asked = true
 			}
-			resp := s.ask(ctx, AskRequest{Question: u.Question, Options: pruneEscapeOptions(u.Options)})
+			resp := s.callAsk(ctx, AskRequest{Question: u.Question, Options: pruneEscapeOptions(u.Options)})
 			ans := strings.TrimSpace(resp.Answer)
 			if ans == "" {
 				fmt.Fprintf(&b, "- %s → (skipped by the user — keep as an explicit open question)\n", u.Question)
@@ -1427,7 +1434,7 @@ func (s *Session) consentLaneFallback(ctx context.Context, exh *provider.ErrLane
 	if s.ask == nil || s.purpose != llm.MainLoop {
 		return false // headless / sub-agent: fail with the reason
 	}
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: exh.Error() + ". Continue this turn on memcode credits?",
 		Options: []AskOption{
 			{Label: optLaneContinue, Description: "This turn only, billed to your memcode credits — the next turn tries your " + laneNoun(exh.Lane) + " again"},
@@ -1481,7 +1488,7 @@ func (s *Session) consentCreditsRetry(ctx context.Context) bool {
 	if s.ask == nil || s.purpose != llm.MainLoop || s.turn.billingCredits {
 		return false // headless / sub-agent / already consented-and-failed-again
 	}
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: "Your API key was rejected for this turn. Retry this turn on memcode credits instead?",
 		Options: []AskOption{
 			{Label: "Retry on credits", Description: "This turn only — billed to your memcode credit balance"},

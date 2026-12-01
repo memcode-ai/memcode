@@ -43,6 +43,8 @@ func (s *Session) memcodeTool(ctx context.Context, input json.RawMessage) toolRe
 
 // Intelligence runs a read-only memcode command for the TUI's "orient me" shortcuts.
 func (s *Session) Intelligence(ctx context.Context, command, arg string) (string, bool) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "intelligence")
+	defer endSleep()
 	return s.introspect().Intelligence(ctx, command, arg)
 }
 

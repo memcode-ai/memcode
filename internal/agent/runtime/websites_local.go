@@ -98,7 +98,7 @@ func (s *Session) ensureNode(ctx context.Context) (bool, string) {
 	if _, err := exec.LookPath("brew"); err != nil || s.ask == nil {
 		return false, why
 	}
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: "Websites run locally with Node.js, which isn't installed. Install it now with Homebrew?",
 		Options:  []AskOption{{Label: "Install Node.js"}, {Label: "Not now"}},
 	})
@@ -167,7 +167,7 @@ func (s *Session) offerLocalPreview(ctx context.Context, name, url string) strin
 	if s.ask == nil {
 		return ""
 	}
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: name + " is running at " + url + ". Open it?",
 		Options:  []AskOption{{Label: previewOpen}, {Label: "Not now"}},
 	})

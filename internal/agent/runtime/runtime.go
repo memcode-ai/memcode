@@ -49,6 +49,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/sessionprune"
 	"github.com/memcode-ai/memcode/internal/skills"
+	"github.com/memcode-ai/memcode/internal/sleep"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/textutil"
 	"github.com/memcode-ai/memcode/internal/todos"
@@ -216,6 +217,8 @@ type Session struct {
 	monitorWake            chan struct{}      // non-blocking wake signal when a monitor emits events or terminates
 	monitorRateGapOverride time.Duration      // test override for monitor wakeup rate interval
 	allowPrivateWSForTest  bool               // test-only flag allowing loopback WebSocket monitors
+	sleep                  *sleep.Controller  // shared session-level idle system sleep inhibitor
+	activeTurnSleepCtx     atomic.Pointer[context.Context]
 
 	// hotPaths is the cross-turn HOT working set: read_file paths the session
 	// keeps re-reading (fed from each turn's gather counts in runLoop's defer,
@@ -290,6 +293,7 @@ func New(st store.Store, runner *llm.Runner, root, model string, mode permission
 		cadence:     mood.NewCadenceTracker(),
 		bgJobs:      jobs.New(),
 		monitorWake: make(chan struct{}, 1),
+		sleep:       newDefaultSleepController(),
 		bgCtx:       context.Background(), // replaced with the session ctx in StartChat/Run
 		turn:        newTurnState(),       // non-nil default; runLoop replaces it each turn
 		planCtl:     &plan.Controller{},
@@ -298,6 +302,7 @@ func New(st store.Store, runner *llm.Runner, root, model string, mode permission
 		// interactive. The user changes it with /effort; it is never auto-picked.
 		effortOverride: wire.EffortMedium,
 	}
+	s.bgJobs.SetMonitorHook(s.beginMonitorSleepLease)
 	// Record transient transport retries in the event log rather than printing to
 	// scrollback: background classifiers and silent retries would otherwise spam
 	// the transcript with raw HTTP errors even when the retry succeeds. Real
@@ -541,6 +546,8 @@ func (s *Session) setSessionID(id string) {
 
 // Run executes a task end-to-end and returns its metrics.
 func (s *Session) Run(ctx context.Context, task string) (Result, error) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "run")
+	defer endSleep()
 	s.setSessionID(newSessionID())
 	s.curCkpt = s.ckpt.Begin(task)                 // rewind point for the one-shot's edits
 	s.bgCtx = ctx                                  // long-lived: background jobs survive the agent's turns
@@ -710,7 +717,7 @@ func (s *Session) gate(ctx context.Context, risk permissions.Risk, catastrophic 
 // askApproval runs the approver and applies the shared bookkeeping: an interrupt
 // stops the turn; any non-allow is recorded as a trust signal.
 func (s *Session) askApproval(ctx context.Context, req ApprovalRequest) ApprovalDecision {
-	d := s.approve(ctx, req)
+	d := s.callApprove(ctx, req)
 	s.logApproval(req, d) // crisp "what did the user approve/deny" trail
 	if d.Interrupt {
 		s.turn.interrupted = true

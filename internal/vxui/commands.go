@@ -256,9 +256,13 @@ func (s *appState) runSlash(line string) (quit bool) {
 			}
 			lanes += fmt.Sprintf("\n  lane %s → %s models", label, ln.Vendor)
 		}
+		sleepState := "idle"
+		if s.w.sess.SleepInhibited() {
+			sleepState = "awake"
+		}
 		uncachedIn, _, _, _, _ := s.w.sess.Spend()
-		s.sysln(fmt.Sprintf("session %s\n  model %s (serving %s, backend %s)\n  pin %s\n  mode %s%s\n  ↑%d ↓%d tokens · cache %d read / %d write (%.1f%% hit)\n  context %d/%d (%d%%)\n  wire trace %s",
-			s.w.sess.SessionID(), model, serving, servedBy, pin, s.w.sess.Mode(), lanes, in, out, cr, cw, cacheHitRate(uncachedIn, cr, cw), ctxTokens, win, pct, trace))
+		s.sysln(fmt.Sprintf("session %s\n  model %s (serving %s, backend %s)\n  pin %s\n  mode %s%s\n  ↑%d ↓%d tokens · cache %d read / %d write (%.1f%% hit)\n  context %d/%d (%d%%)\n  sleep %s (%s)\n  wire trace %s",
+			s.w.sess.SessionID(), model, serving, servedBy, pin, s.w.sess.Mode(), lanes, in, out, cr, cw, cacheHitRate(uncachedIn, cr, cw), ctxTokens, win, pct, s.w.sess.PreventSleepMode(), sleepState, trace))
 	default:
 		s.sysln("unknown command " + cmd + " — try /help")
 	}

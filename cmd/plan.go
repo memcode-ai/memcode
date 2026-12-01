@@ -32,6 +32,9 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 		// delegated pin when one is configured.
 		pin, win := config.ResolvePin(cfg, "")
 		sess := runtime.New(st, runner, cfg.Root, pin, permissions.ModeAsk, userOut())
+		defer sess.CloseSleepInhibitor()
+		sleepMode, _, _ := config.PreventSleep(cfg)
+		sess.SetPreventSleepMode(sleepMode)
 		sess.SetPin(pin, win)
 		sess.SetPolicy(sessionPolicy(cfg.Root, pin))
 

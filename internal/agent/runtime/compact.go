@@ -473,6 +473,8 @@ func (s *Session) executeCompaction(
 	manual bool,
 	intraTurn bool,
 ) (string, bool) {
+	ctx, endSleep := s.BeginSleepWork(ctx, "compaction")
+	defer endSleep()
 	s.compactMu.Lock()
 	defer s.compactMu.Unlock()
 

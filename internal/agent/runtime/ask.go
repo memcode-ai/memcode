@@ -43,7 +43,7 @@ func (s *Session) askUserTool(ctx context.Context, input json.RawMessage) toolRe
 		return errResult("ask_user needs a `question`.")
 	}
 	// The card shows the question live; record the resolved Q→A in scrollback.
-	resp := s.ask(ctx, AskRequest{Question: q, Options: pruneEscapeOptions(in.Options)})
+	resp := s.callAsk(ctx, AskRequest{Question: q, Options: pruneEscapeOptions(in.Options)})
 	ans := strings.TrimSpace(resp.Answer)
 	// Flush any unterminated streamed prose (the model often narrates the question right
 	// before calling ask_user) so the Q→A record below BEGINS on its own line and the

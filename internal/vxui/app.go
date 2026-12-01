@@ -352,6 +352,13 @@ func (s *appState) InitState() {
 	s.sched = runtime.NewScheduler(s.w.ctx, schedObserver{onChange: func(_ string, q []string) {
 		s.rt.Dispatch(func() { s.SetState(func() { s.queued = q }) })
 	}}, time.Now)
+	s.sched.SetSleepController(s.w.sess.SleepController())
+	s.w.sess.SetSleepChangeHook(func(bool) {
+		if inInit.Load() || !s.w.live {
+			return
+		}
+		s.rt.Dispatch(func() { s.SetState(func() {}) })
+	})
 	s.w.sess.SetSteerDrain(s.sched.DrainSteers)
 	s.w.sess.SetQueueSnapshot(s.sched.Snapshot)
 	s.classifyKick = make(chan struct{}, 1)
@@ -549,7 +556,8 @@ func (s *appState) refreshFooter() {
 				// When idle, drain actionable Monitor events / terminal transitions and wake
 				// the agent immediately. While a turn is running, foldBackground drains them
 				// directly at the loop's safe boundary (avoiding race/duplicate delivery).
-				if s.busyOwner != runtime.OwnerTurn {
+				if s.busyOwner != runtime.OwnerTurn && s.w.sess.HasPendingMonitorReports() {
+					_, endHandoff := s.w.sess.BeginSleepRootWork(s.w.ctx, "monitor-handoff")
 					for _, mr := range s.w.sess.DrainMonitorReports() {
 						marker := fmt.Sprintf("  ↳ monitor #%d (%s) — %d event(s) arrived", mr.ID, clipStr(mr.Description, 40), mr.EventsCount)
 						if mr.Done && mr.EventsCount == 0 {
@@ -557,6 +565,7 @@ func (s *appState) refreshFooter() {
 						}
 						s.injectTurn(marker, mr.PromptText)
 					}
+					endHandoff()
 				}
 			}
 			s.SetState(func() {
@@ -726,6 +735,18 @@ func (s *appState) startTurn() {
 		if turnCtx.Err() != nil {
 			res.State = runtime.TxCancelled
 		}
+		// Bridge completed turns across Scheduler.Finish -> UI continuation dispatch
+		// (/yolo auto-execute, mode=always plan review, research-exit deferred drain)
+		// so the OS sleep assertion never drops and re-spawns during automatic handoff.
+		endHandoff := func() {}
+		if res.State == runtime.TxCompleted {
+			_, end := s.w.sess.BeginSleepRootWork(s.w.ctx, "turn-handoff")
+			stopAfter := context.AfterFunc(s.w.ctx, end)
+			endHandoff = func() {
+				stopAfter()
+				end()
+			}
+		}
 		promoted := s.sched.Finish(res)
 		// A completed plan turn that produced a plan → raise the selector (or auto-execute in yolo).
 		planReady := s.w.sess.Planning() && s.w.sess.PlanPresentable()
@@ -733,6 +754,7 @@ func (s *appState) startTurn() {
 		// Dirty-tree check runs HERE (off the UI thread, once per raise) — it shells out to git.
 		commitAsk := planReady && !yolo && s.w.sess.CommitGateNeeded(s.w.ctx)
 		s.rt.Dispatch(func() {
+			defer endHandoff()
 			s.flushAppend()
 			if line := s.turnEndLine(time.Now()); line != "" {
 				s.ectx.AppendTextLn([]ui.TextSpan{{Text: line, Style: s.sty.muted}})

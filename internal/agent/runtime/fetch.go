@@ -147,7 +147,7 @@ func (s *Session) renderWithConsent(ctx context.Context, url string) (string, bo
 		return "", false
 	}
 	if !s.browserRenderOK {
-		resp := s.ask(ctx, AskRequest{
+		resp := s.callAsk(ctx, AskRequest{
 			Question: "This page is JavaScript-rendered; raw fetch and web_fetch can't read it. Render it with your local Chrome? This executes the page's JavaScript locally — only for pages you trust.",
 			Options:  []AskOption{{Label: "Render it"}, {Label: "Skip"}},
 		})

@@ -334,6 +334,12 @@ func (s *appState) footerRow() ui.Widget {
 		}
 		add(label, s.sty.info)
 	}
+	// Minimal sleep-prevention indicator: shown only while an OS idle-sleep
+	// assertion is actively held (never when idle, disabled, unsupported, on
+	// battery in AC-only mode, or waiting solely on user input).
+	if s.w.sess.SleepInhibited() {
+		add("awake", s.sty.muted)
+	}
 	// Plan mode is a distinct state from the permission mode (auto/allow-all/ask) — and so is
 	// the ambient Read Only stop — and both override the segment when active (modeLabel wins
 	// in that order), otherwise the footer reads "auto" while you're actually planning/read-only.

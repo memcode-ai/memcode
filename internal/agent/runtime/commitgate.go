@@ -58,7 +58,7 @@ func (s *Session) commitGateOK(ctx context.Context) bool {
 		optGo     = "Continue without committing"
 		optNever  = "Never ask — just continue"
 	)
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: "You have uncommitted changes. Commit them as a checkpoint before I start this plan? " +
 			"(keeps the plan's edits as a separate, reviewable diff)",
 		Options: []AskOption{

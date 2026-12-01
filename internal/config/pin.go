@@ -40,6 +40,8 @@ type prefsFile struct {
 	PinnedWindow int    `json:"pinned_window,omitempty"`
 	// SessionRetentionDays is the user-level session retention (see SessionRetention).
 	SessionRetentionDays *int `json:"session_retention_days,omitempty"`
+	// PreventSleep is the user-level sleep-prevention setting ("ac"|"always"|"off").
+	PreventSleep string `json:"prevent_sleep,omitempty"`
 }
 
 // UserPrefsPath returns $XDG_CONFIG_HOME/memcode/prefs.json, else

@@ -488,7 +488,7 @@ func (s *Session) confirmMemcodeWebsite(ctx context.Context) *toolResult {
 	}
 	s.siteHomeAskedFor = s.lastUserText
 	const q = "Where should this website live?"
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: q,
 		Options: []AskOption{
 			{Label: siteHomeHere, Description: "Ordinary files in " + s.root + ", built like any other code"},
@@ -632,7 +632,7 @@ func (s *Session) offerPreview(ctx context.Context, slug, url string, reveal boo
 	if reveal || !s.conversational || s.ask == nil {
 		return textResult(url + "\n(The link carries a private access token: anyone with it can view the draft for 6 hours.)")
 	}
-	resp := s.ask(ctx, AskRequest{
+	resp := s.callAsk(ctx, AskRequest{
 		Question: "The preview of " + slug + " is ready. Open it?",
 		Options: []AskOption{
 			{Label: previewOpen},

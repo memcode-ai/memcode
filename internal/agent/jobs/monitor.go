@@ -33,6 +33,7 @@ const (
 	maxMonitorLineBytes        = 64 << 10 // 64 KiB max line scan buffer
 	maxMonitorEventInline      = 1024     // inline event preview length
 	maxWSMessageBytes          = 1 << 20  // 1 MiB WebSocket frame limit
+	monitorHandoffGrace        = 500 * time.Millisecond
 )
 
 // MonitorConfig configures a background event-observation monitor inside Registry.
@@ -100,6 +101,9 @@ type monitorState struct {
 	terminalStatus  Status
 	terminalExit    int
 	terminalNote    string
+	leaseEnd        func()
+	leaseTimer      *time.Timer
+	leaseOnce       sync.Once
 }
 
 func newMonitorState(cfg MonitorConfig) (*monitorState, error) {
@@ -241,6 +245,23 @@ func (m *monitorState) pushEvent(rawLine string, now time.Time) {
 	}
 }
 
+func (m *monitorState) releaseLease() {
+	m.leaseOnce.Do(func() {
+		m.mu.Lock()
+		t := m.leaseTimer
+		m.leaseTimer = nil
+		end := m.leaseEnd
+		m.leaseEnd = nil
+		m.mu.Unlock()
+		if t != nil {
+			t.Stop()
+		}
+		if end != nil {
+			end()
+		}
+	})
+}
+
 func (m *monitorState) finish(st Status, exit int, note string) {
 	m.mu.Lock()
 	if m.wakeTimer != nil {
@@ -255,6 +276,7 @@ func (m *monitorState) finish(st Status, exit int, note string) {
 		m.killed = true
 		m.pending = nil
 		m.mu.Unlock()
+		m.releaseLease()
 		return
 	}
 	m.terminalReady = true
@@ -262,16 +284,25 @@ func (m *monitorState) finish(st Status, exit int, note string) {
 	m.terminalExit = exit
 	m.terminalNote = note
 	onWake := m.onWake
+	// If a wakeup consumer is wired, hold the sleep lease briefly until the
+	// terminal batch is drained (preserving the sleep assertion across the
+	// monitor-exit -> wakeup-turn handoff), bounded by monitorHandoffGrace so a
+	// blocked modal never holds sleep indefinitely. Without a wakeup consumer,
+	// release immediately on exit.
+	if onWake != nil && m.leaseEnd != nil && m.leaseTimer == nil {
+		m.leaseTimer = time.AfterFunc(monitorHandoffGrace, m.releaseLease)
+	}
 	m.mu.Unlock()
 
-	if onWake != nil {
-		onWake()
+	if onWake == nil {
+		m.releaseLease()
+		return
 	}
+	onWake()
 }
 
 func (m *monitorState) markKilled() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.killed = true
 	m.pending = nil
 	if m.wakeTimer != nil {
@@ -282,6 +313,8 @@ func (m *monitorState) markKilled() {
 		_ = m.logFile.Close()
 		m.logFile = nil
 	}
+	m.mu.Unlock()
+	m.releaseLease()
 }
 
 func (m *monitorState) scheduleWakeLocked(now time.Time, force bool) bool {
@@ -440,8 +473,19 @@ func startShellMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, time
 		mon:      mon,
 	}
 	r.jobs[j.id] = j
+	hook := r.monitorHook
 	v := view(j)
 	r.mu.Unlock()
+	if hook != nil {
+		end := hook(j.id)
+		mon.mu.Lock()
+		mon.leaseEnd = end
+		killed := mon.killed
+		mon.mu.Unlock()
+		if killed {
+			mon.releaseLease()
+		}
+	}
 
 	var ioWG sync.WaitGroup
 	ioWG.Add(2)
@@ -699,8 +743,19 @@ func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout
 		mon:      mon,
 	}
 	r.jobs[j.id] = j
+	hook := r.monitorHook
 	v := view(j)
 	r.mu.Unlock()
+	if hook != nil {
+		end := hook(j.id)
+		mon.mu.Lock()
+		mon.leaseEnd = end
+		killed := mon.killed
+		mon.mu.Unlock()
+		if killed {
+			mon.releaseLease()
+		}
+	}
 
 	go func() {
 		defer cancel()
@@ -942,6 +997,31 @@ func (r *Registry) GetMonitor(id int) (View, bool) {
 	return view(j), true
 }
 
+// HasPendingMonitorBatches reports whether any monitor has unread events or an
+// undrained terminal transition awaiting delivery.
+func (r *Registry) HasPendingMonitorBatches() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.Lock()
+	var mons []*monitorState
+	for _, j := range r.jobs {
+		if j.kind == KindMonitor && j.mon != nil {
+			mons = append(mons, j.mon)
+		}
+	}
+	r.mu.Unlock()
+	for _, m := range mons {
+		m.mu.Lock()
+		ready := !m.killed && (len(m.pending) > 0 || (m.terminalReady && !m.terminalSent))
+		m.mu.Unlock()
+		if ready {
+			return true
+		}
+	}
+	return false
+}
+
 // DrainMonitorBatches drains unread event batches and terminal notices across all
 // monitors in deterministic ID order. Each emitted event and terminal transition
 // is returned at most once.
@@ -968,6 +1048,9 @@ func (r *Registry) DrainMonitorBatches() []MonitorBatch {
 	var out []MonitorBatch
 	for _, j := range mons {
 		if batch, ok := j.mon.drain(j); ok {
+			if batch.Done {
+				j.mon.releaseLease()
+			}
 			out = append(out, batch)
 		}
 	}

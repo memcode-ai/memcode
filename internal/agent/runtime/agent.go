@@ -103,7 +103,8 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 		out = &nestedOutput{parent: s}
 	}
 	sub := New(st, runner, root, model, s.effectiveMode(), out)
-	defer sub.KillAllJobs() // monitors/shells started by a foreground sub-agent stop when it exits
+	sub.SetSleepController(s.sleep) // share parent's single session-level sleep inhibitor
+	defer sub.KillAllJobs()         // monitors/shells started by a foreground sub-agent stop when it exits
 	if spec.Show {
 		if s.width > 8 {
 			sub.width = s.width - nestedIndent // its diffs fit beside the rail
@@ -145,6 +146,9 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 	// TUI cards (the parent turn is blocked here, so there's no contention). Read-only agents
 	// never prompt, so this is harmless for them.
 	sub.approve, sub.ask = s.approve, s.ask
+
+	ctx, endSleep := s.BeginSleepWork(ctx, "subagent")
+	defer endSleep()
 
 	// Explore is the read-only RESEARCH shape: scout prompt, evidence-style answer. Answer sets
 	// readOnly itself. Everything else is a general task agent on the normal exec prompt, read-only

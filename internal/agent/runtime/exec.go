@@ -89,8 +89,8 @@ func (r toolResult) text() string {
 // already safe for concurrent use.
 func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Block {
 	results := make([]wire.Block, len(uses))
-	result := func(i int, u wire.Block) {
-		tr := s.execute(ctx, u)
+	result := func(toolCtx context.Context, i int, u wire.Block) {
+		tr := s.execute(toolCtx, u)
 		// Assemble the tool_result block: use ContentBlocks (structured) when the
 		// handler returned blocks, else fall back to flat Content (backwards compat).
 		rb := wire.Block{Type: "tool_result", ToolUseID: u.ID, IsError: tr.isError}
@@ -106,6 +106,7 @@ func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Bl
 	}
 	sem := make(chan struct{}, maxParallelTools)
 	var wg sync.WaitGroup
+	batchDispCtx, endBatchDisp := s.BeginSleepWork(ctx, "tool-batch")
 	for i, u := range uses {
 		// Honor an interrupt MID-BATCH: when the user denies one action and chooses to
 		// stop/redirect, the remaining tool calls in the same assistant turn must NOT
@@ -121,17 +122,22 @@ func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Bl
 			continue
 		}
 		if !isParallelSafe(u.Name) {
-			result(i, u) // mutating tool: serial, in place
+			toolCtx, endTool := s.BeginSleepWork(batchDispCtx, "tool:"+u.Name)
+			result(toolCtx, i, u) // mutating tool: serial, in place
+			endTool()
 			continue
 		}
+		toolCtx, endTool := s.BeginSleepWork(ctx, "tool:"+u.Name)
 		wg.Add(1)
-		go func(i int, u wire.Block) {
+		go func(toolCtx context.Context, endTool func(), i int, u wire.Block) {
 			defer wg.Done()
+			defer endTool()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			result(i, u)
-		}(i, u)
+			result(toolCtx, i, u)
+		}(toolCtx, endTool, i, u)
 	}
+	endBatchDisp()
 	wg.Wait()
 	return results
 }
@@ -2262,6 +2268,8 @@ func (s *Session) runShell(ctx context.Context, command string) {
 		s.observer.Busy(true)
 		defer s.observer.Busy(false)
 	}
+	ctx, endSleep := s.BeginSleepWork(ctx, "shell")
+	defer endSleep()
 
 	cctx, cancel := context.WithTimeout(ctx, bashTimeout)
 	defer cancel()

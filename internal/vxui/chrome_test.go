@@ -11,6 +11,7 @@ import (
 	"github.com/memcode-ai/vaxis/ui"
 
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
+	"github.com/memcode-ai/memcode/internal/sleep"
 )
 
 // TestStatusStripHiddenWhilePrompting locks the fix for the misleading "Thinking… 51m" clock:
@@ -223,4 +224,58 @@ func TestFooterDisplaysMonitorsSeparatelyFromShells(t *testing.T) {
 	if !strings.Contains(footer, "1 shell") || !strings.Contains(footer, "2 monitors") {
 		t.Fatalf("footer must display shells and monitors separately, got: %q", footer)
 	}
+}
+
+func TestFooterAwakeIndicatorReflectsSleepInhibitionState(t *testing.T) {
+	st, _, _, _ := newRecRunnerCapture(t)
+	st.width = 120
+	defer st.w.sess.CloseSleepInhibitor()
+
+	fake := sleep.NewFakeInhibitor()
+	power := sleep.PowerAC
+	st.w.sess.ConfigureSleep(sleep.Options{
+		Inhibitor:    fake,
+		Power:        func() sleep.PowerSource { return power },
+		Mode:         sleep.ModeAC,
+		PollInterval: -1,
+	})
+
+	renderFooter := func() string {
+		rt := st.footerRow().(ui.RichText)
+		var b strings.Builder
+		for _, sp := range rt.Spans {
+			b.WriteString(sp.Text)
+		}
+		return b.String()
+	}
+
+	// Idle: no "awake" indicator.
+	if got := renderFooter(); strings.Contains(got, "awake") {
+		t.Fatalf("idle footer must not show awake indicator: %q", got)
+	}
+
+	// Active work on AC: shows "awake".
+	workCtx, endWork := st.w.sess.BeginSleepWork(context.Background(), "turn")
+	if got := renderFooter(); !strings.Contains(got, " · awake · ") {
+		t.Fatalf("active footer must show minimal 'awake' segment: %q", got)
+	}
+
+	// Waiting on user input: indicator disappears immediately.
+	endWait := st.w.sess.SleepController().BeginUserWait(workCtx)
+	if got := renderFooter(); strings.Contains(got, "awake") {
+		t.Fatalf("footer must hide 'awake' while waiting solely on user input: %q", got)
+	}
+	endWait()
+	if got := renderFooter(); !strings.Contains(got, " · awake · ") {
+		t.Fatalf("footer must restore 'awake' when work resumes: %q", got)
+	}
+
+	// Battery in default AC mode: indicator disappears.
+	power = sleep.PowerBattery
+	st.w.sess.SleepController().RefreshPower()
+	if got := renderFooter(); strings.Contains(got, "awake") {
+		t.Fatalf("footer must hide 'awake' on battery in AC mode: %q", got)
+	}
+
+	endWork()
 }
