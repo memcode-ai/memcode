@@ -3,7 +3,6 @@ package jobs
 import (
 	"context"
 	"errors"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -15,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gorilla/websocket"
+	"golang.org/x/net/websocket"
 )
 
 func TestMonitorFiniteWatchDedupAndRawLog(t *testing.T) {
@@ -254,16 +253,10 @@ func TestWebSocketMonitorSSRFGuardAndEventStream(t *testing.T) {
 	}
 
 	// 2. Valid WebSocket stream (with test loopback opt-in) delivers text & binary placeholders.
-	upgrader := websocket.Upgrader{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := upgrader.Upgrade(w, r, nil)
-		if err != nil {
-			return
-		}
+	srv := httptest.NewServer(websocket.Handler(func(c *websocket.Conn) {
 		defer c.Close()
-		_ = c.WriteMessage(websocket.TextMessage, []byte("deploy:started\nenv=prod"))
-		_ = c.WriteMessage(websocket.BinaryMessage, make([]byte, 64))
-		_ = c.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
+		_ = websocket.Message.Send(c, "deploy:started\nenv=prod")
+		_ = websocket.Message.Send(c, make([]byte, 64))
 	}))
 	defer srv.Close()
 

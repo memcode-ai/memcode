@@ -3,11 +3,11 @@ package jobs
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/netip"
 	"net/url"
 	"os"
@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/gorilla/websocket"
+	"golang.org/x/net/websocket"
 )
 
 const (
@@ -624,7 +624,7 @@ func scanMonitorLines(rc io.Reader, tailRing *ring, mon *monitorState, floodCh c
 }
 
 func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout time.Duration) (View, error) {
-	u, dialAddr, hostHdr, err := validateAndResolveWSURL(ctx, cfg.WSURL, cfg.WSProtocols, cfg.AllowPrivateWS)
+	u, dialAddr, _, err := validateAndResolveWSURL(ctx, cfg.WSURL, cfg.WSProtocols, cfg.AllowPrivateWS)
 	if err != nil {
 		return View{}, err
 	}
@@ -637,23 +637,44 @@ func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout
 	dialCtx, dialCancel := context.WithTimeout(watchCtx, 15*time.Second)
 	defer dialCancel()
 
-	dialer := websocket.Dialer{
-		Subprotocols:     cfg.WSProtocols,
-		HandshakeTimeout: 15 * time.Second,
-		NetDialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
-			var nd net.Dialer
-			return nd.DialContext(dctx, network, dialAddr) // pin verified IP to defeat DNS rebinding
-		},
+	originScheme := "http"
+	if u.Scheme == "wss" {
+		originScheme = "https"
 	}
-	hdr := http.Header{}
-	hdr.Set("Host", hostHdr)
-	conn, _, err := dialer.DialContext(dialCtx, u.String(), hdr)
+	wsCfg, err := websocket.NewConfig(u.String(), originScheme+"://"+u.Host)
 	if err != nil {
+		cancel()
+		mon.markKilled()
+		return View{}, fmt.Errorf("websocket config failed: %w", err)
+	}
+	wsCfg.Protocol = cfg.WSProtocols
+
+	var nd net.Dialer
+	rawConn, err := nd.DialContext(dialCtx, "tcp", dialAddr) // pin verified IP to defeat DNS rebinding
+	if err != nil {
+		cancel()
+		mon.markKilled()
+		return View{}, fmt.Errorf("websocket dial failed: %w", err)
+	}
+	netConn := rawConn
+	if u.Scheme == "wss" {
+		tlsConn := tls.Client(rawConn, &tls.Config{ServerName: u.Hostname(), MinVersion: tls.VersionTLS12})
+		if err := tlsConn.HandshakeContext(dialCtx); err != nil {
+			_ = rawConn.Close()
+			cancel()
+			mon.markKilled()
+			return View{}, fmt.Errorf("websocket tls handshake failed: %w", err)
+		}
+		netConn = tlsConn
+	}
+	conn, err := websocket.NewClient(wsCfg, netConn)
+	if err != nil {
+		_ = netConn.Close()
 		cancel()
 		mon.markKilled()
 		return View{}, fmt.Errorf("websocket connect failed: %w", err)
 	}
-	conn.SetReadLimit(maxWSMessageBytes)
+	conn.MaxPayloadBytes = maxWSMessageBytes
 
 	started := time.Now()
 	deadline := started.Add(timeout)
@@ -699,7 +720,8 @@ func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout
 		}()
 
 		for {
-			msgType, payload, rerr := conn.ReadMessage()
+			var frame wsRawFrame
+			rerr := wsFrameCodec.Receive(conn, &frame)
 			if rerr != nil {
 				_ = conn.Close()
 				r.mu.Lock()
@@ -725,18 +747,11 @@ func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout
 				st := Exited
 				code := 0
 				note := "websocket closed"
-				var ce *websocket.CloseError
-				if errors.As(rerr, &ce) {
-					code = ce.Code
-					note = fmt.Sprintf("websocket closed (code %d)", ce.Code)
-					if ce.Code != websocket.CloseNormalClosure && ce.Code != websocket.CloseGoingAway {
-						st = Failed
-					}
-				} else if errors.Is(rerr, websocket.ErrReadLimit) {
+				if errors.Is(rerr, websocket.ErrFrameTooLarge) {
 					st = Failed
 					code = -1
 					note = "websocket message exceeded 1 MiB limit — watch stopped"
-				} else {
+				} else if !errors.Is(rerr, io.EOF) {
 					st = Failed
 					code = -1
 					note = "websocket error: " + rerr.Error()
@@ -750,10 +765,10 @@ func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout
 			}
 
 			var evLine string
-			if msgType == websocket.BinaryMessage {
-				evLine = fmt.Sprintf("[binary frame, %d bytes]", len(payload))
+			if frame.payloadType == websocket.BinaryFrame {
+				evLine = fmt.Sprintf("[binary frame, %d bytes]", len(frame.data))
 			} else {
-				evLine = strings.ReplaceAll(strings.TrimSpace(string(payload)), "\n", " ⏎ ")
+				evLine = strings.ReplaceAll(strings.TrimSpace(string(frame.data)), "\n", " ⏎ ")
 			}
 			raw := []byte(evLine + "\n")
 			_, _ = tailRing.Write(raw)
@@ -772,6 +787,24 @@ func startWSMonitor(r *Registry, ctx context.Context, cfg MonitorConfig, timeout
 	}()
 
 	return v, nil
+}
+
+type wsRawFrame struct {
+	payloadType byte
+	data        []byte
+}
+
+var wsFrameCodec = websocket.Codec{
+	Marshal: func(v any) ([]byte, byte, error) {
+		f := v.(wsRawFrame)
+		return f.data, f.payloadType, nil
+	},
+	Unmarshal: func(data []byte, payloadType byte, v any) error {
+		f := v.(*wsRawFrame)
+		f.payloadType = payloadType
+		f.data = append([]byte(nil), data...)
+		return nil
+	},
 }
 
 func validateAndResolveWSURL(ctx context.Context, raw string, protocols []string, allowPrivate bool) (*url.URL, string, string, error) {
