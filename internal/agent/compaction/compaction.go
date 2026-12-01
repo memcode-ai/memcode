@@ -670,9 +670,10 @@ func EvictStaleToolResultsOpts(messages []wire.Message, keepRecent int, opts Evi
 				art = opts.SaveArtifact(c.Name, bl.ToolUseID, bl.Content)
 			}
 		}
-		if art == "" && c.Name != "read_file" && opts.PreserveIfUnsaved {
-			// Persistence failed or no session storage is active: keep the inline
-			// payload intact rather than discarding the only recoverable copy.
+		if art == "" && !isPureRepoReadTool(c.Name) && opts.PreserveIfUnsaved {
+			// Persistence failed or no session storage is active for a potentially
+			// effectful/external tool: keep the inline payload intact rather than
+			// discarding the only recoverable copy.
 			continue
 		}
 		if art != "" {
@@ -690,6 +691,15 @@ func EvictStaleToolResultsOpts(messages []wire.Message, keepRecent int, opts Evi
 		n++
 	}
 	return n
+}
+
+func isPureRepoReadTool(name string) bool {
+	switch name {
+	case "read_file", "ripgrep", "glob", "list_dir", "code_query", "repo_map", "git_diff", "diagnostics", "code_nav":
+		return true
+	default:
+		return false
+	}
 }
 
 // CloneMessages returns an independent deep copy of messages so compaction can
