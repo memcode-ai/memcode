@@ -21,7 +21,67 @@ margin) against the serving model's effective context budget:
 
 Thresholds are configurable via `config.json` (`context`) and `MEMCODE_CONTEXT_*`
 env vars; `MEMCODE_COMPACT_BUDGET` (`off` disables proactive compaction) and
-`MEMCODE_CONTEXT_SOFT_CAP` remain supported.
+`MEMCODE_CONTEXT_SOFT_CAP` remain supported:
+
+```json
+{
+  "context": {
+    "prune_pct": 70,
+    "compact_pct": 80,
+    "require_pct": 85,
+    "hard_cap_pct": 90,
+    "min_gain_pct": 15
+  }
+}
+```
+
+Environment variable overrides (validated and clamped to safe non-decreasing bounds):
+- `MEMCODE_CONTEXT_PRUNE_PCT` (default `70`)
+- `MEMCODE_CONTEXT_COMPACT_PCT` (default `80`)
+- `MEMCODE_CONTEXT_REQUIRE_PCT` (default `85`)
+- `MEMCODE_CONTEXT_HARD_CAP_PCT` (default `90`)
+- `MEMCODE_CONTEXT_MIN_GAIN_PCT` (default `15`)
+- `MEMCODE_CONTEXT_SOFT_CAP` (optional token ceiling lowering the effective budget)
+- `MEMCODE_COMPACT_BUDGET` (`off` / `0` disables proactive compaction while retaining the hard physical window gate; positive integer sets a soft pre-turn compaction threshold)
+
+## Compaction lifecycle, model selection, staged handoff & artifacts
+
+- **Model selection, reasoning & output budget**: `llm.Compact` runs on the session's
+  **pinned primary model** (not the lightweight classifier utility model) with
+  `EffortMedium` (`EffortLow` when the session uses low/off) and a `12,288`-token
+  output ceiling (scaled safely on small custom windows) so multi-hour autonomous
+  tasks retain architectural decisions, verification status, and constraints.
+- **First-class `CompactionPhase` lifecycle**: `Session.CompactionState()` tracks
+  `running` → `completed` | `cancelled` | `failed` (`Stage`, `TotalStages`,
+  `BeforeTokens`, `AfterTokens`, `BeforePct`, `AfterPct`). While running, the TUI
+  status row renders `"Compacting context…"` (or `"Compacting context (k/N)…"`
+  during multi-stage runs) while keeping the active transaction, mid-turn steering
+  drain, and `Esc` cancellation active; manual `/compact` refuses concurrently
+  while a foreground turn owns the conversation. Candidate history is built on a
+  deep clone, validated via `compaction.ValidateHistory` (role order + closed
+  `tool_use`↔`tool_result` IDs), and installed atomically — leaving the original
+  context untouched on cancellation or error. Completion emits before/after tokens
+  and `ctx %`.
+- **Staged chronological summarization**: when `head` exceeds the compactor model's
+  verified effective input budget (`ProjectRequestUsage`), `stagedCheckpointStrategy`
+  partitions `head` chronologically (`PartitionForStagedSummary`, up to 6 stages)
+  and carries rolling stage summaries forward rather than dropping middle turns.
+- **Immutable `0600` artifact & structured payload preservation**: oversized,
+  evicted, or compacted non-`read_file` tool outputs (both flat text and structured
+  `ContentBlocks` such as images/PDFs/MCP blocks) are written via temp-file +
+  hard-link with `0600` file permissions inside `0700` session directories
+  (`sessions/<id>/artifacts/` and `reports/`), indexed on resume so prior `001-*`
+  files are never overwritten. If persistence fails (`PreserveIfUnsaved`), inline
+  payloads remain in memory rather than discarding the only recoverable copy.
+- **Provider-native compaction status (`NativeCompactor` seam vs adapters)**:
+  `NativeCompactor` (`internal/agent/runtime/compact.go`) defines the extension
+  interface under the single `Session` orchestrator, with automatic fallback to
+  `stagedCheckpointStrategy`. **Live Anthropic (`compact-2026-09-04`) and OpenAI
+  (`/responses/compact`) provider adapters do NOT currently implement
+  `NativeCompactor`** — their server-returned compaction blocks/encrypted items are
+  vendor-opaque (breaking mid-session `/model` switches across vendors and
+  unsupported on several gateway/subscription/compatible transports), so all
+  production providers currently execute the portable `stagedCheckpointStrategy`.
 
 ## Where it lives (built)
 
