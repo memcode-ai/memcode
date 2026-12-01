@@ -189,7 +189,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			if iterations >= maxIterations {
 				// Runaway backstop — reflect once (gather user-only forks) then finish; no
 				// more research rounds on a pathological loop.
-				refl := s.reflectGate(ctx, *messages, &committedOut, pol.ReflectionMode)
+				refl := s.reflectGate(ctx, messages, &committedOut, pol.ReflectionMode)
 				return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl, pol)
 			}
 		}
@@ -205,12 +205,12 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		if deepEffort(eff) {
 			maxTok = planMaxTokens
 		}
-		resp, err := s.complete(ctx, s.purpose, sys.request(wire.Request{
+		resp, err := s.completeManaged(ctx, s.purpose, sys.request(wire.Request{
 			Messages: *messages, Tools: s.toolDefsFor(ctx),
 			Effort: eff, MaxTokens: maxTok,
 			BillingLane: s.turnBillingLane(), // "" normally; "credits" after an explicit BYOK-failure consent
 			LaneBypass:  s.turn.laneBypass,   // "" normally; "gateway" after a consented lane-exhaustion fallback
-		}), committedOut, s.analysisPolicy(ctx) != nil) // suppress prose while gathering in analytical mode
+		}), messages, committedOut, s.analysisPolicy(ctx) != nil, true) // suppress prose while gathering in analytical mode
 		if err != nil {
 			if ctx.Err() != nil { // the user cancelled this turn
 				s.printf("\n■ interrupted.\n")
@@ -431,7 +431,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				s.toolLine(true, "Reflect", "research", "", false)
 				s.toolResult([]string{"Reviewing evidence and conclusions"})
 			}
-			refl := s.reflectGate(ctx, *messages, &committedOut, pol.ReflectionMode)
+			refl := s.reflectGate(ctx, messages, &committedOut, pol.ReflectionMode)
 			if refl.wantsMoreResearch() {
 				var round int
 				var msg string
@@ -489,12 +489,10 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		// refinement of the current task.
 		if s.steerDrain != nil {
 			if steers := s.steerDrain(); len(steers) > 0 {
+				s.recordSteerConstraint(steers)
 				note := buildSteerNote(steers)
 				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
 				s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into this task"))
-				// Log the steer to the CANONICAL log: it's real user input that shaped the
-				// work. Without this, a mid-turn correction ("actually make it TLS 1.3 only")
-				// was absent from events.jsonl, so focus/orientation/recall lost the refinement.
 				for _, st := range steers {
 					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
 				}
@@ -508,11 +506,10 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ↳ background work finished — folding %d result(s) into this turn", n)))
 		}
 
-		// In-turn context management: same safe boundary. A long agentic turn re-sends its
-		// whole growing history every iteration, so bound it here (elide stale tool output,
-		// then compact if still over) — this is what keeps a 40-tool-call turn from
-		// ballooning to millions of tokens and degrading the model (the SDK-migration spiral).
-		s.manageInTurnContext(ctx, messages)
+		// Keep the footer's live projected context utilization up to date immediately
+		// after appending tool outputs, steers, and background results; pre-dispatch
+		// pruning/compaction runs via completeManaged right before the next model call.
+		s.refreshLiveProjection(*messages)
 
 		// The user chose to stop this turn (interrupt from an approval prompt).
 		if s.turn.interrupted {
@@ -621,15 +618,26 @@ var reflectionTool = wire.ToolDef{
 
 // reflectGate runs the structured executive reflection. Best-effort: on any error or
 // undecodable output it returns a "synthesize" decision so planning never stalls.
-func (s *Session) reflectGate(ctx context.Context, messages []wire.Message, committedOut *int, reflectMode string) reflection {
+func (s *Session) reflectGate(ctx context.Context, messages *[]wire.Message, committedOut *int, reflectMode string) reflection {
 	if reflectMode == "" {
 		reflectMode = "reflect"
 	}
-	resp, err := s.complete(ctx, llm.Reflect, promptSpec{mode: reflectMode}.request(wire.Request{
-		Messages: messages, MaxTokens: 1024,
-		Tools:      []wire.ToolDef{reflectionTool},
-		ToolChoice: reflectionTool.Name,
-	}), *committedOut, true) // suppressed — internal reflection, not shown
+	var resp wire.Response
+	var err error
+	for overflowRetries := 0; ; {
+		resp, err = s.completeManaged(ctx, llm.Reflect, promptSpec{mode: reflectMode}.request(wire.Request{
+			Messages: *messages, MaxTokens: 1024,
+			Tools:      []wire.ToolDef{reflectionTool},
+			ToolChoice: reflectionTool.Name,
+		}), messages, *committedOut, true, true) // suppressed — internal reflection, not shown
+		if err != nil && ctx.Err() == nil && errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries {
+			overflowRetries++
+			if _, ok := s.recoverContextOverflow(ctx, messages); ok {
+				continue
+			}
+		}
+		break
+	}
 	if err != nil {
 		return reflection{Decision: "synthesize"}
 	}
@@ -771,9 +779,9 @@ func (s *Session) reviewWithTools(ctx context.Context, messages []wire.Message, 
 	// (schema-constrained tool_use input), reliable on Anthropic AND the cheap lane — instead
 	// of best-effort prose-JSON, which a non-json_object model (e.g. Haiku) couldn't guarantee.
 	auditMsgs = append(auditMsgs, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: reviewVerdictKickoff}}})
-	resp, err := sub.complete(ctx, llm.Review, promptSpec{mode: "review", facts: sub.baseFacts()}.request(wire.Request{
+	resp, err := sub.completeManaged(ctx, llm.Review, promptSpec{mode: "review", facts: sub.baseFacts()}.request(wire.Request{
 		Messages: auditMsgs, Tools: []wire.ToolDef{recordVerdictTool}, ToolChoice: recordVerdictTool.Name,
-	}), 0, true)
+	}), &auditMsgs, 0, true, true)
 	if err != nil {
 		if ctx.Err() != nil {
 			return planVerdict{Verdict: "ok"}, sub.ServedBy()
@@ -992,9 +1000,9 @@ func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *
 			emptyMsg = "(research came back empty — retrying synthesis…)"
 		}
 		s.printf("\n%s\n", metaStyle.Render(emptyMsg))
-		resp3, err3 := s.complete(ctx, llm.Synth, sys.withFact("nudge", "force").request(wire.Request{
+		resp3, err3 := s.completeManaged(ctx, llm.Synth, sys.withFact("nudge", "force").request(wire.Request{
 			Messages: *messages, Tools: nil, Effort: s.effortOverride, MaxTokens: planMaxTokens,
-		}), committedOut, false)
+		}), messages, committedOut, false, true)
 		if err3 == nil {
 			if t := strings.TrimSpace(resp3.Text()); len(t) > len(plan) {
 				resp, plan = resp3, t
@@ -1074,7 +1082,7 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 	for ; *iterations <= maxIterations; (*iterations)++ {
 		req := wire.Request{Messages: *messages, Tools: s.toolDefsFor(ctx), Effort: s.effortOverride, MaxTokens: planMaxTokens}
 		var err error
-		resp, err = s.complete(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), *committedOut, false) // stream
+		resp, err = s.completeManaged(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), messages, *committedOut, false, true) // stream
 		if err != nil {
 			if ctx.Err() == nil && errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries {
 				overflowRetries++
@@ -1104,6 +1112,29 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		}
 	}
 	return resp, strings.TrimSpace(resp.Text()), nil
+}
+
+// completeManaged runs the shared pre-dispatch context-budget check over req +
+// *messages before invoking complete(), and calibrates the session's token
+// projection against the provider's returned TotalInput() (cache-inclusive).
+func (s *Session) completeManaged(
+	ctx context.Context,
+	purpose llm.Purpose,
+	req wire.Request,
+	messages *[]wire.Message,
+	committedOut int,
+	suppressText bool,
+	safeBoundary bool,
+) (wire.Response, error) {
+	proj, err := s.prepareRequestContext(ctx, purpose, &req, messages, safeBoundary)
+	if err != nil {
+		return wire.Response{}, err
+	}
+	resp, err := s.complete(ctx, purpose, req, committedOut, suppressText)
+	if err == nil && resp.TotalInput() > 0 {
+		s.recordResponseCalibration(proj.RawReqTokens, proj.RawMsgTokens, resp)
+	}
+	return resp, err
 }
 
 // complete runs one model call THROUGH THE METERED GATEWAY (s.runner), so token +

@@ -353,6 +353,7 @@ func (s *appState) InitState() {
 		s.rt.Dispatch(func() { s.SetState(func() { s.queued = q }) })
 	}}, time.Now)
 	s.w.sess.SetSteerDrain(s.sched.DrainSteers)
+	s.w.sess.SetQueueSnapshot(s.sched.Snapshot)
 	s.classifyKick = make(chan struct{}, 1)
 	go s.w.sess.RunFollowupClassifier(s.w.ctx, s.sched, s.classifyKick)
 	s.chat = s.w.sess.StartChat(s.w.ctx)

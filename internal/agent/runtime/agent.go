@@ -111,7 +111,9 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 			sub.observer = toolEvents{s.observer} // protocol clients see the worker's tools too
 		}
 	}
-	sub.policy, sub.pin = s.policy, s.pin // a worker's own workers resolve the same way
+	sub.policy, sub.pin, sub.pinWindow = s.policy, s.pin, s.pinWindow // a worker's own workers resolve the same way
+	sub.contextPolicy = s.contextPolicy
+	sub.sessionID = s.sessionID // share session dir for lossless artifact persistence
 	// Visible while it runs: the status strip shows each running sub-agent with
 	// its elapsed time and tool count, not only once it finishes.
 	s.trackSub(sub, subLabel(spec), spec.Task)

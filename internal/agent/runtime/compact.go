@@ -42,8 +42,9 @@ const (
 	// prompt, but compaction must never hang a turn; on timeout we degrade to the
 	// full history (today's behaviour).
 	compactTimeout = 90 * time.Second
-	// compactMaxTokens caps the summary length — dense, not another transcript.
-	compactMaxTokens = 2048
+	// compactMaxTokens caps the summary length — generous enough to retain
+	// architectural decisions and completed work without becoming a raw transcript.
+	compactMaxTokens = 3072
 )
 
 // keepToolResults is how many of the most recent tool_result outputs stay
@@ -126,35 +127,18 @@ func (s *Session) evictOnTurnStart(messages *[]wire.Message) {
 	if s.planCtl.Analytical() || compaction.EstimateTokens(*messages) <= s.earlyEvictTrigger() {
 		return
 	}
-	if n := compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()),
-		compaction.EvictOpts{Pinned: s.pinnedPredicate()}); n > 0 {
+	if n := compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()), s.evictOpts()); n > 0 {
+		s.invalidateBudgetAnchor()
+		s.refreshLiveProjection(*messages)
 		s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⊙ cleared %d stale tool output(s) from earlier turns (re-readable on demand)", n)))
 	}
 }
 
-// manageInTurnContext bounds a long agentic turn's context at a safe boundary (after
-// tool_results, before the next model call). First it elides stale tool_result content
-// (cheap, no model call, adjacency-safe); if still over budget, it compacts the older
-// turns. This is what stops a 40-tool-call turn from ballooning to millions of tokens and
-// degrading into an empty response. No-op in analytical mode (plan/research history is the
-// raw material for synthesis) or when compaction is disabled.
+// manageInTurnContext enforces the session's graduated context budget on *messages
+// at a safe tool-loop boundary.
 func (s *Session) manageInTurnContext(ctx context.Context, messages *[]wire.Message) {
-	budget := s.compactBudget()
-	if s.planCtl.Analytical() || budget <= 0 || compaction.EstimateTokens(*messages) <= budget {
-		return
-	}
-	if n := compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(budget),
-		compaction.EvictOpts{Pinned: s.pinnedPredicate()}); n > 0 {
-		s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⊙ trimmed %d stale tool output(s) to keep the working set lean", n)))
-	}
-	if est := compaction.EstimateTokens(*messages); est > budget && s.compactWouldHelp(est) {
-		// Proactive keep-count (8 recent turns), NOT the emergency keep=2: the
-		// aggressive count on this routine path rewrote nearly the whole history
-		// on every budget crossing — a full prefix-cache bust and the "repeated
-		// near-identical compactions" signature. keep=2 stays reserved for the
-		// reactive ErrContextOverflow retry in runLoop.
-		s.compactMessages(ctx, messages, compactKeepRecent, false)
-	}
+	req := wire.Request{Messages: *messages, Tools: s.toolDefsFor(ctx)}
+	_, _ = s.prepareRequestContext(ctx, s.purpose, &req, messages, true)
 }
 
 // compactWouldHelp is the compaction BACK-OFF: when the last pass could not get
@@ -174,8 +158,10 @@ func (s *Session) compactWouldHelp(est int) bool {
 // the entire raw research transcript. The findings the plan is built from live in the prose, which is
 // untouched. Keep-count scales with the budget like every other eviction site.
 func (s *Session) offloadResearchForSynthesis(messages *[]wire.Message) {
-	compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()),
-		compaction.EvictOpts{Pinned: s.pinnedPredicate()})
+	if compaction.EvictStaleToolResultsOpts(*messages, keepToolResults(s.compactBudget()), s.evictOpts()) > 0 {
+		s.invalidateBudgetAnchor()
+		s.refreshLiveProjection(*messages)
+	}
 }
 
 // compactBudgetPct is the fraction of the cheap lane's input budget that compaction
@@ -264,7 +250,12 @@ func (s *Session) compactIfNeeded(ctx context.Context, st *ChatState) {
 // one-line result for the front-end to print (success line, or why it was a no-op).
 func (s *Session) Compact(ctx context.Context, st *ChatState) string {
 	s.lastCompactAfter = 0 // the user asked — reset the back-off baseline
-	line, _ := s.compact(ctx, st, true)
+	s.lastCompactProjected = 0
+	line, ok := s.compact(ctx, st, true)
+	if ok {
+		s.invalidateBudgetAnchor()
+		s.refreshLiveProjection(st.messages)
+	}
 	return line
 }
 
@@ -286,52 +277,72 @@ const compactKeepRecentOnOverflow = 2
 // turns compact.
 func (s *Session) recoverContextOverflow(ctx context.Context, messages *[]wire.Message) (string, bool) {
 	before := compaction.EstimateTokens(*messages)
-	evicted := compaction.EvictStaleToolResults(*messages, 4)
+	spilled := s.spillLargeInlineBlocks(*messages, 8*1024, true)
+	evicted := compaction.EvictStaleToolResultsOpts(*messages, 4, s.evictOpts())
 	keep := compactKeepRecentOnOverflow
 	if compaction.CountTurns(*messages) <= keep {
 		keep = 1
 	}
 	line, compacted := s.compactMessages(ctx, messages, keep, false)
+	if !compacted {
+		line, compacted = s.compactIntraTurnMessages(ctx, messages, 2)
+	}
+	s.invalidateBudgetAnchor()
+	s.refreshLiveProjection(*messages)
+	offloaded := spilled + evicted
 	if compacted {
-		if evicted > 0 {
-			return fmt.Sprintf("offloaded %d tool output(s), %s", evicted, line), true
+		if offloaded > 0 {
+			return fmt.Sprintf("offloaded %d tool output(s), %s", offloaded, line), true
 		}
 		return line, true
 	}
-	if evicted > 0 && compaction.EstimateTokens(*messages) < before {
-		return fmt.Sprintf("offloaded %d stale tool output(s)", evicted), true
+	if offloaded > 0 && compaction.EstimateTokens(*messages) < before {
+		return fmt.Sprintf("offloaded %d stale tool output(s)", offloaded), true
 	}
 	return "", false
 }
 
 // compactMessages summarizes the older turns of a message slice into a single warm
-// block and keeps the last keepRecent turns raw. The summarizer is ALWAYS Anthropic
-// (force-escalate): a wrong summary silently becomes the session's false memory, so
-// v1 never trusts the cheap pool with it (COMPACTION.md hard rule #1). It operates on
-// *[]wire.Message so both the ChatState path (proactive /compact + auto) and the
-// runLoop overflow path (reactive) share one implementation. Returns a status line
-// and whether the history actually changed.
+// block plus the authoritative operational-state envelope, keeping the last
+// keepRecent turns raw.
 func (s *Session) compactMessages(ctx context.Context, messages *[]wire.Message, keepRecent int, manual bool) (string, bool) {
 	head, tail, ok := compaction.Plan(*messages, keepRecent)
 	if !ok {
 		return "nothing to compact yet — the conversation is still short.", false
 	}
+	return s.executeCompaction(ctx, messages, head, tail, compaction.CountTurns(head), manual, false)
+}
+
+// compactIntraTurnMessages compacts completed earlier tool steps inside a single
+// marathon autonomous turn when CountTurns <= 1, verified by exact tool_use /
+// tool_result ID completeness.
+func (s *Session) compactIntraTurnMessages(ctx context.Context, messages *[]wire.Message, keepSteps int) (string, bool) {
+	head, tail, ok := compaction.PlanIntraTurn(*messages, keepSteps)
+	if !ok {
+		return "", false
+	}
+	return s.executeCompaction(ctx, messages, head, tail, len(head)/2, false, true)
+}
+
+func (s *Session) executeCompaction(
+	ctx context.Context,
+	messages *[]wire.Message,
+	head, tail []wire.Message,
+	unitCount int,
+	manual bool,
+	intraTurn bool,
+) (string, bool) {
 	before := compaction.EstimateTokens(*messages)
-	transcript := s.redactor.Redact(compaction.Render(head))
+	// Persist live non-read_file tool outputs in head to disk before summarizing so
+	// effectful tools never have to be re-run to inspect earlier results.
+	s.persistHeadToolResults(head)
 
 	cctx, cancel := context.WithTimeout(ctx, compactTimeout)
 	defer cancel()
-	// Mode "compact" selects the compactor doctrine (composed client-side by the
-	// transport); the rendered transcript rides as the user message. The ladder's
-	// purpose switch routes compact to the strong balanced tier on its own
-	// (llm/lane.go) — no hint needed, and none is read for utility purposes.
-	resp, err := s.sideComplete(cctx, llm.Compact, wire.Request{
-		Mode:      "compact",
-		MaxTokens: compactMaxTokens,
-		Messages:  []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "text", Text: transcript}}}},
-	})
+	compactReq := s.buildBoundedCompactionRequest(cctx, head)
+	resp, err := s.sideComplete(cctx, llm.Compact, compactReq)
 	if err != nil {
-		if ctx.Err() != nil { // the user cancelled the turn — not a failure
+		if ctx.Err() != nil {
 			return "compaction cancelled.", false
 		}
 		return "compaction failed (keeping full history): " + err.Error(), false
@@ -341,45 +352,60 @@ func (s *Session) compactMessages(ctx context.Context, messages *[]wire.Message,
 		return "compaction produced no summary — leaving history as-is.", false
 	}
 
-	*messages = newCompactedHistory(summary, tail)
+	stateBlock := s.operationalStateEnvelope()
+	*messages = newCompactedHistoryWithState(summary, stateBlock, tail)
 	after := compaction.EstimateTokens(*messages)
-	turns := compaction.CountTurns(head)
+	s.invalidateBudgetAnchor()
+	s.refreshLiveProjection(*messages)
 
 	s.lastCompactSummary = summary
-	s.lastCompactAfter = after // back-off baseline: don't re-compact until real regrowth past this
+	s.lastCompactAfter = after
+	s.lastCompactProjected = s.ContextTokens()
 	s.logCompaction(summary)
 	s.emit(ctx, events.KindContextCompacted, map[string]any{
 		"raw_history_tokens":       before,
 		"summary_tokens":           estimateTokens(len(summary)),
-		"compacted_turns":          turns,
+		"compacted_turns":          unitCount,
 		"context_after_compaction": after,
-		"ineffective":              after > s.compactBudget(), // couldn't get under budget — back-off suppresses retries
+		"intra_turn":               intraTurn,
+		"ineffective":              after > s.compactBudget(),
 		"manual":                   manual,
 	})
-	return fmt.Sprintf("⊙ compacted context — summarized %d earlier turn(s) (≈%s → ≈%s tokens)",
-		turns, kTokens(before), kTokens(after)), true
+	unitLabel := "turn(s)"
+	if intraTurn {
+		unitLabel = "step(s)"
+	}
+	return fmt.Sprintf("⊙ compacted context — summarized %d earlier %s (≈%s → ≈%s tokens)",
+		max(unitCount, 1), unitLabel, kTokens(before), kTokens(after)), true
 }
 
-// compactedMarker labels the synthetic summary turn so it's unmistakable in the
-// history (and so a SECOND compaction folds it into the next summary). It also
-// signposts the COLD layer: the raw older turns left the window but are still on
-// disk, retrievable on demand — like reading a code file you don't have in context.
-const compactedMarker = "[Earlier conversation compacted to the summary below to save context. The session log " +
-	"durably records the earlier ASKS, decisions, commands run, and edits — retrieve those with " +
-	"memcode{command:\"session\", target:\"search\", query:\"…\"} (or target:\"current\") rather than saying you " +
-	"don't remember. IMPORTANT: raw tool OUTPUT (a grep's hits, a file's contents, a test's results) is NOT " +
-	"stored — only the commands themselves. If you need a specific earlier result that isn't in the summary, " +
-	"RE-RUN the read/grep/test to get it fresh; do NOT reconstruct it from memory and present it as verified.]"
+const compactedMarker = "[Earlier conversation compacted to the summary below to save context. " +
+	"Authoritative operational state (active task, todos, steering constraints, subagents, scratchpad, " +
+	"and saved tool/report artifact paths on disk) is attached directly below by the runtime. " +
+	"Use read_file(path, start_line, end_line) to inspect saved artifacts or workspace files — NEVER " +
+	"re-run an effectful command merely to recover earlier output, and retrieve earlier session notes " +
+	"with memcode{command:\"session\", target:\"search\", query:\"…\"} if needed.]"
 
-// newCompactedHistory builds the replacement message list: a synthetic user turn
-// carrying the summary, an assistant acknowledgement (so alternation holds and the
-// kept tail — which starts with a real user turn — follows an assistant turn),
-// then the verbatim tail (preserving its tool pairs and thinking signatures).
-func newCompactedHistory(summary string, tail []wire.Message) []wire.Message {
+func newCompactedHistoryWithState(summary, stateBlock string, tail []wire.Message) []wire.Message {
+	body := compactedMarker
+	if strings.TrimSpace(stateBlock) != "" {
+		body += "\n\n" + stateBlock
+	}
+	body += "\n\n" + summary
+	if len(tail) > 0 && tail[0].Role == "assistant" {
+		// Intra-turn cut: tail begins at a closed assistant step, so a single user
+		// summary message preserves strict user → assistant role alternation.
+		out := make([]wire.Message, 0, len(tail)+1)
+		out = append(out, wire.Message{
+			Role:   "user",
+			Blocks: []wire.Block{{Type: "text", Text: body + "\n\nContinue the active task from the preserved steps below:"}},
+		})
+		return append(out, tail...)
+	}
 	out := make([]wire.Message, 0, len(tail)+2)
 	out = append(out,
-		wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: compactedMarker + "\n\n" + summary}}},
-		wire.Message{Role: "assistant", Blocks: []wire.Block{{Type: "text", Text: "Understood — I'll continue from that summary."}}},
+		wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: body}}},
+		wire.Message{Role: "assistant", Blocks: []wire.Block{{Type: "text", Text: "Understood — I'll continue from that summary and operational state."}}},
 	)
 	return append(out, tail...)
 }

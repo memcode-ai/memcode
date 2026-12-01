@@ -200,8 +200,13 @@ type Session struct {
 	conversational bool // an interactive multi-turn session (StartChat), not a one-shot run
 	// runtimeAuth supplies the machine's runtime authorizations for a task
 	// trial run. Injected by the host so the engine never reads gateway config.
-	runtimeAuth      func() runtimes.Authorizations
-	lastCompactAfter int // est tokens right after the last compaction pass — the back-off baseline (skip re-compaction until real regrowth; see compactIfNeeded/manageInTurnContext)
+	runtimeAuth          func() runtimes.Authorizations
+	lastCompactAfter     int // est tokens right after the last compaction pass — the back-off baseline
+	lastCompactProjected int // projected tokens right after the last compaction pass
+	contextPolicy        ContextPolicy
+	spilledArtifacts     []spilledArtifact // persisted subagent reports & tool outputs for operational-state recovery
+	steeredHistory       []string          // mid-turn user steering notes recorded this session
+	queueSnapshot        func() []string   // optional scheduler queue reader for operational-state envelope
 
 	// hotPaths is the cross-turn HOT working set: read_file paths the session
 	// keeps re-reading (fed from each turn's gather counts in runLoop's defer,

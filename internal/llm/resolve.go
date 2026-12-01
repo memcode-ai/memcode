@@ -2,7 +2,6 @@ package llm
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -10,6 +9,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/internal/agent/compaction"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
@@ -139,25 +139,27 @@ func resolveHosted(it wire.Intent, req wire.Request, info provider.ModelsInfo) r
 
 	if utilityPurposes[purpose] {
 		// On a subscription the user chose (a Claude Pro/Max login), plumbing stays
-		// on it: the vendor's small model rides the same lane as the pin. Sending it
-		// to the gateway's utility vendor instead leaked every classify/authorize/
-		// compact call to another provider — and failed outright when that
-		// provider or its fallback was down or out of credit.
+		// on it: the vendor's small model rides the same lane as the pin.
 		v := catalog.ModelVendor(it.Pin)
+		var utilLabel string
+		subOnly := false
 		if v != "" && info.SubVendors[v] {
 			if u := catalog.SubscriptionUtilityModel(v); u != "" {
-				return resolved{label: u, subOnly: true}
+				utilLabel, subOnly = u, true
 			}
 		}
-		// Otherwise plumbing stays with the pinned model's vendor, on its small
-		// model: a Gemini pin never sends its helper calls to Anthropic or
-		// Fireworks. A single global utility model meant a helper outage at a
-		// vendor the user never picked failed every turn (gpt-oss-120b, 2026-11-27).
-		if u := catalog.VendorUtilityModel(v); v != "" && u != "" {
-			return resolved{label: u}
+		if utilLabel == "" {
+			if u := catalog.VendorUtilityModel(v); v != "" && u != "" {
+				utilLabel = u
+			} else if u := catalog.UtilityModel(); u != "" {
+				utilLabel = u
+			}
 		}
-		if u := catalog.UtilityModel(); u != "" {
-			return resolved{label: u}
+		if utilLabel != "" {
+			if err := checkWindowFit(utilLabel, req, info); err != nil {
+				return resolved{err: err}
+			}
+			return resolved{label: utilLabel, subOnly: subOnly}
 		}
 		// No utility model declared: fall through to the pin rather than
 		// inventing a model. Losing a classifier is better than a silent pick.
@@ -185,18 +187,36 @@ func resolveHosted(it wire.Intent, req wire.Request, info provider.ModelsInfo) r
 // recover.go walks the catalog's declared fallback chain and names the
 // substitute on the exchange line. That is infrastructure resilience, not model
 // selection.
-func capabilityCheck(label string, req wire.Request, info provider.ModelsInfo) resolved {
-	f, ok := info.Fact(label)
-	if !ok {
-		if m, found := catalog.LookupModel(label); found {
-			f = provider.ModelFact{
-				Label: m.Label, Name: m.Name, Vendor: m.Vendor,
-				Window: m.Window, Vision: m.Vision, PDF: m.PDF,
-			}
-		} else {
-			f = provider.ModelFact{Label: label}
+func resolveModelFact(label string, info provider.ModelsInfo) provider.ModelFact {
+	if f, ok := info.Fact(label); ok {
+		return f
+	}
+	if m, found := catalog.LookupModel(label); found {
+		return provider.ModelFact{
+			Label: m.Label, Name: m.Name, Vendor: m.Vendor,
+			Window: m.Window, Vision: m.Vision, PDF: m.PDF,
 		}
 	}
+	return provider.ModelFact{Label: label}
+}
+
+func checkWindowFit(label string, req wire.Request, info provider.ModelsInfo) error {
+	f := resolveModelFact(label, info)
+	if f.Window <= 0 {
+		return nil
+	}
+	name := label
+	if f.Name != "" {
+		name = f.Name
+	}
+	if est := estimateTokens(req); est > f.Window {
+		return fmt.Errorf("this turn is about %d tokens, past %s's %d-token window: %w", est, name, f.Window, wire.ErrContextOverflow)
+	}
+	return nil
+}
+
+func capabilityCheck(label string, req wire.Request, info provider.ModelsInfo) resolved {
+	f := resolveModelFact(label, info)
 	name := label
 	if f.Name != "" {
 		name = f.Name
@@ -208,11 +228,8 @@ func capabilityCheck(label string, req wire.Request, info provider.ModelsInfo) r
 	if hasBlock(req, "document") && !f.PDF {
 		return resolved{err: fmt.Errorf("%s can't read PDFs. Switch with /model to send this turn", name)}
 	}
-	// Over the window is a context-management condition, not a user action: wrap the
-	// overflow sentinel so the agent loop compacts at its safe boundary and retries
-	// (runLoop). The text only surfaces if compaction cannot bring the turn under.
-	if est := estimateTokens(req); f.Window > 0 && est > f.Window {
-		return resolved{err: fmt.Errorf("this turn is about %d tokens, past %s's %d-token window: %w", est, name, f.Window, wire.ErrContextOverflow)}
+	if err := checkWindowFit(label, req, info); err != nil {
+		return resolved{err: err}
 	}
 	return resolved{label: label, pinned: true}
 }
@@ -236,21 +253,9 @@ func hasBlock(req wire.Request, t string) bool {
 	return false
 }
 
-// estimateTokens is the pre-flight size estimate (~4 chars/token with a 1.25
-// safety margin, the gateway's formula), counting the system prompt, tool
-// schemas, and history.
+// estimateTokens is the pre-flight size estimate (composed doctrine + tool
+// schemas + messages + opaque reasoning state + media, with a 1.15 safety margin).
 func estimateTokens(req wire.Request) int {
-	n := len(req.System) + len(req.SystemVolatile)
-	for _, t := range req.Tools {
-		// Tool schemas ride every request; with a full tool list they are a
-		// large share of a small window.
-		schema, _ := json.Marshal(t.InputSchema)
-		n += len(t.Name) + len(t.Description) + len(schema)
-	}
-	for _, m := range req.Messages {
-		for _, b := range m.Blocks {
-			n += len(b.Text) + len(b.Content) + len(b.Input) + len(b.Thinking)
-		}
-	}
-	return n / 4 * 125 / 100
+	composed := provider.ComposedForEstimate(req)
+	return compaction.EstimateRequestTokens(composed) * 115 / 100
 }

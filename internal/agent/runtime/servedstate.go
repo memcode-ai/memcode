@@ -24,13 +24,18 @@ func isCheapLane(backend string) bool {
 // (`s.served`). Distinct from s.model (the session's requested model): served.model is what the
 // gateway ACTUALLY ran (≠ requested when a turn escalates, e.g. apply→Opus).
 type servedState struct {
-	backend     string // last serving backend (cheap | anthropic | openai | …) — for the ⇄ switch line
-	pool        string // last serving cheap-lane model's short name (e.g. glm-5p1); "" on Anthropic
-	model       string // model that ACTUALLY served the last main call — for an honest footer
-	byok        bool   // last main call served on the USER's own provider key — strictly per-turn (a non-BYOK turn clears it)
-	ctxTokens   int    // input tokens of the latest MAIN conversation call ≈ current context fill
-	ctxWindow   int    // serving backend's real window (gateway-tagged); 0 ⇒ fall back to model default
-	inputBudget int    // smallest input budget seen on the current lane — the target compaction aims under (was cheapBudget; every lane stamps it now)
+	backend         string  // last serving backend (cheap | anthropic | openai | …) — for the ⇄ switch line
+	pool            string  // last serving cheap-lane model's short name (e.g. glm-5p1); "" on Anthropic
+	model           string  // model that ACTUALLY served the last main call — for an honest footer
+	byok            bool    // last main call served on the USER's own provider key — strictly per-turn (a non-BYOK turn clears it)
+	ctxTokens       int     // input tokens of the latest MAIN conversation call (cache-inclusive TotalInput)
+	projectedTokens int     // live projected/current prompt tokens (updated across compactions, tool outputs, steers, model switches)
+	anchorActual    int     // provider-reported TotalInput() on the last calibrated call
+	anchorRaw       int     // heuristic EstimateRequestTokens of that calibrated call
+	anchorMsgRaw    int     // heuristic EstimateTokens(messages) of that calibrated call
+	tokenRatio      float64 // learned actual/heuristic token ratio for the current serving model
+	ctxWindow       int     // serving backend's real window (gateway-tagged); 0 ⇒ fall back to model default
+	inputBudget     int     // smallest input budget seen on the current lane — the target compaction aims under
 }
 
 // recordServed mutates the serving telemetry under dispMu. The engine calls this (in
@@ -78,6 +83,10 @@ func (s *Session) resetServedBudget() {
 	s.served.byok = false
 	s.served.inputBudget = 0
 	s.served.ctxWindow = 0
+	s.served.anchorActual = 0
+	s.served.anchorRaw = 0
+	s.served.anchorMsgRaw = 0
+	s.served.tokenRatio = 0
 }
 
 // setTurnEffort sets this turn's thinking effort under dispMu (the footer reads it live).

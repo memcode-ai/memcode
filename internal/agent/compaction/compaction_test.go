@@ -463,3 +463,93 @@ func TestEvictIdempotent(t *testing.T) {
 		t.Errorf("second pass must be a no-op, got %d", n)
 	}
 }
+
+func TestPlanIntraTurnVerifiesToolUseIDCompleteness(t *testing.T) {
+	// Build a single long turn with 6 closed tool round-trips.
+	msgs := []wire.Message{userText("long autonomous task")}
+	for i := 1; i <= 6; i++ {
+		id := "call_" + string(rune('0'+i))
+		msgs = append(msgs,
+			asstToolUse(id, "bash", `{"command":"echo ok"}`),
+			toolResult(id, "output "+id),
+		)
+	}
+	head, tail, ok := PlanIntraTurn(msgs, 2)
+	if !ok {
+		t.Fatal("PlanIntraTurn should cut a 6-step turn keeping 2 steps")
+	}
+	assertPairsIntact(t, head, 2)
+	assertPairsIntact(t, tail, 2)
+	if tail[0].Role != "assistant" {
+		t.Fatalf("intra-turn tail must start at closed assistant step, got %q", tail[0].Role)
+	}
+
+	// Corrupt one ID so a tool_result in step 5 references step 1's ID: no valid
+	// cut may split step 1 from step 5!
+	cross := append([]wire.Message(nil), msgs...)
+	cross[len(cross)-1] = toolResult("call_1", "late cross-reference")
+	if h2, t2, ok2 := PlanIntraTurn(cross, 2); ok2 {
+		assertPairsIntact(t, h2, 2)
+		assertPairsIntact(t, t2, 2)
+	}
+
+	// Unclosed/dangling tool_use with no matching tool_result must never split.
+	unclosed := append(append([]wire.Message(nil), msgs...), asstToolUse("dangling", "bash", `{}`))
+	if _, _, ok3 := PlanIntraTurn(unclosed, 2); ok3 {
+		t.Fatal("PlanIntraTurn must refuse to split when an unmatched tool_use ID is open")
+	}
+}
+
+func TestEstimateToolTokensFingerprintsFullSchema(t *testing.T) {
+	// Same Name and identical Description length, but vastly different InputSchema!
+	small := []wire.ToolDef{{
+		Name:        "alpha",
+		Description: "1234567890",
+		InputSchema: map[string]any{"type": "object"},
+	}}
+	bigSchema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"payload": map[string]any{"type": "string", "description": strings.Repeat("detailed schema field ", 80)},
+		},
+	}
+	large := []wire.ToolDef{{
+		Name:        "alpha",
+		Description: "abcdefghij", // exact same length (10) as "1234567890"!
+		InputSchema: bigSchema,
+	}}
+	tSmall := EstimateToolTokens(small)
+	tLarge := EstimateToolTokens(large)
+	if tLarge <= tSmall+200 {
+		t.Fatalf("schema fingerprint collision: small=%d large=%d (must reflect full InputSchema)", tSmall, tLarge)
+	}
+}
+
+func TestEvictPreservesSavedArtifactAndSaveHook(t *testing.T) {
+	var saved []string
+	msgs := []wire.Message{
+		asstToolUse("u1", "agent", `{"task":"audit"}`),
+		toolResult("u1", "digest\n\n[report continues — 42KB total. Full text saved to /tmp/sess/reports/001-agent.md; read_file it]"),
+		asstToolUse("u2", "bash", `{"command":"./expensive_migration.sh"}`),
+		toolResult("u2", "migrated 420 rows successfully"),
+	}
+	n := EvictStaleToolResultsOpts(msgs, 0, EvictOpts{
+		SaveArtifact: func(toolName, id, content string) string {
+			p := "/tmp/sess/artifacts/001-" + toolName + ".txt"
+			saved = append(saved, p+":"+content)
+			return p
+		},
+	})
+	if n != 2 {
+		t.Fatalf("expected 2 evictions, got %d", n)
+	}
+	if !strings.Contains(msgs[1].Blocks[0].Content, "/tmp/sess/reports/001-agent.md") {
+		t.Fatalf("eviction lost existing subagent report path: %q", msgs[1].Blocks[0].Content)
+	}
+	if !strings.Contains(msgs[3].Blocks[0].Content, "/tmp/sess/artifacts/001-bash.txt") || strings.Contains(msgs[3].Blocks[0].Content, "re-run to restore") {
+		t.Fatalf("effectful bash eviction must point to saved artifact without asking to re-run: %q", msgs[3].Blocks[0].Content)
+	}
+	if len(saved) != 1 {
+		t.Fatalf("SaveArtifact hook calls = %d, want 1", len(saved))
+	}
+}

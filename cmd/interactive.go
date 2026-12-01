@@ -73,6 +73,10 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 	sess.SetPersonality(cfg.Personality) // remembered agent voice (tone only)
 	sess.SetExtraMile(cfg.ExtraMile)     // remembered "extra mile" mode (above-and-beyond)
 	sess.SetEffortOverride(cfg.Effort)   // remembered thinking effort ("" → medium)
+	if err := runtime.ValidateContextConfig(cfg.Context); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v (clamping to valid range)\n", err)
+	}
+	sess.SetContextConfig(cfg.Context)
 	if ep, onEndpoint := prov.Endpoint(); onEndpoint {
 		// Endpoint mode: the hosted pin/vendor are GATEWAY label namespaces —
 		// meaningless (or worse, misrouting) against an arbitrary endpoint. The

@@ -165,6 +165,13 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	s.enableCapabilitiesUsedIn(resumedMsgs) // a resumed history's deferred tool calls keep their tools declared
 	st := &ChatState{sys: sys, messages: resumedMsgs}
 	s.liveChat = st // wire so SetPin/SetVendor can strip thinking blocks on a model switch
+	s.mu.Lock()
+	s.spilledArtifacts = nil
+	s.steeredHistory = nil
+	s.mu.Unlock()
+	s.lastCompactAfter = 0
+	s.lastCompactProjected = 0
+	s.refreshLiveProjection(resumedMsgs)
 	if resumedMsgs != nil {
 		s.printf("  ↩ resumed %s (%d messages)\n", s.sessionID, len(resumedMsgs))
 	}

@@ -311,6 +311,48 @@ func (r *Runner) hostedPolicy() bool {
 	return !onEndpoint
 }
 
+// TargetModelWindow resolves the target model label, vendor, and input context
+// window for a given Purpose (e.g. MainLoop vs Compact) without making a model
+// call, so callers can size compaction and pre-dispatch budgets accurately.
+func (r *Runner) TargetModelWindow(ctx context.Context, p Purpose) (label, vendor string, window int) {
+	if r == nil {
+		return "", "", 0
+	}
+	if !r.hostedPolicy() {
+		label = r.pin
+		vendor = catalog.ModelVendor(label)
+		if ep, ok := r.prov.(provider.Endpointer); ok {
+			if e, on := ep.Endpoint(); on {
+				if w := e.LimitsFor(label).ContextWindow; w > 0 {
+					return label, vendor, w
+				}
+			}
+		}
+		if label != "" {
+			window = catalog.ContextWindow(label)
+		}
+		return label, vendor, window
+	}
+	info := r.sel.models(ctx)
+	if lz, ok := r.prov.(provider.Laner); ok {
+		info = applyLaneFacts(info, lz.Lanes(), lz.GatewayPresent())
+	}
+	res := resolveHosted(wire.Intent{Purpose: string(p), Pin: r.pin}, wire.Request{}, info)
+	if res.label == "" {
+		res.label = r.pin
+	}
+	f := resolveModelFact(res.label, info)
+	win := f.Window
+	if win <= 0 && res.label != "" {
+		win = catalog.ContextWindow(res.label)
+	}
+	v := f.Vendor
+	if v == "" {
+		v = catalog.ModelVendor(res.label)
+	}
+	return res.label, v, win
+}
+
 // prepare stamps the per-call wire fields and — on the hosted backend — runs
 // the selection policy: purpose + pin → concrete label. The chosen label rides
 // req.Pin; the transport puts it in the wire `model`.
@@ -342,11 +384,34 @@ func (r *Runner) prepare(ctx context.Context, p Purpose, req *wire.Request) (res
 	req.Effort = resolveEffort(res.label, req.Effort)
 	scrubForeignThinking(req, res.label)
 	dropEmptyAssistant(req)
-	// The delegate doctrine was appended here: a cheap Automatic coding lane
-	// was told to hand non-code work to a strong-tier agent. Both halves of
-	// that sentence are gone — there is no cheap lane and no stronger tier to
-	// delegate to, only the model the user chose.
+	fitHostedOutputBudget(req, res.label, info)
 	return res, info, true, nil
+}
+
+// fitHostedOutputBudget clamps req.MaxTokens on shared-window vendors when the
+// requested output ceiling plus estimated input would exceed the model's window,
+// and enforces the model's catalog max_output ceiling when declared.
+func fitHostedOutputBudget(req *wire.Request, label string, info provider.ModelsInfo) {
+	if maxOut := catalog.MaxOutputTokens(label); maxOut > 0 && req.MaxTokens > maxOut {
+		req.MaxTokens = maxOut
+	}
+	f := resolveModelFact(label, info)
+	if f.Window <= 0 || req.MaxTokens <= 0 {
+		return
+	}
+	vendor := f.Vendor
+	if vendor == "" {
+		vendor = catalog.ModelVendor(label)
+	}
+	// Gemini declares separate input and output windows (e.g. 1M in, 64K out).
+	if vendor == "gemini" {
+		return
+	}
+	est := estimateTokens(*req)
+	room := f.Window - est
+	if room >= 1024 && req.MaxTokens > room {
+		req.MaxTokens = room
+	}
 }
 
 // resolveEffort maps the request's effort onto the closest level the serving

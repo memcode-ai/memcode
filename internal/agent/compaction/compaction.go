@@ -9,42 +9,154 @@
 package compaction
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/memcode-ai/memcode/internal/textutil"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// charsPerToken is the coarse heuristic shared with the gateway's pre-call size
-// estimate (~4 chars/token over message text). Exactness doesn't matter — the
-// compaction budget is a soft threshold and an over-estimate just compacts a turn
-// early (the safe direction).
+// charsPerToken is the baseline prose heuristic (~4 chars/token). Dense code,
+// JSON, hex digests, and opaque reasoning signatures tokenize more densely and
+// are weighted accordingly in EstimateTextTokens / EstimateBlockTokens.
 const charsPerToken = 4
 
-// EstimateTokens approximates the prompt size of a message slice the way the
-// gateway's router does: ~4 chars/token over all text and tool-result content.
-func EstimateTokens(messages []wire.Message) int {
-	n := 0
-	for _, m := range messages {
-		for _, b := range m.Blocks {
-			n += len(b.Text) + len(b.Content) + len(b.Input) + len(b.Thinking)
-			// A tool_result's flat Content mirrors its ContentBlocks text (counting
-			// both would double-count), but a structured-ONLY result — an image
-			// block, no flat text — was invisible here, hiding screenshots from
-			// every budget decision. Count nested payloads when Content is empty.
-			if b.Content == "" {
-				for _, cb := range b.ContentBlocks {
-					n += len(cb.Text)
-					if cb.Source != nil {
-						n += len(cb.Source.Data) / 2 // base64 image data still costs real tokens
-					}
-				}
-			}
+var toolSchemaTokCache sync.Map // "name:descLen" → int tokens
+
+// EstimateTextTokens estimates the token count of s, weighting punctuation-heavy
+// code/JSON/hex and multibyte runes more densely than plain English prose while
+// keeping ordinary letter runs at ~4 chars/token.
+func EstimateTextTokens(s string) int {
+	n := len(s)
+	if n == 0 {
+		return 0
+	}
+	// Sample up to 4KB to classify token density in O(1) for huge strings.
+	sample := s
+	if len(sample) > 4096 {
+		sample = sample[:2048] + sample[len(sample)-2048:]
+	}
+	denseBytes := 0
+	nonASCII := 0
+	digits := 0
+	for i := 0; i < len(sample); i++ {
+		b := sample[i]
+		switch {
+		case b >= 0x80:
+			nonASCII++
+		case b >= '0' && b <= '9':
+			digits++
+		case (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == ' ':
+			// standard prose byte
+		default:
+			denseBytes++
 		}
 	}
-	return n / charsPerToken
+	sl := len(sample)
+	// Hex/numeric/JSON/code strings average ~2.5-3.0 bytes/token on BPE tokenizers.
+	if sl > 0 && (denseBytes*4 >= sl || (digits*3 >= sl && denseBytes+digits >= sl/2) || nonASCII*3 >= sl) {
+		return (n*10 + 27) / 28 // ~2.8 bytes/token
+	}
+	if sl > 0 && (denseBytes*8 >= sl || digits*5 >= sl) {
+		return (n*10 + 33) / 34 // ~3.4 bytes/token
+	}
+	return (n + charsPerToken - 1) / charsPerToken
+}
+
+// EstimateBlockTokens estimates the prompt tokens occupied by a single wire.Block,
+// including reasoning history, provider-opaque thought signatures (Gemini Opaque),
+// tool inputs, and nested multimodal ContentBlocks (images/PDFs even when Content
+// also carries a short caption).
+func EstimateBlockTokens(b wire.Block) int {
+	tok := EstimateTextTokens(b.Text) +
+		EstimateTextTokens(b.Content) +
+		EstimateTextTokens(string(b.Input)) +
+		EstimateTextTokens(b.Thinking)
+	if len(b.Data) > 0 {
+		// Redacted-thinking / opaque reasoning payload is base64-heavy (~2.6 bytes/token).
+		tok += (len(b.Data)*10 + 25) / 26
+	}
+	if len(b.Signature) > 0 {
+		// Gemini thoughtSignature & Anthropic thinking signature (~2.6 bytes/token).
+		tok += (len(b.Signature)*10 + 25) / 26
+	}
+	if b.Source != nil && len(b.Source.Data) > 0 {
+		tok += estimateMediaTokens(b.Type, len(b.Source.Data))
+	}
+	for _, cb := range b.ContentBlocks {
+		if b.Content == "" {
+			tok += EstimateTextTokens(cb.Text)
+		}
+		if cb.Source != nil && len(cb.Source.Data) > 0 {
+			tok += estimateMediaTokens(cb.Type, len(cb.Source.Data))
+		}
+	}
+	// Small per-block framing overhead (role/tool_use_id/JSON envelope).
+	if b.Type == "tool_use" || b.Type == "tool_result" {
+		tok += 8
+	}
+	return tok
+}
+
+func estimateMediaTokens(kind string, base64Len int) int {
+	if kind == "document" {
+		return max(base64Len/6, 1500)
+	}
+	return max(base64Len/8, 1200)
+}
+
+// EstimateToolTokens estimates the prompt tokens consumed by tool definitions,
+// caching each definition's token estimate by a SHA-256 fingerprint of its
+// complete definition (name, description, and canonical marshaled InputSchema).
+func EstimateToolTokens(tools []wire.ToolDef) int {
+	if len(tools) == 0 {
+		return 0
+	}
+	total := 16 // tool-list framing
+	for _, t := range tools {
+		schema, _ := json.Marshal(t.InputSchema)
+		h := sha256.New()
+		h.Write([]byte(t.Name))
+		h.Write([]byte{0})
+		h.Write([]byte(t.Description))
+		h.Write([]byte{0})
+		h.Write(schema)
+		key := h.Sum(nil)
+		cacheKey := string(key)
+		if v, ok := toolSchemaTokCache.Load(cacheKey); ok {
+			total += v.(int)
+			continue
+		}
+		tok := EstimateTextTokens(t.Name) + EstimateTextTokens(t.Description) + ((len(schema)*10 + 29) / 30) + 12
+		toolSchemaTokCache.Store(cacheKey, tok)
+		total += tok
+	}
+	return total
+}
+
+// EstimateRequestTokens estimates the total input prompt tokens of an already-composed
+// wire.Request (system prompt + volatile system facts + tool schemas + messages).
+func EstimateRequestTokens(req wire.Request) int {
+	tok := EstimateTextTokens(req.System) + EstimateTextTokens(req.SystemVolatile)
+	tok += EstimateToolTokens(req.Tools)
+	tok += EstimateTokens(req.Messages)
+	return tok
+}
+
+// EstimateTokens approximates the prompt size of a message slice across all text,
+// tool arguments/results, reasoning blocks, opaque signatures, and media blocks.
+func EstimateTokens(messages []wire.Message) int {
+	tok := 0
+	for _, m := range messages {
+		tok += 4 // per-message framing
+		for _, b := range m.Blocks {
+			tok += EstimateBlockTokens(b)
+		}
+	}
+	return tok
 }
 
 // isTurnStart reports whether a message BEGINS a new user turn — a user message
@@ -95,6 +207,80 @@ func Plan(messages []wire.Message, keepRecent int) (head, tail []wire.Message, o
 	return messages[:split], messages[split:], true
 }
 
+// PlanIntraTurn splits a single long tool-heavy turn at a verified tool-step
+// boundary where all tool_use/tool_result IDs in head and tail are complete and
+// self-contained (zero orphaned IDs on either side of the cut), keeping at least
+// the last keepSteps closed assistant rounds verbatim.
+func PlanIntraTurn(messages []wire.Message, keepSteps int) (head, tail []wire.Message, ok bool) {
+	if keepSteps < 1 {
+		keepSteps = 1
+	}
+	// Precompute where each tool_use ID is declared and where each tool_result
+	// references it so a cut is accepted ONLY when every ID is closed within its
+	// own partition.
+	useIdx := map[string]int{}
+	resIdx := map[string][]int{}
+	for mi, m := range messages {
+		for _, b := range m.Blocks {
+			switch b.Type {
+			case "tool_use":
+				if b.ID != "" {
+					useIdx[b.ID] = mi
+				}
+			case "tool_result":
+				if b.ToolUseID != "" {
+					resIdx[b.ToolUseID] = append(resIdx[b.ToolUseID], mi)
+				}
+			}
+		}
+	}
+
+	validCut := func(cut int) bool {
+		if cut <= 0 || cut >= len(messages) {
+			return false
+		}
+		// Cut must start cleanly at an assistant turn following a user message, or at a user turn start.
+		if !(messages[cut].Role == "assistant" && messages[cut-1].Role == "user") && !isTurnStart(messages[cut]) {
+			return false
+		}
+		for id, uPos := range useIdx {
+			rPositions := resIdx[id]
+			if len(rPositions) == 0 {
+				return false // incomplete/unmatched tool_use cannot be split safely
+			}
+			for _, rPos := range rPositions {
+				if (uPos < cut) != (rPos < cut) {
+					return false // cut separates tool_use from its tool_result
+				}
+			}
+		}
+		for id, rPositions := range resIdx {
+			uPos, exists := useIdx[id]
+			if !exists {
+				return false
+			}
+			for _, rPos := range rPositions {
+				if (uPos < cut) != (rPos < cut) {
+					return false
+				}
+			}
+		}
+		return true
+	}
+
+	var splits []int
+	for i := 2; i < len(messages); i++ {
+		if validCut(i) {
+			splits = append(splits, i)
+		}
+	}
+	if len(splits) <= keepSteps {
+		return nil, nil, false
+	}
+	cut := splits[len(splits)-keepSteps]
+	return messages[:cut], messages[cut:], true
+}
+
 // CountTurns reports how many user-turn boundaries a message slice contains — used
 // for the "summarized N earlier turns" telemetry and status line.
 func CountTurns(messages []wire.Message) int {
@@ -138,12 +324,127 @@ func Render(messages []wire.Message) string {
 					mark = "error"
 				}
 				if c := strings.TrimSpace(blk.Content); c != "" {
-					fmt.Fprintf(&b, "  (%s: %s)\n", mark, clip(c, toolOutputClip))
+					clipped := clip(c, toolOutputClip)
+					if art := ExtractArtifactPath(c); art != "" && !strings.Contains(clipped, art) {
+						clipped += " [saved at " + art + "]"
+					}
+					fmt.Fprintf(&b, "  (%s: %s)\n", mark, clipped)
 				}
 			}
 		}
 	}
 	return strings.TrimRight(b.String(), "\n")
+}
+
+// RenderBounded renders messages for the compactor and guarantees the resulting
+// transcript stays within maxTokens (when maxTokens > 0) so the compaction
+// request itself always fits inside its model's context budget. When trimming
+// is needed, it preserves the initial user framing/decisions, all saved-artifact
+// and file-edit lines from the middle, and the most recent turns in head.
+func RenderBounded(messages []wire.Message, maxTokens int) string {
+	full := Render(messages)
+	if maxTokens <= 0 || EstimateTextTokens(full) <= maxTokens {
+		return full
+	}
+	lines := strings.Split(full, "\n")
+	if len(lines) <= 4 {
+		return textutil.ClipBytes(full, maxTokens*3)
+	}
+	// Budget ~30% to earliest context, ~15% to preserved middle landmarks, ~55% to newest turns.
+	maxBytes := maxTokens * 3
+	headBudget := maxBytes * 30 / 100
+	midBudget := maxBytes * 15 / 100
+	tailBudget := maxBytes - headBudget - midBudget
+
+	var headLines []string
+	usedHead := 0
+	headEnd := 0
+	for i, ln := range lines {
+		if usedHead+len(ln)+1 > headBudget {
+			break
+		}
+		headLines = append(headLines, ln)
+		usedHead += len(ln) + 1
+		headEnd = i + 1
+	}
+
+	var tailLines []string
+	usedTail := 0
+	tailStart := len(lines)
+	for i := len(lines) - 1; i >= headEnd; i-- {
+		if usedTail+len(lines[i])+1 > tailBudget {
+			break
+		}
+		tailLines = append(tailLines, lines[i])
+		usedTail += len(lines[i]) + 1
+		tailStart = i
+	}
+	// Reverse tailLines back into chronological order.
+	for l, r := 0, len(tailLines)-1; l < r; l, r = l+1, r-1 {
+		tailLines[l], tailLines[r] = tailLines[r], tailLines[l]
+	}
+
+	var midLines []string
+	usedMid := 0
+	omitted := 0
+	for i := headEnd; i < tailStart; i++ {
+		ln := lines[i]
+		isLandmark := strings.Contains(ln, "[saved at ") ||
+			strings.Contains(ln, "saved to ") ||
+			strings.Contains(ln, "edit_file(") ||
+			strings.Contains(ln, "apply_patch(") ||
+			strings.Contains(ln, "[steering") ||
+			strings.HasPrefix(ln, "User:")
+		if isLandmark && usedMid+len(ln)+1 <= midBudget {
+			midLines = append(midLines, ln)
+			usedMid += len(ln) + 1
+		} else {
+			omitted++
+		}
+	}
+
+	var out strings.Builder
+	out.WriteString(strings.Join(headLines, "\n"))
+	if omitted > 0 || len(midLines) > 0 {
+		fmt.Fprintf(&out, "\n[… %d intermediate lines condensed to fit compactor budget …]\n", omitted)
+		if len(midLines) > 0 {
+			out.WriteString(strings.Join(midLines, "\n"))
+			out.WriteByte('\n')
+		}
+	} else if len(headLines) > 0 && len(tailLines) > 0 {
+		out.WriteByte('\n')
+	}
+	out.WriteString(strings.Join(tailLines, "\n"))
+	return strings.TrimSpace(out.String())
+}
+
+// ExtractArtifactPath extracts a persisted report/artifact file path from a
+// spilled tool_result or pointer string, returning "" when none is present.
+func ExtractArtifactPath(content string) string {
+	for _, marker := range []string{"Full text saved to ", "saved to ", "saved on disk at ", "[saved at "} {
+		idx := strings.Index(content, marker)
+		if idx < 0 {
+			continue
+		}
+		rest := content[idx+len(marker):]
+		end := len(rest)
+		for i := 0; i < len(rest); i++ {
+			switch rest[i] {
+			case ';', '\n', '\r', ']':
+				end = i
+				goto done
+			}
+			if rest[i] == ' ' && i+3 < len(rest) && (strings.HasPrefix(rest[i:], " — ") || strings.HasPrefix(rest[i:], " - ") || strings.HasPrefix(rest[i:], " (use")) {
+				end = i
+				goto done
+			}
+		}
+	done:
+		if p := strings.TrimSpace(rest[:end]); p != "" {
+			return p
+		}
+	}
+	return ""
 }
 
 // OmittedToolResult is the LEGACY blank placeholder; offloadRef now writes a TYPED pointer back to
@@ -233,11 +534,13 @@ func clipArg(s string, max int) string {
 type EvictOpts struct {
 	// Pinned reports whether a read_file path is HOT — the session has observed
 	// it being re-read (typically right after a prior eviction), so evicting it
-	// again just forces another re-read (the measured read-evict-reread thrash:
-	// the same 9 files re-read 13-14x in one session). A pinned path's LATEST
-	// live read survives even past the keepRecent cutoff. Superseded duplicates
-	// of a pinned path still offload — that is deduplication, not thrash.
+	// again just forces another re-read.
 	Pinned func(path string) bool
+	// SaveArtifact optionally persists a non-read_file tool_result's original
+	// content to session storage before offloading, returning its file path so
+	// effectful tools (bash, agent, mcp, tests) never need to be re-run merely
+	// to recover evicted output.
+	SaveArtifact func(toolName, toolUseID, content string) string
 }
 
 // EvictStaleToolResults offloads the payload of OLD tool_result blocks — replacing each with a TYPED
@@ -353,7 +656,20 @@ func EvictStaleToolResultsOpts(messages []wire.Message, keepRecent int, opts Evi
 		}
 		bl := &messages[l.m].Blocks[l.b]
 		c := calls[bl.ToolUseID]
-		bl.Content = offloadRef(c.Name, c.Input)
+		art := ExtractArtifactPath(bl.Content)
+		if art == "" && c.Name != "read_file" && opts.SaveArtifact != nil && strings.TrimSpace(bl.Content) != "" {
+			art = opts.SaveArtifact(c.Name, bl.ToolUseID, bl.Content)
+		}
+		if art != "" {
+			label := c.Name
+			if label == "" {
+				label = "tool"
+			}
+			bl.Content = fmt.Sprintf("%s%s output saved on disk at %s — call read_file(%s, start_line, end_line) to inspect without re-running]",
+				offloadPrefix, label, art, art)
+		} else {
+			bl.Content = offloadRef(c.Name, c.Input)
+		}
 		// Drop the structured payload too: every provider PREFERS ContentBlocks
 		// when present, so leaving it made this whole eviction a wire no-op —
 		// the pointer went in Content while the full dump still shipped.

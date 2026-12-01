@@ -132,12 +132,15 @@ func (s *Session) SpendByPurpose() []ledger.PurposeSpend {
 	return ledger.SpendByPurpose(s.runner.Ledger())
 }
 
-// ContextTokens returns the input size of the latest MAIN conversation call — an
-// estimate of how full the context window currently is (footer "ctx N%").
-// Read under dispMu (snapshot): the engine writes s.served mid-turn while View reads this
-// every frame.
+// ContextTokens returns the current or projected input prompt size of the active
+// conversation (footer "ctx N%"). Cached input tokens still occupy context-window
+// space and are NEVER subtracted.
 func (s *Session) ContextTokens() int {
-	return s.servedSnapshot().ctxTokens
+	v := s.servedSnapshot()
+	if v.projectedTokens > 0 {
+		return v.projectedTokens
+	}
+	return v.ctxTokens
 }
 
 // ContextWindow returns the input window (tokens) the meter measures against. It
@@ -322,6 +325,9 @@ func (s *Session) SetPin(label string, window int) {
 	}
 	s.resetServedBudget()
 	s.stripThinkingFromLiveChat()
+	if s.liveChat != nil {
+		s.refreshLiveProjection(s.liveChat.messages)
+	}
 }
 
 // Pin returns the pinned model label ("" = Automatic).

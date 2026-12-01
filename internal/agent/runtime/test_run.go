@@ -636,10 +636,10 @@ func (s *Session) runGenericTests(ctx context.Context, dir, bin string, args []s
 	s.toolLine(true, "RunTests", bin, displayTarget, err != nil)
 	if err != nil {
 		s.toolResult([]string{fmt.Sprintf("FAIL · %s", dur)})
-		return errResult(metaHeader + s.redactor.Redact(truncate(summary, maxToolOutput)))
+		return errResult(metaHeader + s.spillToolOutput("run-tests", s.redactor.Redact(summary), maxToolOutput))
 	}
 	s.toolResult([]string{fmt.Sprintf("PASS · %s", dur)})
-	return textResult(metaHeader + s.redactor.Redact(truncate(summary, maxToolOutput)))
+	return textResult(metaHeader + s.spillToolOutput("run-tests", s.redactor.Redact(summary), maxToolOutput))
 }
 
 func pytestArgs(in tools.RunTestsInput) []string {

@@ -604,17 +604,18 @@ func (s *Session) spillReport(kind, text string) string {
 	seq := s.metrics.reportsSpilled
 	s.mu.Unlock()
 	name := fmt.Sprintf("%03d-%s.md", seq, sanitizeReportKind(kind))
-	rel := filepath.Join(dir, name)
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644); err != nil {
+	fullPath := filepath.Join(dir, name)
+	if err := os.WriteFile(fullPath, []byte(text), 0o644); err != nil {
 		return text
 	}
+	s.recordSpilledArtifact(fullPath, kind, len(text))
 	cut := reportSpillDigest
 	if i := strings.LastIndexByte(text[:cut], '\n'); i > cut/2 {
 		cut = i // break at a line boundary so the digest doesn't end mid-sentence
 	}
 	return text[:cut] + fmt.Sprintf(
 		"\n\n[report continues — %s total. Full text saved to %s; read_file it (use start_line/end_line for sections).]",
-		byteCount(len(text)), rel)
+		byteCount(len(text)), fullPath)
 }
 
 // sanitizeReportKind makes a report label filename-safe.
@@ -2176,10 +2177,10 @@ func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, des
 		fmt.Fprintf(&b, "exit code: %d\n", exitCode)
 	}
 	if o != "" {
-		fmt.Fprintf(&b, "--- stdout ---\n%s\n", truncate(o, maxToolOutput))
+		fmt.Fprintf(&b, "--- stdout ---\n%s\n", s.spillToolOutput("bash-stdout", o, maxToolOutput))
 	}
 	if e != "" {
-		fmt.Fprintf(&b, "--- stderr ---\n%s\n", truncate(e, maxToolOutput))
+		fmt.Fprintf(&b, "--- stderr ---\n%s\n", s.spillToolOutput("bash-stderr", e, maxToolOutput))
 	}
 	if o == "" && e == "" {
 		// Be explicit so the model doesn't mistake a silent success for a broken

@@ -5,28 +5,38 @@ live. memcode used to send the FULL append-only `ChatState.messages` every turn;
 now, at a safe turn boundary, when the estimated prompt exceeds the budget, the
 older turns are summarized into a warm block and only the last ~8 turns stay raw.
 
-**The budget is window-RELATIVE, not a constant.** It is 85% of the serving
-model's learned input capacity, falling back to 80% of the catalog window before
-any turn has revealed it. The whole window minus headroom is the budget: context
-pressure (evictions, the cache busts and re-reads they cause) is the expensive
-failure, and resident tokens ride cheaply as cache reads.
-`MEMCODE_COMPACT_BUDGET` is an explicit override (`off` disables compaction) and
-`MEMCODE_CONTEXT_SOFT_CAP` lowers the ceiling for cost-capped setups; there is
-deliberately no built-in absolute clip. An earlier revision of this document
-named a ~45K default, which is exactly the kind of absolute constant the current
-design rejects.
+**The budget is window-RELATIVE and graduated, never a magic constant.** Every
+conversation call passes through a shared pre-dispatch context gate
+(`internal/agent/runtime/context_budget.go`) that projects full request usage
+(composed system instructions, tool schemas fingerprinted by full definition,
+messages, newly appended tool results, steering notes, reasoning/signature
+blocks, provider-calibrated token ratios, reserved output budget, and safety
+margin) against the serving model's effective context budget:
+
+- **< 70%** (`prune_pct`): normal operation; message prefix untouched for prompt-cache hits.
+- **70–80%**: safely prune superseded duplicate reads and offload recoverable tool outputs to persistent session artifacts.
+- **80–85%** (`compact_pct`): proactively compact at safe boundaries when hysteresis (`min_gain_pct`, default 15%) confirms real regrowth and recoverable head tokens.
+- **85–90%** (`require_pct`): mandatory compaction before further model requests across chat, reflection, research, planning, synthesis, continuations, and subagents (including verified ID-complete intra-turn compaction `PlanIntraTurn` for marathon single-turn runs).
+- **> 90%** (`hard_cap_pct`): spill oversized individual blocks to lossless session artifacts and block requests that cannot fit before provider dispatch, keeping reactive `ErrContextOverflow` recovery strictly as an emergency fallback.
+
+Thresholds are configurable via `config.json` (`context`) and `MEMCODE_CONTEXT_*`
+env vars; `MEMCODE_COMPACT_BUDGET` (`off` disables proactive compaction) and
+`MEMCODE_CONTEXT_SOFT_CAP` remain supported.
 
 ## Where it lives (built)
 
-- `internal/agent/compaction/` — PURE core: `EstimateTokens`, `Plan`
-  (safe-boundary split — never divides a tool_use/tool_result pair), `Render`
-  (transcript with aggressive tool-output clipping), `CountTurns`. Fully tested
-  (`compaction_test.go`): facts-survive, adjacency-never-broken, boundary-only.
-- `internal/agent/runtime/compact.go` — orchestration: `compactBudget`,
-  `compactIfNeeded` (auto, fired from `Submit` before the turn is assembled),
-  `Compact` (manual /compact), the summarizer call (`compact` is a utility
-  purpose, so it rides the catalog's `utility_model` rather than the pin), the
-  synthetic summary turn, telemetry + episodic-log write.
+- `internal/agent/compaction/` — PURE core: `EstimateTokens`, `EstimateRequestTokens`,
+  `Plan` (user-turn split), `PlanIntraTurn` (ID-verified closed tool-step split),
+  `Render` / `RenderBounded` (compactor-budget-bounded transcript preserving saved
+  artifact references), `EvictStaleToolResultsOpts`, `CountTurns`.
+- `internal/agent/runtime/context_budget.go` & `compact.go` — shared pre-dispatch
+  `prepareRequestContext` projector + graduated ladder, provider `TotalInput()`
+  calibration (cache-inclusive without downstream double-counting), lossless
+  session artifact persistence (`sessions/<id>/artifacts/` and `reports/` so
+  effectful tools never need re-running to inspect compacted output), compactor
+  request budget verification, and deterministic `[AUTHORITATIVE OPERATIONAL STATE]`
+  attachment preserving active task, todos, steering, subagents, scratchpad,
+  authorization, and queued requests independently of the LLM summary.
 - `compact` mode + `compactDoctrine` in `internal/doctrine/prompts.go` (the
   compactor prompt is composed client-side by the doctrine composer, like every
   other mode).

@@ -183,6 +183,20 @@ type Config struct {
 	// is kept after its last activity (0 = forever). nil defers to the user-level
 	// setting, then the default (see SessionRetention).
 	SessionRetentionDays *int `json:"session_retention_days,omitempty"`
+
+	// Context configures graduated context-window management thresholds (% of
+	// effective model budget). nil uses the built-in defaults (70/80/85/90).
+	Context *ContextConfig `json:"context,omitempty"`
+}
+
+// ContextConfig holds optional percentage overrides for the graduated
+// context-window management policy. Zero fields use the runtime defaults.
+type ContextConfig struct {
+	PrunePct   int `json:"prune_pct,omitempty"`    // safe pruning threshold (default 70)
+	CompactPct int `json:"compact_pct,omitempty"`  // proactive safe-boundary compaction (default 80)
+	RequirePct int `json:"require_pct,omitempty"`  // mandatory pre-request compaction (default 85)
+	HardCapPct int `json:"hard_cap_pct,omitempty"` // hard pre-dispatch ceiling (default 90)
+	MinGainPct int `json:"min_gain_pct,omitempty"` // minimum % reclaimed/regrown for hysteresis (default 15)
 }
 
 // Endpoint is one named OpenAI-compatible endpoint in the config list.

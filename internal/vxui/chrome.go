@@ -257,7 +257,9 @@ func (s *appState) footerRow() ui.Widget {
 	if ct, win := s.w.sess.ContextTokens(), s.w.sess.ContextWindow(); ct > 0 && win > 0 {
 		pct := ctxPercent(ct, win)
 		st := s.sty.muted
-		if pct >= 80 {
+		if pct >= 85 {
+			st = s.sty.danger
+		} else if pct >= 70 {
 			st = s.sty.warn
 		}
 		add(fmt.Sprintf("ctx %d%%", pct), st)
