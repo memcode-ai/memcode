@@ -1,7 +1,9 @@
 package runtime
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -89,5 +91,32 @@ func TestBrokenEditNudge(t *testing.T) {
 	}
 	if n := s.brokenEditNudge(); n != "" {
 		t.Errorf("after fix, nudge should clear: %q", n)
+	}
+}
+
+func TestEditFileSyntaxWarningGoesToLLMNotUserScrollback(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, ".state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	var userOut bytes.Buffer
+	s := newSess(st, &captureProvider{}, dir, "sonnet", permissions.ModeAllowAll, &userOut)
+	s.turn = newTurnState()
+
+	raw, _ := json.Marshal(map[string]any{
+		"path":       "broken.go",
+		"old_string": "",
+		"new_string": "package p\nfunc Broken() {\n",
+	})
+	res := s.editFile(ctx, raw)
+	if !strings.Contains(res.text(), "FIX IT before moving on") {
+		t.Fatalf("LLM tool_result must still receive syntax self-correction warning, got:\n%s", res.text())
+	}
+	if strings.Contains(userOut.String(), "FIX IT") || strings.Contains(userOut.String(), "Go syntax error") {
+		t.Fatalf("LLM-facing syntax warning must NOT be printed to user scrollback:\n%s", userOut.String())
 	}
 }

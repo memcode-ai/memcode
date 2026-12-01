@@ -83,27 +83,27 @@ func TestPinServesEveryRealPurposeAndUtilityRidesTheVendorsSmallModel(t *testing
 	p := &scriptedProv{}
 	r := pinnedRunner(p, prodInfo(nil), "opus")
 
-	// Real work rides the pin regardless of purpose — there is no ladder left
-	// to send a "hard" turn somewhere else or a "cheap" turn down a tier.
-	for _, purpose := range []Purpose{MainLoop, Synth, Reflect, Explore, Agent, Learn, Predict} {
+	// Real work (including context compaction checkpoints) rides the pin so
+	// multi-hour autonomous sessions never lose task knowledge on a small model.
+	for _, purpose := range []Purpose{MainLoop, Synth, Reflect, Compact, Explore, Agent, Learn, Predict} {
 		if _, err := r.Complete(context.Background(), purpose, userReq("hi")); err != nil {
 			t.Fatalf("%s: %v", purpose, err)
 		}
 	}
-	// Internal plumbing never rides the pin: it runs on the pinned vendor's
-	// small model (opus is Anthropic, so haiku).
-	for _, purpose := range []Purpose{Classify, Compact, Shrinkwrap} {
+	// Lightweight plumbing (classifiers + instruction shrinkwrap) runs on the
+	// pinned vendor's small model (opus is Anthropic, so haiku).
+	for _, purpose := range []Purpose{Classify, Shrinkwrap} {
 		if _, err := r.Complete(context.Background(), purpose, userReq("hi")); err != nil {
 			t.Fatalf("%s: %v", purpose, err)
 		}
 	}
 
-	for i := 0; i < 7; i++ {
+	for i := 0; i < 8; i++ {
 		if p.requested[i] != "opus" {
 			t.Errorf("real-work call %d requested %q, want the pin (opus); all: %v", i, p.requested[i], p.requested)
 		}
 	}
-	for i := 7; i < 10; i++ {
+	for i := 8; i < 10; i++ {
 		if p.requested[i] != "haiku" {
 			t.Errorf("utility call %d requested %q, want the vendor's small model (haiku); all: %v", i, p.requested[i], p.requested)
 		}

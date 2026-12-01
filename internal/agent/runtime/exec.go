@@ -596,16 +596,10 @@ func (s *Session) spillReport(kind, text string) string {
 		return text
 	}
 	dir := filepath.Join(statedir.For(s.root), "sessions", s.sessionID, "reports")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return text
-	}
-	s.mu.Lock()
-	s.metrics.reportsSpilled++
-	seq := s.metrics.reportsSpilled
-	s.mu.Unlock()
+	seq := s.nextArtifactSeq(true)
 	name := fmt.Sprintf("%03d-%s.md", seq, sanitizeReportKind(kind))
-	fullPath := filepath.Join(dir, name)
-	if err := os.WriteFile(fullPath, []byte(text), 0o644); err != nil {
+	fullPath, err := writeImmutableSessionFile(dir, name, []byte(text))
+	if err != nil {
 		return text
 	}
 	s.recordSpilledArtifact(fullPath, kind, len(text))
@@ -1672,23 +1666,20 @@ func (s *Session) editFile(ctx context.Context, input json.RawMessage) toolResul
 	if safeDiff == "" {
 		safeDiff = "(applied; no git diff available)"
 	}
-	// Self-correction: if the edit left the file unparseable, tell the model so it
-	// fixes forward this turn instead of stacking changes on a broken file. The edit
-	// stays applied; the warning rides back on the tool result (and is surfaced). We
-	// read the FULL post-edit file (in.NewString is only the replaced span).
+	// Self-correction: if the edit left the file unparseable, tell the model in its
+	// tool_result so it fixes forward this turn instead of stacking changes on a
+	// broken file. Never print LLM-directed "FIX IT" instructions to user scrollback.
 	out := "OK, " + verb + " " + res.Path + "\n" + truncate(safeDiff, maxToolOutput)
 	if abs, err := safeJoin(s.root, res.Path); err == nil {
 		if full, err := os.ReadFile(abs); err == nil {
 			if warn := validateEdit(res.Path, string(full)); warn != "" {
-				s.printf("%s\n", metaStyle.Render("  ⎿  "+strings.SplitN(warn, "\n", 2)[0]))
 				out += "\n\n" + warn
 			}
 		}
 	}
-	// Post-edit language-server diagnostics (Claude Code style): surface any errors this
-	// edit introduced so they're fixed this turn, not discovered at build/runtime.
+	// Post-edit language-server diagnostics ride in the LLM's tool_result as well
+	// (matching applyPatch) without cluttering user scrollback mid-refactor.
 	if diag := s.editDiagnostics(ctx, res.Path); diag != "" {
-		s.printf("%s\n", metaStyle.Render("  ⎿  language server flagged an error in "+res.Path))
 		out += diag
 	}
 	return textResult(out)
@@ -1867,8 +1858,15 @@ func (s *Session) applyPatch(ctx context.Context, input json.RawMessage) toolRes
 		fmt.Fprintf(&b, "  %s %s\n", verb, res.Path)
 	}
 	out := strings.TrimRight(b.String(), "\n")
-	// Post-edit diagnostics across every changed file (Claude Code style).
+	// Post-edit syntax + language-server diagnostics for the LLM's tool_result only.
 	for _, p := range dedupePaths(paths) {
+		if abs, err := safeJoin(s.root, p); err == nil {
+			if full, err := os.ReadFile(abs); err == nil {
+				if warn := validateEdit(p, string(full)); warn != "" {
+					out += "\n\n" + warn
+				}
+			}
+		}
 		out += s.editDiagnostics(ctx, p)
 	}
 	return textResult(out)

@@ -109,17 +109,13 @@ type resolved struct {
 	subOnly bool
 }
 
-// utilityPurposes are the internal-plumbing purposes that never ride the pin:
-// the structured classifiers (classify — authorize rides it, it has no purpose
-// of its own), compaction, and shrinkwrap. They run on the pinned vendor's small
-// model (vendor_utility_models, falling back to utility_model) so background
-// jobs never spend the user's chosen model or leave its vendor.
-//
-// The rule that governs this set: utility inference may classify, authorize,
-// compact, shrinkwrap, or otherwise support execution, but it may NEVER select,
-// substitute, escalate, downgrade, or steer the pinned model. Anything that
-// influenced which model runs was routing, and routing is gone.
-var utilityPurposes = map[string]bool{"classify": true, "compact": true, "shrinkwrap": true}
+// utilityPurposes are the lightweight internal-plumbing purposes that run on
+// the pinned vendor's small helper model (classify/authorize and shrinkwrap).
+// Context compaction ("compact") intentionally rides the session's primary
+// pinned model so multi-hour autonomous runs retain full architectural,
+// verification, and constraint fidelity rather than degrading through a tiny
+// classifier model.
+var utilityPurposes = map[string]bool{"classify": true, "shrinkwrap": true}
 
 // resolveHosted maps an Intent to a concrete model label.
 //

@@ -204,9 +204,15 @@ type Session struct {
 	lastCompactAfter     int // est tokens right after the last compaction pass — the back-off baseline
 	lastCompactProjected int // projected tokens right after the last compaction pass
 	contextPolicy        ContextPolicy
-	spilledArtifacts     []spilledArtifact // persisted subagent reports & tool outputs for operational-state recovery
-	steeredHistory       []string          // mid-turn user steering notes recorded this session
-	queueSnapshot        func() []string   // optional scheduler queue reader for operational-state envelope
+	compactStrategy      CompactionStrategy // optional test/custom compaction strategy override
+	compactMu            sync.Mutex         // serializes compaction passes against concurrent history mutation
+	compactionStatus     CompactionStatus   // first-class compaction lifecycle state — read under dispMu
+	compactionSeq        atomic.Int64       // incremented on each installed compaction
+	turnRunning          atomic.Bool        // true while a foreground runLoop turn owns the conversation
+	artifactInitSession  string             // sessionID whose on-disk artifact/report sequence numbers were indexed
+	spilledArtifacts     []spilledArtifact  // persisted subagent reports & tool outputs for operational-state recovery
+	steeredHistory       []string           // mid-turn user steering notes recorded this session
+	queueSnapshot        func() []string    // optional scheduler queue reader for operational-state envelope
 
 	// hotPaths is the cross-turn HOT working set: read_file paths the session
 	// keeps re-reading (fed from each turn's gather counts in runLoop's defer,

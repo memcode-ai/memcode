@@ -115,6 +115,16 @@ func TestStatusRowModeLabel(t *testing.T) {
 	if got := rowText(); !strings.Contains(got, "Planning…") || strings.Contains(got, "Thinking…") {
 		t.Fatalf("plan turn status = %q, want Planning…", got)
 	}
+
+	st.w.sess.SetCompactionStateForTest(runtime.CompactionStatus{Phase: runtime.CompactionRunning, Stage: 1, TotalStages: 1})
+	if got := rowText(); !strings.Contains(got, "Compacting context…") {
+		t.Fatalf("single-stage compacting status = %q, want Compacting context…", got)
+	}
+	st.w.sess.SetCompactionStateForTest(runtime.CompactionStatus{Phase: runtime.CompactionRunning, Stage: 2, TotalStages: 3})
+	if got := rowText(); !strings.Contains(got, "Compacting context (2/3)…") {
+		t.Fatalf("multi-stage compacting status = %q, want Compacting context (2/3)…", got)
+	}
+	st.w.sess.SetCompactionStateForTest(runtime.CompactionStatus{Phase: runtime.CompactionCompleted})
 	st.w.sess.ExitPlan(context.Background(), false)
 
 	st.w.sess.EnterResearch(context.Background(), "investigate latency")

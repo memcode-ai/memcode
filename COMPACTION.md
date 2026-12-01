@@ -117,16 +117,26 @@ session still compacts to stay cheap and fast. Coarse is fine.
 
 ## Hard rules
 
-1. **The compactor model is the catalog's `utility_model`.** A bad summary
-   becomes the session's truth, so this is one of the few calls that does not
-   ride the user's pin.
-   (Later: the cheap lane may summarize low-risk tool output.)
-2. **Tool-use adjacency is sacred.** Never split an assistant tool_use from its
-   tool_result. Only compact at a completed boundary (no pending tool call).
-3. Store the warm summary in session state AND the episodic log (so /recap & recall
-   see it, and a later turn can rebuild context).
-4. Compaction runs BEFORE routing — a smaller prompt keeps the turn within the
-   resolved model's window instead of being absorbed to Anthropic on `context_overflow`.
+1. **The compactor rides the session's primary pinned model (with medium reasoning
+   effort and a 12K output ceiling).** Multi-hour autonomous runs accumulate subtle
+   architectural invariants, verification states, and rejected approaches that a
+   tiny classifier flash model drops; compaction runs rarely (<1% of calls), so
+   checkpoint fidelity wins over saving a few cents.
+2. **Staged chronological handoff over lossy clipping.** When `head` exceeds a
+   compactor's effective window, `stagedCheckpointStrategy` partitions `head`
+   chronologically into verified window-fitting stages rather than dropping middle
+   turns. An optional `NativeCompactor` seam supports server-native compaction
+   where portable while keeping one `Session` orchestrator.
+3. **First-class `CompactionPhase` lifecycle & atomic swap.** Live status reports
+   `"Compacting context…"` (or stage progress) while preserving the active
+   transaction, mid-turn steering, and `Esc` cancellation; candidate history is
+   validated (`ValidateHistory`) on a deep clone and installed atomically, leaving
+   original history untouched on failure or cancellation.
+4. **Tool-use adjacency and lossless `0600` artifacts are sacred.** Never split a
+   `tool_use` from its `tool_result`. Non-`read_file` outputs (text and structured
+   `ContentBlocks`) are persisted as immutable `0600` files in `0700` session dirs
+   with resume-safe sequence indexing, and inline payloads are retained if
+   persistence fails.
 
 ## Surface + telemetry
 

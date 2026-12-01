@@ -1032,28 +1032,26 @@ available, output ONLY this JSON, no markdown, no commentary:
 {"verdicts":[{"id":"<rule id>","verdict":"followed|violated|not_applicable"}]}
 Include every rule id exactly once.`
 
-// compactDoctrine drives in-session context compaction: the CLIENT renders the
-// older part of the live conversation into a plain transcript and sends it as the
-// user message; this distills it into a dense, faithful SUMMARY that REPLACES those
-// turns in the window. The compactor is always Anthropic (the client force-escalates)
-// because a bad summary silently becomes the session's false memory.
-const compactDoctrine = `You are memcode's context compactor. You are given a TRANSCRIPT of the EARLIER part of an ongoing
-coding session — older turns that are about to be dropped from the live context window. Distill it into a
-dense, faithful SUMMARY that the agent will rely on as its ONLY memory of those turns. A wrong summary
-becomes the session's false truth, so prefer omission to invention and never guess to fill a gap.
+// compactDoctrine drives in-session context checkpoint compaction: the client
+// renders older turns into a bounded/staged transcript and pairs the resulting
+// handoff summary with the runtime's deterministic operational-state envelope.
+const compactDoctrine = `You are performing a CONTEXT CHECKPOINT COMPACTION for an ongoing coding session. You receive a
+transcript of earlier turns leaving the live window. Write a structured, high-signal HANDOFF SUMMARY so
+the next model instance seamlessly resumes mid-task without repeating work or retrying failed ideas.
+A wrong claim becomes false memory — prefer omission to invention and never guess unverified facts.
 
-Capture, in compact labeled sections (omit any you have nothing real for):
-- Objective: what the user is ultimately trying to achieve.
-- State: where things stand right now — current plan / what's in progress.
-- Files: paths inspected or modified, each with a few words on what changed.
-- Decisions: choices made and WHY, including approaches tried and REJECTED and why (so they aren't retried).
-- Constraints & preferences: explicit instructions or doctrine the user gave — quote forceful ones verbatim.
-- Open: failing tests, errors, and unresolved questions.
+Organize into concise sections (omit empty ones):
+- Objective & Success Criteria: the user's core goal and scope.
+- User Constraints & Preferences: directives, "don't do X" rules, and preferences — quote forceful ones verbatim.
+- Completed Work & Files: concrete changes landed and files created/modified/inspected with exact paths and symbols.
+- Architectural Decisions & Rejected Approaches: key design choices with rationale, plus approaches tried that FAILED and why.
+- Verification Status: exact build/test/lint commands run and their real pass/fail outcomes vs what remains unverified.
+- Open Issues & Next Steps: unresolved errors, blockers, and ordered actionable next steps to continue immediately.
+- Artifact & Reference Index: exact saved report/artifact paths ([saved at …]), branch/tag names, error strings, and invariants.
 
-Rules: facts over narration. Preserve exact identifiers — file paths, function/symbol names, commands, flags,
-error strings — VERBATIM; they are load-bearing and must survive. Drop greetings, tool-call mechanics, and
-verbose command output; keep only what changes a FUTURE decision. No preamble and no sign-off — output the
-summary itself and nothing else.`
+Rules: facts over narration. Preserve exact identifiers — file paths, symbol names, commands, flags, hashes,
+artifact paths, and error messages — VERBATIM. Drop greetings and raw tool noise; keep everything needed to
+make correct future decisions. Output ONLY the checkpoint summary with no preamble or sign-off.`
 
 // shrinkwrapDoctrine drives MEMCODE.md compression — a DISTINCT concern from compaction.
 // Compaction summarizes a conversation into memory (lossy is fine); shrinkwrap rewrites a

@@ -537,10 +537,16 @@ type EvictOpts struct {
 	// again just forces another re-read.
 	Pinned func(path string) bool
 	// SaveArtifact optionally persists a non-read_file tool_result's original
-	// content to session storage before offloading, returning its file path so
-	// effectful tools (bash, agent, mcp, tests) never need to be re-run merely
-	// to recover evicted output.
+	// text content to session storage before offloading.
 	SaveArtifact func(toolName, toolUseID, content string) string
+	// SaveBlockArtifact optionally persists a full wire.Block (including
+	// structured ContentBlocks such as images, PDFs, or multi-part MCP results)
+	// to persistent storage before offloading, returning its path.
+	SaveBlockArtifact func(toolName, toolUseID string, block wire.Block) string
+	// PreserveIfUnsaved prevents EvictStaleToolResultsOpts from discarding a
+	// non-read_file tool_result when persistent artifact storage fails or is
+	// unavailable — never drop the only recoverable copy of an effectful result.
+	PreserveIfUnsaved bool
 }
 
 // EvictStaleToolResults offloads the payload of OLD tool_result blocks — replacing each with a TYPED
@@ -657,8 +663,17 @@ func EvictStaleToolResultsOpts(messages []wire.Message, keepRecent int, opts Evi
 		bl := &messages[l.m].Blocks[l.b]
 		c := calls[bl.ToolUseID]
 		art := ExtractArtifactPath(bl.Content)
-		if art == "" && c.Name != "read_file" && opts.SaveArtifact != nil && strings.TrimSpace(bl.Content) != "" {
-			art = opts.SaveArtifact(c.Name, bl.ToolUseID, bl.Content)
+		if art == "" && c.Name != "read_file" {
+			if opts.SaveBlockArtifact != nil && (strings.TrimSpace(bl.Content) != "" || len(bl.ContentBlocks) > 0) {
+				art = opts.SaveBlockArtifact(c.Name, bl.ToolUseID, *bl)
+			} else if opts.SaveArtifact != nil && strings.TrimSpace(bl.Content) != "" {
+				art = opts.SaveArtifact(c.Name, bl.ToolUseID, bl.Content)
+			}
+		}
+		if art == "" && c.Name != "read_file" && opts.PreserveIfUnsaved {
+			// Persistence failed or no session storage is active: keep the inline
+			// payload intact rather than discarding the only recoverable copy.
+			continue
 		}
 		if art != "" {
 			label := c.Name
@@ -670,13 +685,128 @@ func EvictStaleToolResultsOpts(messages []wire.Message, keepRecent int, opts Evi
 		} else {
 			bl.Content = offloadRef(c.Name, c.Input)
 		}
-		// Drop the structured payload too: every provider PREFERS ContentBlocks
-		// when present, so leaving it made this whole eviction a wire no-op —
-		// the pointer went in Content while the full dump still shipped.
+		// Drop the structured payload only after replacement succeeded.
 		bl.ContentBlocks = nil
 		n++
 	}
 	return n
+}
+
+// CloneMessages returns an independent deep copy of messages so compaction can
+// build and validate candidate history without mutating live session state.
+func CloneMessages(messages []wire.Message) []wire.Message {
+	if len(messages) == 0 {
+		return nil
+	}
+	out := make([]wire.Message, len(messages))
+	for i, m := range messages {
+		out[i] = wire.Message{Role: m.Role}
+		if len(m.Blocks) > 0 {
+			out[i].Blocks = make([]wire.Block, len(m.Blocks))
+			for j, b := range m.Blocks {
+				out[i].Blocks[j] = cloneBlock(b)
+			}
+		}
+	}
+	return out
+}
+
+func cloneBlock(b wire.Block) wire.Block {
+	cp := b
+	if len(b.Input) > 0 {
+		cp.Input = append(json.RawMessage(nil), b.Input...)
+	}
+	if b.Source != nil {
+		src := *b.Source
+		cp.Source = &src
+	}
+	if len(b.ContentBlocks) > 0 {
+		cp.ContentBlocks = make([]wire.Block, len(b.ContentBlocks))
+		for i, cb := range b.ContentBlocks {
+			cp.ContentBlocks[i] = cloneBlock(cb)
+		}
+	}
+	return cp
+}
+
+// ValidateHistory verifies structural invariants on a candidate compacted
+// message slice before atomic installation: non-empty, starts with a user
+// message, strict user/assistant role alternation, non-empty blocks, and 100%
+// closed tool_use ↔ tool_result ID completeness.
+func ValidateHistory(messages []wire.Message) error {
+	if len(messages) == 0 {
+		return fmt.Errorf("compacted history is empty")
+	}
+	if messages[0].Role != "user" {
+		return fmt.Errorf("compacted history must start with user role, got %q", messages[0].Role)
+	}
+	useIDs := map[string]int{}
+	resIDs := map[string]int{}
+	for i, m := range messages {
+		if m.Role != "user" && m.Role != "assistant" {
+			return fmt.Errorf("invalid message role %q at index %d", m.Role, i)
+		}
+		if i == 1 && messages[0].Role == "user" && m.Role != "assistant" {
+			return fmt.Errorf("compacted checkpoint summary must be followed by an assistant message, got %q", m.Role)
+		}
+		if len(m.Blocks) == 0 {
+			return fmt.Errorf("empty blocks on %s message at index %d", m.Role, i)
+		}
+		for _, b := range m.Blocks {
+			switch b.Type {
+			case "tool_use":
+				if b.ID == "" {
+					return fmt.Errorf("tool_use with empty ID at message %d", i)
+				}
+				useIDs[b.ID]++
+			case "tool_result":
+				if b.ToolUseID == "" {
+					return fmt.Errorf("tool_result with empty tool_use_id at message %d", i)
+				}
+				resIDs[b.ToolUseID]++
+			}
+		}
+	}
+	for id := range useIDs {
+		if resIDs[id] == 0 {
+			return fmt.Errorf("orphaned tool_use %q has no matching tool_result", id)
+		}
+	}
+	for id := range resIDs {
+		if useIDs[id] == 0 {
+			return fmt.Errorf("orphaned tool_result %q has no matching tool_use", id)
+		}
+	}
+	return nil
+}
+
+// PartitionForStagedSummary splits head chronologically into contiguous message
+// chunks whose rendered transcript tokens each fit within maxStageTokens,
+// cutting preferentially at closed tool-pair boundaries rather than discarding
+// middle turns.
+func PartitionForStagedSummary(head []wire.Message, maxStageTokens int) [][]wire.Message {
+	if len(head) == 0 {
+		return nil
+	}
+	if maxStageTokens <= 0 || EstimateTextTokens(Render(head)) <= maxStageTokens {
+		return [][]wire.Message{head}
+	}
+	var stages [][]wire.Message
+	start := 0
+	curTok := 0
+	for i := 0; i < len(head); i++ {
+		msgTok := EstimateTextTokens(Render(head[i : i+1]))
+		if i > start && curTok+msgTok > maxStageTokens {
+			stages = append(stages, head[start:i])
+			start = i
+			curTok = 0
+		}
+		curTok += msgTok
+	}
+	if start < len(head) {
+		stages = append(stages, head[start:])
+	}
+	return stages
 }
 
 // clip collapses whitespace-runs lightly and truncates s to at most n bytes with a

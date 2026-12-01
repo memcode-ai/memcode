@@ -57,16 +57,26 @@ func (s *appState) statusRow() ui.Widget {
 		}
 		meta += " · esc to interrupt)"
 		label := "Thinking…"
-		if s.turnResearch || s.w.sess.Researching() {
+		compacting := false
+		if cs := s.w.sess.CompactionState(); cs.Phase == runtime.CompactionRunning {
+			compacting = true
+			if cs.TotalStages > 1 {
+				label = fmt.Sprintf("Compacting context (%d/%d)…", cs.Stage, cs.TotalStages)
+			} else {
+				label = "Compacting context…"
+			}
+		} else if s.turnResearch || s.w.sess.Researching() {
 			label = "Researching…"
 		} else if s.w.sess.Planning() {
 			label = "Planning…"
 		}
 		if s.w.sess.StreamIdle() >= 2*time.Minute {
-			switch label {
-			case "Researching…":
+			switch {
+			case compacting:
+				label = "Still compacting context…"
+			case label == "Researching…":
 				label = "Still researching…"
-			case "Planning…":
+			case label == "Planning…":
 				label = "Still planning…"
 			default:
 				label = "Still thinking…"

@@ -142,6 +142,8 @@ func buildSteerNote(steers []string) string {
 // synthesizePlan) — never by the research model just because it stopped calling
 // tools.
 func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.Message) (iterations int, completed bool, err error) {
+	s.turnRunning.Store(true)
+	defer s.turnRunning.Store(false)
 	committedOut := 0       // output tokens from completed model calls this turn (live ↓ counter)
 	s.turn = newTurnState() // fresh per-turn loop state (heal/stall rounds, gather, editedPaths, servedLine, interrupted)
 	s.planCtl.BeginTurn()   // a presented plan goes back to Researching — no plan rendered YET this turn
@@ -1126,9 +1128,30 @@ func (s *Session) completeManaged(
 	suppressText bool,
 	safeBoundary bool,
 ) (wire.Response, error) {
+	seqBefore := s.compactionSeq.Load()
 	proj, err := s.prepareRequestContext(ctx, purpose, &req, messages, safeBoundary)
 	if err != nil {
 		return wire.Response{}, err
+	}
+	// If compaction ran while preparing this call and the user submitted a steer
+	// during the compaction window, fold it in right now so it lands on this call
+	// rather than waiting another tool round-trip.
+	if messages != nil && s.compactionSeq.Load() != seqBefore && s.steerDrain != nil {
+		if steers := s.steerDrain(); len(steers) > 0 {
+			s.recordSteerConstraint(steers)
+			note := buildSteerNote(steers)
+			if n := len(*messages); n > 0 && (*messages)[n-1].Role == "user" {
+				(*messages)[n-1].Blocks = append((*messages)[n-1].Blocks, wire.Block{Type: "text", Text: note})
+			} else {
+				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
+			}
+			s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into this task"))
+			for _, st := range steers {
+				s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
+			}
+			req.Messages = *messages
+			proj = s.ProjectRequestUsage(ctx, purpose, req)
+		}
 	}
 	resp, err := s.complete(ctx, purpose, req, committedOut, suppressText)
 	if err == nil && resp.TotalInput() > 0 {

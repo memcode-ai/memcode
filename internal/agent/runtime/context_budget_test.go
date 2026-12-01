@@ -491,3 +491,239 @@ func TestProviderContextOverflowFallbackAndNoCacheDoubleCount(t *testing.T) {
 		t.Fatalf("Tokens() double-counted cache: totIn=%d != uncached(%d)+cr(%d)+cw(%d)", totIn, uncached, cr, cw)
 	}
 }
+
+// 11. Staged summarization preserves middle landmarks without lossy middle clipping
+// when the compactor window is smaller than the accumulated transcript.
+func TestStagedSummarizationPreservesMiddleLandmarksAcrossStages(t *testing.T) {
+	ctx := context.Background()
+	st := openTestStore(t)
+	root := t.TempDir()
+
+	var stagePrompts []string
+	prov := &funcProvider{fn: func(_ context.Context, r wire.Request) (wire.Response, error) {
+		if r.Mode == "compact" {
+			txt := r.Messages[0].Blocks[0].Text
+			stagePrompts = append(stagePrompts, txt)
+			// Carry forward any landmarks seen in this stage or prior checkpoint summary.
+			var seen []string
+			for _, lm := range []string{"EARLY_LANDMARK_ALPHA", "MIDDLE_LANDMARK_BETA", "LATE_LANDMARK_GAMMA"} {
+				if strings.Contains(txt, lm) {
+					seen = append(seen, lm)
+				}
+			}
+			return wire.Response{
+				StopReason: "end_turn",
+				Blocks:     []wire.Block{{Type: "text", Text: "Checkpoint carrying: " + strings.Join(seen, ", ")}},
+			}, nil
+		}
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "ok"}}}, nil
+	}}
+
+	s := newSess(st, prov, root, "opus", permissions.ModeAuto, io.Discard)
+	s.sessionID = "sess_staged"
+	s.SetPin("opus", 200_000)
+	pol := DefaultContextPolicy()
+	pol.CompactorWindow = 6_000 // small compactor budget forces multi-stage summarization!
+	s.SetContextPolicy(pol)
+
+	var msgs []wire.Message
+	for i := 0; i < 12; i++ {
+		landmark := fmt.Sprintf("turn_%d", i)
+		switch i {
+		case 0:
+			landmark = "EARLY_LANDMARK_ALPHA"
+		case 5:
+			landmark = "MIDDLE_LANDMARK_BETA" // middle turn that lossy clipping would drop!
+		case 9:
+			landmark = "LATE_LANDMARK_GAMMA"
+		}
+		msgs = append(msgs,
+			wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: landmark + " " + strings.Repeat("detailed architectural context ", 45)}}},
+			wire.Message{Role: "assistant", Blocks: []wire.Block{{Type: "text", Text: strings.Repeat("verified module decision ", 45)}}},
+		)
+	}
+
+	line, ok := s.compactMessages(ctx, &msgs, 2, true)
+	if !ok {
+		t.Fatalf("staged compaction failed: %s", line)
+	}
+	if len(stagePrompts) < 2 {
+		t.Fatalf("expected multi-stage summarization (>=2 stages), got %d", len(stagePrompts))
+	}
+	// Verify before/after ctx% reporting and that ALL THREE landmarks (including middle!) survived.
+	if !strings.Contains(line, "stages") || !strings.Contains(line, "% ctx") {
+		t.Fatalf("completion line missing stage count or before/after ctx%%: %q", line)
+	}
+	compactedBody := msgs[0].Blocks[0].Text
+	for _, lm := range []string{"EARLY_LANDMARK_ALPHA", "MIDDLE_LANDMARK_BETA", "LATE_LANDMARK_GAMMA"} {
+		if !strings.Contains(compactedBody, lm) {
+			t.Fatalf("staged compaction lost %q:\n%s", lm, compactedBody)
+		}
+	}
+}
+
+type nativeTestProvider struct {
+	nativeSummary string
+	supported     bool
+	err           error
+	fallbackCalls int
+}
+
+func (p *nativeTestProvider) Complete(_ context.Context, _ wire.Request) (wire.Response, error) {
+	p.fallbackCalls++
+	return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "Fallback handoff summary."}}}, nil
+}
+
+func (p *nativeTestProvider) CompactHistory(_ context.Context, _ string, _ []wire.Message) (string, bool, error) {
+	return p.nativeSummary, p.supported, p.err
+}
+
+// 12. Lifecycle state, cancellation/failure rollback, concurrent foreground guard, and NativeCompactor fallback.
+func TestCompactionLifecycleRollbackConcurrencyAndNativeStrategy(t *testing.T) {
+	st := openTestStore(t)
+	root := t.TempDir()
+
+	// Part A: Cancellation mid-compaction leaves original history 100% untouched.
+	cctx, cancel := context.WithCancel(context.Background())
+	sawRunning := false
+	var sCancel *Session
+	provCancel := &funcProvider{fn: func(_ context.Context, r wire.Request) (wire.Response, error) {
+		if r.Mode == "compact" {
+			sawRunning = sCancel.Compacting() && sCancel.CompactionState().Phase == CompactionRunning
+			cancel()
+			return wire.Response{}, context.Canceled
+		}
+		return wire.Response{}, nil
+	}}
+	sCancel = newSess(st, provCancel, root, "sonnet", permissions.ModeAuto, io.Discard)
+	sCancel.SetPin("sonnet", 100_000)
+	orig := buildTurnsWithPayload(5, 500)
+	snapshot := compaction.CloneMessages(orig)
+
+	line, ok := sCancel.compactMessages(cctx, &orig, 2, true)
+	if ok || !sawRunning || sCancel.CompactionState().Phase != CompactionCancelled {
+		t.Fatalf("expected cancelled lifecycle; ok=%v sawRunning=%v state=%+v line=%q", ok, sawRunning, sCancel.CompactionState(), line)
+	}
+	if len(orig) != len(snapshot) || orig[0].Blocks[0].Text != snapshot[0].Blocks[0].Text {
+		t.Fatal("cancelled compaction mutated original messages")
+	}
+
+	// Part B: Provider error / empty summary rolls back cleanly without mutating history,
+	// and manual Compact() refuses while a foreground turn is running.
+	provFail := &funcProvider{fn: func(_ context.Context, _ wire.Request) (wire.Response, error) {
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "   "}}}, nil
+	}}
+	sFail := newSess(st, provFail, root, "sonnet", permissions.ModeAuto, io.Discard)
+	msgsFail := buildTurnsWithPayload(5, 500)
+	if _, ok := sFail.compactMessages(context.Background(), &msgsFail, 2, true); ok || sFail.CompactionState().Phase != CompactionFailed {
+		t.Fatalf("empty summary must fail cleanly and leave history untouched; state=%+v", sFail.CompactionState())
+	}
+	if len(msgsFail) != len(snapshot) {
+		t.Fatal("failed compaction mutated messages")
+	}
+	sFail.turnRunning.Store(true)
+	if msg := sFail.Compact(context.Background(), &ChatState{messages: msgsFail}); !strings.Contains(msg, "busy") {
+		t.Fatalf("Compact during active foreground turn must refuse, got %q", msg)
+	}
+	sFail.turnRunning.Store(false)
+
+	// Part C: NativeCompactor fast-path used when supported, and falls back to universal
+	// staged summarizer when unsupported or errored.
+	np := &nativeTestProvider{nativeSummary: "Server-native compacted summary.", supported: true}
+	sNat := newSess(st, np, root, "opus", permissions.ModeAuto, io.Discard)
+	msgsNat := buildTurnsWithPayload(5, 500)
+	if _, ok := sNat.compactMessages(context.Background(), &msgsNat, 2, true); !ok || np.fallbackCalls != 0 || !strings.Contains(msgsNat[0].Blocks[0].Text, "Server-native") {
+		t.Fatalf("expected native compaction without fallback; calls=%d", np.fallbackCalls)
+	}
+
+	npFallback := &nativeTestProvider{supported: false}
+	sFb := newSess(st, npFallback, root, "opus", permissions.ModeAuto, io.Discard)
+	msgsFb := buildTurnsWithPayload(5, 500)
+	if _, ok := sFb.compactMessages(context.Background(), &msgsFb, 2, true); !ok || npFallback.fallbackCalls != 1 || !strings.Contains(msgsFb[0].Blocks[0].Text, "Fallback handoff") {
+		t.Fatalf("expected seamless fallback when native unsupported; calls=%d", npFallback.fallbackCalls)
+	}
+}
+
+// 13. Artifact persistence audit: 0700/0600 permissions, resume-safe non-colliding IDs,
+// structured ContentBlocks preservation, and retaining inline payload on write failure.
+func TestArtifactPersistencePermissionsResumeStructuredAndFailureRetention(t *testing.T) {
+	st := openTestStore(t)
+	root := t.TempDir()
+
+	s1 := newSess(st, &captureProvider{}, root, "sonnet", permissions.ModeAuto, io.Discard)
+	s1.sessionID = "sess_audit"
+
+	// 1. Spill report & tool artifact in session 1; verify 0700 dirs and 0600 files.
+	rep1 := s1.spillReport("agent", strings.Repeat("first agent report\n", 1200))
+	pRep1 := compaction.ExtractArtifactPath(rep1)
+	pArt1 := s1.saveToolArtifact("bash", "u1", "first bash effectful output")
+	if pRep1 == "" || pArt1 == "" {
+		t.Fatalf("expected valid paths: rep=%q art=%q", pRep1, pArt1)
+	}
+	for _, fp := range []string{pRep1, pArt1} {
+		fi, err := os.Stat(fp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("artifact %s perm = %o, want 0600", fp, perm)
+		}
+		di, err := os.Stat(filepath.Dir(fp))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dperm := di.Mode().Perm(); dperm != 0o700 {
+			t.Errorf("artifact dir %s perm = %o, want 0700", filepath.Dir(fp), dperm)
+		}
+	}
+
+	// 2. Simulate session resume (fresh *Session with same root + sessionID): must NOT
+	// overwrite 001-* and must index both 001-* and new 002-* artifacts!
+	s2 := newSess(st, &captureProvider{}, root, "sonnet", permissions.ModeAuto, io.Discard)
+	s2.sessionID = "sess_audit"
+	rep2 := s2.spillReport("agent", strings.Repeat("second resumed agent report\n", 1200))
+	pRep2 := compaction.ExtractArtifactPath(rep2)
+	pArt2 := s2.saveToolArtifact("bash", "u2", "second resumed bash output")
+	if pRep2 == pRep1 || pArt2 == pArt1 {
+		t.Fatalf("resumed session collided with prior paths: %q vs %q, %q vs %q", pRep1, pRep2, pArt1, pArt2)
+	}
+	if b1, err := os.ReadFile(pArt1); err != nil || string(b1) != "first bash effectful output" {
+		t.Fatalf("prior artifact 001 was overwritten on resume: %q (%v)", b1, err)
+	}
+	env := s2.operationalStateEnvelope()
+	if !strings.Contains(env, filepath.Base(pArt1)) || !strings.Contains(env, filepath.Base(pArt2)) {
+		t.Fatalf("resumed operationalStateEnvelope missing prior or new artifacts:\n%s", env)
+	}
+
+	// 3. Structured ContentBlocks (image screenshot) persisted losslessly to .blocks.json.
+	img := wire.ImageBlock("image/png", []byte("fake-png-bytes"))
+	msgs := []wire.Message{
+		{Role: "assistant", Blocks: []wire.Block{{Type: "tool_use", ID: "shot1", Name: "browser_screenshot", Input: json.RawMessage(`{}`)}}},
+		{Role: "user", Blocks: []wire.Block{{Type: "tool_result", ToolUseID: "shot1", ContentBlocks: []wire.Block{img}}}},
+	}
+	if n := compaction.EvictStaleToolResultsOpts(msgs, 0, s2.evictOpts()); n != 1 {
+		t.Fatalf("expected structured screenshot eviction to succeed once persisted, got %d", n)
+	}
+	structPath := compaction.ExtractArtifactPath(msgs[1].Blocks[0].Content)
+	if !strings.HasSuffix(structPath, ".blocks.json") {
+		t.Fatalf("expected .blocks.json artifact path, got %q", structPath)
+	}
+	rawJSON, err := os.ReadFile(structPath)
+	if err != nil || !strings.Contains(string(rawJSON), "image/png") {
+		t.Fatalf("persisted .blocks.json missing structured media payload: %v %s", err, rawJSON)
+	}
+
+	// 4. Failure handling: when no session storage is available (sessionID == ""),
+	// eviction MUST NOT discard the only recoverable copy of an effectful tool result!
+	sNoDisk := newSess(st, &captureProvider{}, "", "sonnet", permissions.ModeAuto, io.Discard)
+	unsavedMsgs := []wire.Message{
+		{Role: "assistant", Blocks: []wire.Block{{Type: "tool_use", ID: "eff1", Name: "bash", Input: json.RawMessage(`{"command":"./deploy.sh"}`)}}},
+		{Role: "user", Blocks: []wire.Block{{Type: "tool_result", ToolUseID: "eff1", Content: "critical irreplaceable deploy token receipt"}}},
+	}
+	if n := compaction.EvictStaleToolResultsOpts(unsavedMsgs, 0, sNoDisk.evictOpts()); n != 0 {
+		t.Fatalf("must not evict effectful tool output when artifact persistence fails, evicted=%d", n)
+	}
+	if unsavedMsgs[1].Blocks[0].Content != "critical irreplaceable deploy token receipt" {
+		t.Fatalf("irreplaceable output was corrupted: %q", unsavedMsgs[1].Blocks[0].Content)
+	}
+}

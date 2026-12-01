@@ -41,11 +41,149 @@ const (
 	// compactTimeout bounds the summarizer call — a long history can be a big
 	// prompt, but compaction must never hang a turn; on timeout we degrade to the
 	// full history (today's behaviour).
-	compactTimeout = 90 * time.Second
-	// compactMaxTokens caps the summary length — generous enough to retain
-	// architectural decisions and completed work without becoming a raw transcript.
-	compactMaxTokens = 3072
+	// compactTimeout bounds the summarizer pass(es) — staged compaction across a
+	// multi-hour transcript can take multiple calls, while still bounding hangs.
+	compactTimeout = 180 * time.Second
+	// compactMaxTokens gives the primary model room for reasoning + a thorough
+	// structured handoff checkpoint on complex multi-hour tasks.
+	compactMaxTokens = 12288
+	// maxCompactionStages bounds multi-stage chronological summarization when
+	// head exceeds a smaller compactor window.
+	maxCompactionStages = 6
 )
+
+// CompactionPhase names the first-class lifecycle state of context compaction.
+type CompactionPhase string
+
+const (
+	CompactionIdle      CompactionPhase = ""
+	CompactionRunning   CompactionPhase = "running"
+	CompactionCompleted CompactionPhase = "completed"
+	CompactionCancelled CompactionPhase = "cancelled"
+	CompactionFailed    CompactionPhase = "failed"
+)
+
+// CompactionStatus describes live or most-recent context compaction progress.
+type CompactionStatus struct {
+	Phase        CompactionPhase
+	Stage        int
+	TotalStages  int
+	BeforeTokens int
+	AfterTokens  int
+	BeforePct    int
+	AfterPct     int
+}
+
+// CompactionState returns a thread-safe snapshot of the session's compaction lifecycle.
+func (s *Session) CompactionState() CompactionStatus {
+	if s == nil {
+		return CompactionStatus{}
+	}
+	s.dispMu.Lock()
+	st := s.compactionStatus
+	s.dispMu.Unlock()
+	return st
+}
+
+// Compacting reports whether a context compaction pass is actively running.
+func (s *Session) Compacting() bool {
+	return s.CompactionState().Phase == CompactionRunning
+}
+
+// SetCompactionStateForTest sets the session's compaction status in UI tests.
+func (s *Session) SetCompactionStateForTest(st CompactionStatus) { s.setCompactionStatus(st) }
+
+func (s *Session) setCompactionStatus(st CompactionStatus) {
+	s.dispMu.Lock()
+	s.compactionStatus = st
+	s.dispMu.Unlock()
+}
+
+// NativeCompactor is an optional capability a direct single-vendor provider can
+// implement when server-side compaction (e.g. Anthropic compact-2026-09-04 or
+// OpenAI /responses/compact) is available and portable for the session. Never
+// assumed present on subscriptions, gateways, or compatible endpoints.
+type NativeCompactor interface {
+	CompactHistory(ctx context.Context, model string, head []wire.Message) (summary string, supported bool, err error)
+}
+
+// CompactionStrategy distills head messages into a checkpoint summary under the
+// single Session compaction orchestrator.
+type CompactionStrategy interface {
+	Summarize(ctx context.Context, s *Session, head []wire.Message) (summary string, stages int, err error)
+}
+
+// SetCompactionStrategy overrides the compaction strategy (for testing or custom
+// provider adapters) while keeping the single Session orchestrator.
+func (s *Session) SetCompactionStrategy(strat CompactionStrategy) {
+	s.compactStrategy = strat
+}
+
+type stagedCheckpointStrategy struct{}
+
+func (stagedCheckpointStrategy) Summarize(ctx context.Context, s *Session, head []wire.Message) (string, int, error) {
+	// Optional provider-native fast path when explicitly supported by the provider
+	// and head fits in one window; falls back cleanly to universal staged handoff.
+	if nc, ok := s.prov.(NativeCompactor); ok {
+		model, _, win := s.resolveTargetWindow(ctx, llm.Compact)
+		if win <= 0 || compaction.EstimateTokens(head) <= win*75/100 {
+			if sum, supported, err := nc.CompactHistory(ctx, model, head); supported && err == nil && strings.TrimSpace(sum) != "" {
+				return strings.TrimSpace(sum), 1, nil
+			}
+		}
+	}
+
+	// Stage budget reserves room for rolling prior-stage summary + doctrine + output.
+	stageTokBudget := max(s.compactorInputBudget(ctx)*75/100, 768)
+	chunks := compaction.PartitionForStagedSummary(head, stageTokBudget)
+	if len(chunks) > maxCompactionStages {
+		// Coalesce into maxCompactionStages contiguous chronological slices so a
+		// pathological transcript cannot issue unbounded sequential LLM calls.
+		merged := make([][]wire.Message, 0, maxCompactionStages)
+		per := (len(chunks) + maxCompactionStages - 1) / maxCompactionStages
+		for i := 0; i < len(chunks); i += per {
+			end := min(i+per, len(chunks))
+			var group []wire.Message
+			for _, c := range chunks[i:end] {
+				group = append(group, c...)
+			}
+			merged = append(merged, group)
+		}
+		chunks = merged
+	}
+
+	rolling := ""
+	total := max(len(chunks), 1)
+	for idx, chunk := range chunks {
+		if err := ctx.Err(); err != nil {
+			return "", idx, err
+		}
+		cur := s.CompactionState()
+		cur.Phase = CompactionRunning
+		cur.Stage = idx + 1
+		cur.TotalStages = total
+		s.setCompactionStatus(cur)
+
+		req := s.buildStageCompactionRequest(ctx, rolling, chunk)
+		resp, err := s.sideComplete(ctx, llm.Compact, req)
+		if err != nil {
+			return "", idx + 1, err
+		}
+		stepSum := strings.TrimSpace(resp.Text())
+		if stepSum == "" {
+			return "", idx + 1, fmt.Errorf("compactor returned empty summary at stage %d/%d", idx+1, total)
+		}
+		rolling = stepSum
+	}
+	return rolling, total, nil
+}
+
+func (s *Session) activeCompactionStrategy() CompactionStrategy {
+	if s.compactStrategy != nil {
+		return s.compactStrategy
+	}
+	return stagedCheckpointStrategy{}
+}
 
 // keepToolResults is how many of the most recent tool_result outputs stay
 // verbatim when eviction runs, SCALED to the active budget: roughly one kept
@@ -249,6 +387,9 @@ func (s *Session) compactIfNeeded(ctx context.Context, st *ChatState) {
 // Compact is the manual /compact entry point: force a compaction now and return a
 // one-line result for the front-end to print (success line, or why it was a no-op).
 func (s *Session) Compact(ctx context.Context, st *ChatState) string {
+	if s.turnRunning.Load() {
+		return "busy — wait for the current turn to finish before compacting."
+	}
 	s.lastCompactAfter = 0 // the user asked — reset the back-off baseline
 	s.lastCompactProjected = 0
 	line, ok := s.compact(ctx, st, true)
@@ -332,51 +473,133 @@ func (s *Session) executeCompaction(
 	manual bool,
 	intraTurn bool,
 ) (string, bool) {
-	before := compaction.EstimateTokens(*messages)
-	// Persist live non-read_file tool outputs in head to disk before summarizing so
-	// effectful tools never have to be re-run to inspect earlier results.
-	s.persistHeadToolResults(head)
+	s.compactMu.Lock()
+	defer s.compactMu.Unlock()
+
+	if err := ctx.Err(); err != nil {
+		s.setCompactionStatus(CompactionStatus{Phase: CompactionCancelled})
+		return "compaction cancelled.", false
+	}
+
+	// Work strictly on deep-cloned slices so *messages is NEVER mutated in-flight;
+	// on cancellation, provider error, or validation failure the caller's original
+	// recoverable history remains 100% intact with zero replayed effects.
+	headCopy := compaction.CloneMessages(head)
+	tailCopy := compaction.CloneMessages(tail)
+
+	win := s.ContextWindow()
+	beforeRaw := compaction.EstimateTokens(*messages)
+	beforeCtx := max(s.ContextTokens(), beforeRaw)
+	beforePct := 0
+	if win > 0 {
+		beforePct = beforeCtx * 100 / win
+	}
+
+	s.setCompactionStatus(CompactionStatus{
+		Phase:        CompactionRunning,
+		Stage:        1,
+		TotalStages:  1,
+		BeforeTokens: beforeCtx,
+		BeforePct:    beforePct,
+	})
+
+	// Persist live non-read_file tool outputs (text + structured ContentBlocks) in
+	// headCopy to immutable 0600 artifacts on disk before summarizing.
+	s.persistHeadToolResults(headCopy)
 
 	cctx, cancel := context.WithTimeout(ctx, compactTimeout)
 	defer cancel()
-	compactReq := s.buildBoundedCompactionRequest(cctx, head)
-	resp, err := s.sideComplete(cctx, llm.Compact, compactReq)
+
+	summary, stages, err := s.activeCompactionStrategy().Summarize(cctx, s, headCopy)
 	if err != nil {
 		if ctx.Err() != nil {
+			s.setCompactionStatus(CompactionStatus{
+				Phase: CompactionCancelled, BeforeTokens: beforeCtx, BeforePct: beforePct,
+			})
 			return "compaction cancelled.", false
 		}
+		s.setCompactionStatus(CompactionStatus{
+			Phase: CompactionFailed, BeforeTokens: beforeCtx, BeforePct: beforePct,
+		})
 		return "compaction failed (keeping full history): " + err.Error(), false
 	}
-	summary := strings.TrimSpace(resp.Text())
+	summary = strings.TrimSpace(summary)
 	if summary == "" {
+		s.setCompactionStatus(CompactionStatus{
+			Phase: CompactionFailed, BeforeTokens: beforeCtx, BeforePct: beforePct,
+		})
 		return "compaction produced no summary — leaving history as-is.", false
 	}
 
 	stateBlock := s.operationalStateEnvelope()
-	*messages = newCompactedHistoryWithState(summary, stateBlock, tail)
-	after := compaction.EstimateTokens(*messages)
+	candidate := newCompactedHistoryWithState(summary, stateBlock, tailCopy)
+	if vErr := compaction.ValidateHistory(candidate); vErr != nil {
+		s.setCompactionStatus(CompactionStatus{
+			Phase: CompactionFailed, BeforeTokens: beforeCtx, BeforePct: beforePct,
+		})
+		return "compaction validation failed (keeping full history): " + vErr.Error(), false
+	}
+	if ctx.Err() != nil {
+		s.setCompactionStatus(CompactionStatus{
+			Phase: CompactionCancelled, BeforeTokens: beforeCtx, BeforePct: beforePct,
+		})
+		return "compaction cancelled.", false
+	}
+
+	// Atomic installation of validated compacted history.
+	*messages = candidate
+	s.compactionSeq.Add(1)
+
+	afterRaw := compaction.EstimateTokens(*messages)
 	s.invalidateBudgetAnchor()
 	s.refreshLiveProjection(*messages)
+	afterCtx := max(s.ContextTokens(), afterRaw)
+	afterPct := 0
+	if win > 0 {
+		afterPct = afterCtx * 100 / win
+	}
+
+	s.setCompactionStatus(CompactionStatus{
+		Phase:        CompactionCompleted,
+		Stage:        stages,
+		TotalStages:  stages,
+		BeforeTokens: beforeCtx,
+		AfterTokens:  afterCtx,
+		BeforePct:    beforePct,
+		AfterPct:     afterPct,
+	})
 
 	s.lastCompactSummary = summary
-	s.lastCompactAfter = after
-	s.lastCompactProjected = s.ContextTokens()
+	s.lastCompactAfter = afterRaw
+	s.lastCompactProjected = afterCtx
 	s.logCompaction(summary)
 	s.emit(ctx, events.KindContextCompacted, map[string]any{
-		"raw_history_tokens":       before,
+		"raw_history_tokens":       beforeRaw,
 		"summary_tokens":           estimateTokens(len(summary)),
 		"compacted_turns":          unitCount,
-		"context_after_compaction": after,
+		"stages":                   stages,
+		"context_before_tokens":    beforeCtx,
+		"context_after_compaction": afterRaw,
+		"before_pct":               beforePct,
+		"after_pct":                afterPct,
 		"intra_turn":               intraTurn,
-		"ineffective":              after > s.compactBudget(),
+		"ineffective":              afterRaw > s.compactBudget(),
 		"manual":                   manual,
 	})
 	unitLabel := "turn(s)"
 	if intraTurn {
 		unitLabel = "step(s)"
 	}
-	return fmt.Sprintf("⊙ compacted context — summarized %d earlier %s (≈%s → ≈%s tokens)",
-		max(unitCount, 1), unitLabel, kTokens(before), kTokens(after)), true
+	stageNote := ""
+	if stages > 1 {
+		stageNote = fmt.Sprintf(", %d stages", stages)
+	}
+	pctNote := ""
+	if win > 0 && beforePct > 0 {
+		pctNote = fmt.Sprintf(" · %d%% → %d%% ctx", beforePct, afterPct)
+	}
+	return fmt.Sprintf("⊙ compacted context — summarized %d earlier %s%s (≈%s → ≈%s tokens%s)",
+		max(unitCount, 1), unitLabel, stageNote, kTokens(beforeCtx), kTokens(afterCtx), pctNote), true
 }
 
 const compactedMarker = "[Earlier conversation compacted to the summary below to save context. " +

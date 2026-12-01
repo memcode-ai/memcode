@@ -2,9 +2,13 @@ package runtime
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
@@ -169,6 +173,10 @@ type spilledArtifact struct {
 func (s *Session) recordSpilledArtifact(path, kind string, nBytes int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recordSpilledArtifactLocked(path, kind, nBytes)
+}
+
+func (s *Session) recordSpilledArtifactLocked(path, kind string, nBytes int) {
 	for _, a := range s.spilledArtifacts {
 		if a.Path == path {
 			return
@@ -177,6 +185,109 @@ func (s *Session) recordSpilledArtifact(path, kind string, nBytes int) {
 	s.spilledArtifacts = append(s.spilledArtifacts, spilledArtifact{
 		Path: path, Kind: kind, Bytes: nBytes,
 	})
+}
+
+// ensureArtifactIndexLocked scans existing <sessionDir>/reports and /artifacts
+// once per sessionID so resumed sessions never collide with or overwrite prior
+// turns' persisted artifacts, and reloads existing references into memory.
+// Caller must hold s.mu.
+func (s *Session) ensureArtifactIndexLocked() {
+	if s.sessionID == "" || s.root == "" || s.artifactInitSession == s.sessionID {
+		return
+	}
+	s.artifactInitSession = s.sessionID
+	sessBase := filepath.Join(statedir.For(s.root), "sessions", s.sessionID)
+	scan := func(sub string, counter *int) {
+		dir := filepath.Join(sessBase, sub)
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, ent := range entries {
+			if ent.IsDir() || strings.HasPrefix(ent.Name(), ".") {
+				continue
+			}
+			name := ent.Name()
+			if dash := strings.IndexByte(name, '-'); dash > 0 {
+				if seq, err := strconv.Atoi(name[:dash]); err == nil && seq > *counter {
+					*counter = seq
+				}
+			}
+			full := filepath.Join(dir, name)
+			if info, err := ent.Info(); err == nil {
+				s.recordSpilledArtifactLocked(full, sub, int(info.Size()))
+			}
+		}
+	}
+	scan("reports", &s.metrics.reportsSpilled)
+	scan("artifacts", &s.metrics.artifactsSpilled)
+}
+
+// writeImmutableSessionFile writes data to an owner-only (0600) file inside an
+// owner-only (0700) directory via temp-file + hard-link so existing files are
+// never overwritten and readers never observe partial writes. On a filename
+// collision, a random 4-byte suffix is inserted before the file extension.
+func writeImmutableSessionFile(dir, baseName string, data []byte) (string, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	_ = os.Chmod(dir, 0o700)
+
+	tmp, err := os.CreateTemp(dir, ".tmp-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	defer func() { _ = os.Remove(tmpPath) }()
+
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		return "", err
+	}
+
+	target := filepath.Join(dir, baseName)
+	if err := os.Link(tmpPath, target); err == nil {
+		return target, nil
+	} else if !os.IsExist(err) {
+		return "", err
+	}
+
+	ext := filepath.Ext(baseName)
+	stem := strings.TrimSuffix(baseName, ext)
+	for range 8 {
+		var rnd [4]byte
+		_, _ = rand.Read(rnd[:])
+		cand := filepath.Join(dir, fmt.Sprintf("%s-%s%s", stem, hex.EncodeToString(rnd[:]), ext))
+		if err := os.Link(tmpPath, cand); err == nil {
+			return cand, nil
+		} else if !os.IsExist(err) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("failed to allocate collision-free artifact path in %s", dir)
+}
+
+func (s *Session) nextArtifactSeq(isReport bool) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.ensureArtifactIndexLocked()
+	if isReport {
+		s.metrics.reportsSpilled++
+		return s.metrics.reportsSpilled
+	}
+	s.metrics.artifactsSpilled++
+	return s.metrics.artifactsSpilled
 }
 
 func (s *Session) recordSteerConstraint(steers []string) {
@@ -194,9 +305,9 @@ func (s *Session) recordSteerConstraint(steers []string) {
 }
 
 // saveToolArtifact persists a non-read_file tool result verbatim under
-// <sessionDir>/artifacts/ before eviction or compaction drops it from raw
-// context, returning its absolute path on disk so effectful tools never have
-// to be re-executed merely to inspect earlier output.
+// <sessionDir>/artifacts/ (mode 0700/0600, immutable) before eviction or
+// compaction drops it from raw context, returning its absolute path on disk so
+// effectful tools never have to be re-executed merely to inspect earlier output.
 func (s *Session) saveToolArtifact(toolName, _ string, content string) string {
 	if s.sessionID == "" || s.root == "" || strings.TrimSpace(content) == "" {
 		return ""
@@ -205,37 +316,78 @@ func (s *Session) saveToolArtifact(toolName, _ string, content string) string {
 		return existing
 	}
 	dir := filepath.Join(statedir.For(s.root), "sessions", s.sessionID, "artifacts")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return ""
-	}
-	s.mu.Lock()
-	s.metrics.artifactsSpilled++
-	seq := s.metrics.artifactsSpilled
-	s.mu.Unlock()
-
+	seq := s.nextArtifactSeq(false)
 	kind := toolName
 	if kind == "" {
 		kind = "tool"
 	}
 	name := fmt.Sprintf("%03d-%s.txt", seq, sanitizeReportKind(kind))
-	fullPath := filepath.Join(dir, name)
-	if err := os.WriteFile(fullPath, []byte(content), 0o644); err != nil {
+	fullPath, err := writeImmutableSessionFile(dir, name, []byte(content))
+	if err != nil {
 		return ""
 	}
 	s.recordSpilledArtifact(fullPath, kind, len(content))
 	return fullPath
 }
 
+type persistedStructuredToolResult struct {
+	ToolName      string       `json:"tool_name"`
+	ToolUseID     string       `json:"tool_use_id"`
+	IsError       bool         `json:"is_error,omitempty"`
+	Content       string       `json:"content,omitempty"`
+	ContentBlocks []wire.Block `json:"content_blocks,omitempty"`
+}
+
+// saveStructuredToolArtifact preserves both flat text and structured ContentBlocks
+// (images, PDFs, multi-part MCP results) as an immutable owner-only snapshot.
+func (s *Session) saveStructuredToolArtifact(toolName, toolUseID string, bl wire.Block) string {
+	if len(bl.ContentBlocks) == 0 {
+		return s.saveToolArtifact(toolName, toolUseID, bl.Content)
+	}
+	if s.sessionID == "" || s.root == "" {
+		return ""
+	}
+	if existing := compaction.ExtractArtifactPath(bl.Content); existing != "" {
+		return existing
+	}
+	dir := filepath.Join(statedir.For(s.root), "sessions", s.sessionID, "artifacts")
+	seq := s.nextArtifactSeq(false)
+	kind := toolName
+	if kind == "" {
+		kind = "tool"
+	}
+	snap := persistedStructuredToolResult{
+		ToolName:      kind,
+		ToolUseID:     toolUseID,
+		IsError:       bl.IsError,
+		Content:       bl.Content,
+		ContentBlocks: bl.ContentBlocks,
+	}
+	data, err := json.Marshal(snap)
+	if err != nil {
+		return ""
+	}
+	name := fmt.Sprintf("%03d-%s.blocks.json", seq, sanitizeReportKind(kind))
+	fullPath, err := writeImmutableSessionFile(dir, name, data)
+	if err != nil {
+		return ""
+	}
+	s.recordSpilledArtifact(fullPath, kind+"-blocks", len(data))
+	return fullPath
+}
+
 func (s *Session) evictOpts() compaction.EvictOpts {
 	return compaction.EvictOpts{
-		Pinned:       s.pinnedPredicate(),
-		SaveArtifact: s.saveToolArtifact,
+		Pinned:            s.pinnedPredicate(),
+		SaveArtifact:      s.saveToolArtifact,
+		SaveBlockArtifact: s.saveStructuredToolArtifact,
+		PreserveIfUnsaved: true,
 	}
 }
 
-// persistHeadToolResults saves non-trivial live tool results inside a message
-// slice that is about to be summarized away so their original payloads remain
-// accessible on disk via structured artifact references.
+// persistHeadToolResults saves non-trivial live tool results (both text and
+// structured ContentBlocks) inside a message slice that is about to be
+// summarized away so their original payloads remain accessible on disk.
 func (s *Session) persistHeadToolResults(head []wire.Message) {
 	if s.sessionID == "" || s.root == "" {
 		return
@@ -251,16 +403,23 @@ func (s *Session) persistHeadToolResults(head []wire.Message) {
 	for i := range head {
 		for j := range head[i].Blocks {
 			b := &head[i].Blocks[j]
-			if b.Type != "tool_result" || len(b.Content) < 256 || strings.HasPrefix(b.Content, "[offloaded — ") {
+			if b.Type != "tool_result" || strings.HasPrefix(b.Content, "[offloaded — ") {
+				continue
+			}
+			if len(b.Content) < 256 && len(b.ContentBlocks) == 0 {
 				continue
 			}
 			tName := calls[b.ToolUseID]
-			if tName == "read_file" {
-				continue // already on disk in the workspace
+			if tName == "read_file" && len(b.ContentBlocks) == 0 {
+				continue // plain workspace text read is already on disk
 			}
 			if compaction.ExtractArtifactPath(b.Content) == "" {
-				if p := s.saveToolArtifact(tName, b.ToolUseID, b.Content); p != "" {
-					b.Content += "\n[saved at " + p + "]"
+				if p := s.saveStructuredToolArtifact(tName, b.ToolUseID, *b); p != "" {
+					if b.Content == "" {
+						b.Content = "[saved at " + p + "]"
+					} else {
+						b.Content += "\n[saved at " + p + "]"
+					}
 				}
 			}
 		}
@@ -268,8 +427,9 @@ func (s *Session) persistHeadToolResults(head []wire.Message) {
 }
 
 // spillToolOutput saves oversized tool output losslessly to <sessionDir>/artifacts/
-// and returns an inline head+tail digest with an explicit read_file reference.
-// Falls back to plain truncation only when no session directory is active.
+// (0700/0600, collision-free) and returns an inline head+tail digest with an
+// explicit read_file reference. Falls back to plain truncation only when no
+// session directory is active or writing fails.
 func (s *Session) spillToolOutput(kind, text string, maxInline int) string {
 	if len(text) <= maxInline {
 		return text
@@ -278,17 +438,10 @@ func (s *Session) spillToolOutput(kind, text string, maxInline int) string {
 		return truncate(text, maxInline)
 	}
 	dir := filepath.Join(statedir.For(s.root), "sessions", s.sessionID, "artifacts")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return truncate(text, maxInline)
-	}
-	s.mu.Lock()
-	s.metrics.artifactsSpilled++
-	seq := s.metrics.artifactsSpilled
-	s.mu.Unlock()
-
+	seq := s.nextArtifactSeq(false)
 	name := fmt.Sprintf("%03d-%s.txt", seq, sanitizeReportKind(kind))
-	fullPath := filepath.Join(dir, name)
-	if err := os.WriteFile(fullPath, []byte(text), 0o644); err != nil {
+	fullPath, err := writeImmutableSessionFile(dir, name, []byte(text))
+	if err != nil {
 		return truncate(text, maxInline)
 	}
 	s.recordSpilledArtifact(fullPath, kind, len(text))
@@ -739,17 +892,38 @@ func (s *Session) spillLargeInlineBlocks(messages []wire.Message, maxBytes int, 
 	return spilled
 }
 
-// buildBoundedCompactionRequest constructs the compactor wire.Request and
-// iteratively verifies the FULL request (composed compact system instructions +
-// rendered transcript + reserved output) against the target compactor model's
-// effective context budget, tightening the transcript budget until it fits.
+// buildBoundedCompactionRequest constructs a single-stage compactor wire.Request
+// (with optional rolling summary from prior stages) and iteratively verifies the
+// FULL request (composed compact system instructions + transcript + reserved
+// output) against the target compactor model's effective context budget.
 func (s *Session) buildBoundedCompactionRequest(ctx context.Context, head []wire.Message) wire.Request {
+	return s.buildStageCompactionRequest(ctx, "", head)
+}
+
+func (s *Session) compactorMaxOutput(ctx context.Context) int {
+	_, _, win := s.resolveTargetWindow(ctx, llm.Compact)
+	if win <= 0 {
+		return compactMaxTokens
+	}
+	return min(compactMaxTokens, max(win/4, 1024))
+}
+
+func (s *Session) buildStageCompactionRequest(ctx context.Context, priorSummary string, stage []wire.Message) wire.Request {
+	eff := s.compactorEffort()
+	maxOut := s.compactorMaxOutput(ctx)
 	budget := s.compactorInputBudget(ctx)
+	prefix := ""
+	if strings.TrimSpace(priorSummary) != "" {
+		prefix = "[Prior checkpoint summary of earlier chronological stages — merge and carry forward all still-relevant facts, constraints, decisions, verification results, and artifact paths]:\n" +
+			strings.TrimSpace(priorSummary) + "\n\n[Next chronological transcript segment]:\n"
+		budget = max(budget-compaction.EstimateTextTokens(prefix)-128, 256)
+	}
 	for range 5 {
-		transcript := s.redactor.Redact(compaction.RenderBounded(head, budget))
+		transcript := prefix + s.redactor.Redact(compaction.RenderBounded(stage, budget))
 		req := wire.Request{
 			Mode:      "compact",
-			MaxTokens: compactMaxTokens,
+			Effort:    eff,
+			MaxTokens: maxOut,
 			Messages:  []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "text", Text: transcript}}}},
 		}
 		proj := s.ProjectRequestUsage(ctx, llm.Compact, req)
@@ -760,17 +934,27 @@ func (s *Session) buildBoundedCompactionRequest(ctx context.Context, head []wire
 		next := budget - excess - max(proj.EffectiveLimit/20, 256)
 		if next < 256 {
 			budget = 256
-			transcript = s.redactor.Redact(compaction.RenderBounded(head, budget))
+			transcript = prefix + s.redactor.Redact(compaction.RenderBounded(stage, budget))
 			req.Messages = []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "text", Text: transcript}}}}
 			return req
 		}
 		budget = next
 	}
-	transcript := s.redactor.Redact(compaction.RenderBounded(head, max(budget, 256)))
+	transcript := prefix + s.redactor.Redact(compaction.RenderBounded(stage, max(budget, 256)))
 	return wire.Request{
 		Mode:      "compact",
-		MaxTokens: compactMaxTokens,
+		Effort:    eff,
+		MaxTokens: maxOut,
 		Messages:  []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "text", Text: transcript}}}},
+	}
+}
+
+func (s *Session) compactorEffort() wire.Effort {
+	switch s.effortOverride {
+	case wire.EffortOff, wire.EffortLow:
+		return wire.EffortLow
+	default:
+		return wire.EffortMedium
 	}
 }
 
@@ -779,9 +963,10 @@ func (s *Session) compactorInputBudget(ctx context.Context) int {
 	if win <= 0 {
 		return 64_000
 	}
-	budget := win*70/100 - compactMaxTokens - 2048
-	if budget < 4096 {
-		budget = max(win/2, 1024)
+	maxOut := min(compactMaxTokens, max(win/4, 1024))
+	budget := win*70/100 - maxOut - 1024
+	if budget < 2048 {
+		budget = max(win/2, 512)
 	}
 	return budget
 }
