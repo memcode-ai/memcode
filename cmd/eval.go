@@ -15,7 +15,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/llm"
-	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/structure"
@@ -41,11 +40,21 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 		if err != nil {
 			return err
 		}
-		prov, _, err := newModelRunner(nil)
+		cfg, _ := config.Load(root)
+		_, runner, err := newModelRunner(cfg)
 		if err != nil {
 			return err
 		}
-		model := provider.EffectiveModel(defaultCoderModel(root))
+		// Both variants run on the user's selected model, bound once, so the
+		// comparison is between contexts — never between models or sources.
+		b, ok, err := runner.Binding()
+		if err != nil {
+			return err
+		}
+		model := b.Model
+		if !ok {
+			return fmt.Errorf("eval needs a selected model — run /model in memcode first")
+		}
 
 		fmt.Printf("A/B eval: %q\n", task)
 		fmt.Printf("model %s · two isolated worktrees at HEAD\n\n", model)
@@ -61,7 +70,7 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 		failed := 0
 		for _, v := range variants {
 			fmt.Printf("running %s variant…\n", v.name)
-			res, dur, err := runVariant(ctx, root, model, prov, task, v.noContext)
+			res, dur, err := runVariant(ctx, root, model, runner.Fork(), task, v.noContext)
 			if err != nil {
 				failed++
 				fmt.Printf("  %s variant error: %v\n", v.name, err)
@@ -84,7 +93,7 @@ type variantResult struct {
 }
 
 // runVariant runs the agent against a throwaway worktree checked out at HEAD.
-func runVariant(ctx context.Context, repoRoot, model string, prov provider.ModelProvider, task string, noContext bool) (runtime.Result, time.Duration, error) {
+func runVariant(ctx context.Context, repoRoot, model string, runner *llm.Runner, task string, noContext bool) (runtime.Result, time.Duration, error) {
 	wt, err := os.MkdirTemp("", "memcode-eval-")
 	if err != nil {
 		return runtime.Result{}, 0, err
@@ -110,7 +119,7 @@ func runVariant(ctx context.Context, repoRoot, model string, prov provider.Model
 		return runtime.Result{}, 0, err
 	}
 
-	sess := runtime.New(st, llm.NewRunner(prov), wt, model, permissions.ModeAllowAll, io.Discard)
+	sess := runtime.New(st, runner, wt, model, permissions.ModeAllowAll, io.Discard)
 	sess.SetNoContext(noContext)
 
 	start := time.Now()
@@ -179,15 +188,6 @@ func joinArgs(args []string) string {
 }
 
 func itoa(n int) string { return fmt.Sprintf("%d", n) }
-
-// defaultCoderModel reads the configured coder model, falling back to the
-// provider default if the project isn't initialized.
-func defaultCoderModel(root string) string {
-	if cfg, err := config.Load(root); err == nil && cfg.Models.Coder != "" {
-		return cfg.Models.Coder
-	}
-	return provider.DefaultModel(provider.TierCoder)
-}
 
 func init() {
 	rootCmd.AddCommand(evalCmd)
