@@ -196,6 +196,7 @@ type appState struct {
 	syncDetected []memsync.DetectedTarget // existence/managed status from disk
 
 	// plan mode: a plan turn ran and is awaiting Execute / advisor / revise / Cancel.
+	lastResult    runtime.TransactionResult // how the last transaction ended (completed/cancelled/failed)
 	planChoosing  bool
 	planChoice    int    // highlighted option in the plan selector
 	planStage     int    // 0 = fresh (Execute · Ask an advisor · Cancel), 1 = advised (gpt-5.5 weighed in)
@@ -365,6 +366,9 @@ func (s *appState) InitState() {
 	s.classifyKick = make(chan struct{}, 1)
 	go s.w.sess.RunFollowupClassifier(s.w.ctx, s.sched, s.classifyKick)
 	s.chat = s.w.sess.StartChat(s.w.ctx)
+	if s.w.live {
+		s.rt.Dispatch(s.resumeSuspendedWork) // a --continue'd session parked on a usage limit
+	}
 
 	if s.w.live {
 		if w, _, e := term.GetSize(os.Stdin.Fd()); e == nil {
@@ -733,8 +737,14 @@ func (s *appState) startTurn() {
 	go func() {
 		s.w.sess.RunTransaction(turnCtx, s.chat, tx)
 		res := runtime.TransactionResult{State: runtime.TxCompleted}
-		if turnCtx.Err() != nil {
+		switch {
+		case turnCtx.Err() != nil:
 			res.State = runtime.TxCancelled
+		case s.w.sess.LastTurnFailed():
+			res.State = runtime.TxFailed
+			if err := s.w.sess.LastError(); err != nil {
+				res.Err = err.Error()
+			}
 		}
 		// Bridge completed turns across Scheduler.Finish -> UI continuation dispatch
 		// (/yolo auto-execute, mode=always plan review, research-exit deferred drain)
@@ -763,6 +773,7 @@ func (s *appState) startTurn() {
 			}
 			s.SetState(func() {
 				s.setBusy(runtime.OwnerNone)
+				s.lastResult = res
 				s.turnResearch = false
 				if planReady && !yolo {
 					s.planChoosing = true
@@ -2023,3 +2034,16 @@ func (o schedObserver) SchedulerChanged(activeID string, queued []string) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
+// resumeSuspendedWork continues a resumed session that a previous memcode
+// process left parked on a provider usage limit: one internal turn that waits
+// out the remaining reset time (status row shows it; Esc cancels) and then
+// continues the outstanding work from the saved history. No-op otherwise.
+func (s *appState) resumeSuspendedWork() {
+	sus, ok := s.w.sess.PendingLimitResume()
+	if !ok || s.busy() {
+		return
+	}
+	s.sysln("↻ this session was paused on a usage limit (" + sus.Notice + ") — outstanding work resumes automatically; esc cancels")
+	s.route(s.sched.Accept(runtime.ResumeAfterLimitInstruction, runtime.GateInput{Internal: true}))
+}

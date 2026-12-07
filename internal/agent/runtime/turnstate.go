@@ -13,6 +13,7 @@ type turnState struct {
 	researchReflectRounds int             // reflection rounds on a /research turn
 	applyConts            int             // NO-PROGRESS apply continuations since the todo state last changed (bounded; progress resets)
 	lastTodoSig           string          // todo-state fingerprint at the last apply continuation (progress detector)
+	loops                 loopGuard       // pathological-loop evidence (loopguard.go) — replaces any cumulative cap
 	toolLeakRounds        int             // re-prompts after a tool call leaked as TEXT this turn (bounded; see toolleak.go)
 	gather                *gatherState    // per-turn read-only-gathering budget + repetition tracker (gather.go)
 	editedPaths           map[string]bool // files edited this turn (for the completion gate)

@@ -576,7 +576,7 @@ func (s *Session) exploreTool(ctx context.Context, input json.RawMessage) toolRe
 	}
 	status := fmt.Sprintf("%d tools", res.ToolCalls)
 	if res.ServedBy != "" {
-		status += " · " + res.ServedBy // who ran this scout — cheap lane (minimax) or an Anthropic fallback
+		status += " · " + res.ServedBy // who served this scout (always the session's bound model and source)
 	}
 	s.toolLine(true, "Explore", scope, status, false)
 	s.printf("%s\n", metaStyle.Render("   "+strings.TrimSpace(q)))
@@ -1007,8 +1007,8 @@ func (s *Session) allowTool(name string) bool {
 		return false
 	}
 	if name == tools.Reasoning {
-		// The executive session only: a read-only sub-agent runs fixed-cheap and must
-		// not recursively delegate to the strong lane (cost containment, no nesting).
+		// The executive session only: a read-only sub-agent must not recursively
+		// delegate to another reasoning call (cost containment, no nesting).
 		return !s.readOnly
 	}
 	if name == tools.Skill {

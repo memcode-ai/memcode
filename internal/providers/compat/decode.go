@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -239,7 +240,11 @@ func (a *streamAccum) response() wire.Response {
 // contract as the legacy wire (see the gateway's compatTurnError). Everything
 // else surfaces as a "memcode api http N" error, message-first when the
 // standard envelope decodes.
-func mapHTTPError(status int, raw []byte) error {
+func mapHTTPError(status int, raw []byte) error { return mapHTTPErrorHdr(status, nil, raw) }
+
+// mapHTTPErrorHdr is mapHTTPError keeping the response headers, so the
+// usage-limit classifier can read Retry-After / vendor reset headers.
+func mapHTTPErrorHdr(status int, hdr http.Header, raw []byte) error {
 	if status == http.StatusUnauthorized {
 		return fmt.Errorf("%w", wire.ErrUnauthorized)
 	}
@@ -258,10 +263,11 @@ func mapHTTPError(status int, raw []byte) error {
 	case status == http.StatusRequestEntityTooLarge && code == wire.CodeContextOverflow:
 		return wire.ErrContextOverflow
 	}
+	msg := fmt.Sprintf("memcode api http %d: %s", status, strings.TrimSpace(string(raw)))
 	if decoded {
-		return fmt.Errorf("memcode api http %d: %s", status, env.Error.Message)
+		msg = fmt.Sprintf("memcode api http %d: %s", status, env.Error.Message)
 	}
-	return fmt.Errorf("memcode api http %d: %s", status, strings.TrimSpace(string(raw)))
+	return &provcore.HTTPError{Backend: "compat", Status: status, Header: hdr, Body: string(raw), Msg: msg}
 }
 
 // streamErr maps a mid-stream error event (the standard envelope on a data:

@@ -48,6 +48,13 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 		if msgs, err := loadTranscript(s.root, s.resumeID); err == nil {
 			s.setSessionID(s.resumeID)
 			resumedMsgs = msgs
+			if m, ok := loadSuspendedMarker(s.root, s.resumeID); ok {
+				if hasOutstandingWork(msgs) {
+					s.pendingResume = &m // outstanding work parked on a usage limit
+				} else {
+					s.clearSuspendedMarkerFor(s.resumeID) // nothing left to do: no automatic call
+				}
+			}
 		} else {
 			s.printf("  could not resume %s: %v — starting fresh\n", s.resumeID, err)
 		}
@@ -375,6 +382,15 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 		}
 	}()
 	s.lastErr = nil // fresh turn; set below if the loop returns a terminal error
+	s.turnFailed.Store(false)
+	// A session reopened while parked on a usage limit: wait out what is left
+	// of the provider-reported reset (cancellable) before continuing.
+	if b.Text == ResumeAfterLimitInstruction {
+		if err := s.awaitPendingResume(ctx); err != nil {
+			s.printf("\n■ interrupted.\n")
+			return
+		}
+	}
 	// Rewind point for this turn's edits (writes nothing unless a file is edited).
 	s.curCkpt = s.ckpt.Begin(b.Text)
 	// APPLY an approved plan: this is the /execute handoff. Run it as a clean, contract-
@@ -413,6 +429,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 		_, _, err := s.runLoop(ctx, s.roomSpec(sys), &st.messages)
 		if err != nil {
 			s.lastErr = err
+			s.turnFailed.Store(true)
 			s.printTurnError(ctx, err)
 		}
 		return
@@ -439,7 +456,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	// is what gets routed (keeping the turn on the cheap lane instead of spilling on
 	// context_over_lanes). No-op until the session is long.
 	s.compactIfNeeded(ctx, st)
-	st.messages = append(st.messages, wire.Message{Role: "user", Blocks: s.userBlocks(ctx, b)})
+	st.messages = appendUserTurn(st.messages, s.userBlocks(ctx, b))
 	s.logUser(b) // episodic memory: what the user actually asked, in order
 	// In plan mode the system prompt and tools are research-only; otherwise the room's
 	// mode shapes strategy this turn (repair/explain/explore/…).
@@ -491,6 +508,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	}
 	if _, _, err := s.runLoop(ctx, base, &st.messages); err != nil {
 		s.lastErr = err
+		s.turnFailed.Store(true)
 		s.printTurnError(ctx, err)
 	}
 	// The model called execute_plan this turn (the user told it to go): the state machine is now in
@@ -741,3 +759,21 @@ func (s *Session) printTurnError(ctx context.Context, err error) {
 	}
 	s.printf("\n■ %s\n", msg)
 }
+
+// appendUserTurn adds a user turn. A history that already ends on a user
+// message (a turn interrupted or suspended right after its tool results) gets
+// the new blocks merged into it, so roles keep alternating for providers that
+// require it.
+func appendUserTurn(msgs []wire.Message, blocks []wire.Block) []wire.Message {
+	if n := len(msgs); n > 0 && msgs[n-1].Role == "user" {
+		merged := append(append([]wire.Block(nil), msgs[n-1].Blocks...), blocks...)
+		msgs[n-1] = wire.Message{Role: "user", Blocks: merged}
+		return msgs
+	}
+	return append(msgs, wire.Message{Role: "user", Blocks: blocks})
+}
+
+// LastTurnFailed reports whether the last turn ended on an error — returned
+// or consumed as a one-line notice (credits, auth, an unwaitable usage
+// limit). The TUI finishes such a transaction as TxFailed.
+func (s *Session) LastTurnFailed() bool { return s.turnFailed.Load() }

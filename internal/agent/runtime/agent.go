@@ -22,8 +22,8 @@ import (
 // spawnAgent: the read-only research scouts (explore), the plan-mode research + review sessions,
 // and the first-class `agent` tool. Before this they were three bespoke bodies; now they differ
 // only by the AgentSpec they pass. The engine is assembled from the existing primitives —
-// New(...) + runner.Fork() (shared ledger, auto spend attribution), the readOnly tool gate, the
-// iterCap bound.
+// New(...) + runner.Fork() (shared ledger, auto spend attribution) and the readOnly tool gate.
+// There is no iteration budget: a sub-agent runs until its task is done (loopguard.go stops stalls).
 //
 // AgentTier (Fast | Strong) is DELETED. It selected which model LANE a sub-agent
 // ran on, via a routing hint that escalated it to a stronger tier. A delegated
@@ -36,7 +36,6 @@ type AgentSpec struct {
 	Task     string      // the self-contained instruction the sub-agent runs to completion
 	ReadOnly bool        // read-only (no edits/mutating bash) vs a full mutating agent
 	Scope    string      // optional subsystem/path tag (telemetry + scout focus)
-	IterCap  int         // 0 = mode default
 	Purpose  llm.Purpose // ledger attribution; also picks the run shape (Explore → scout prompt)
 	Effort   wire.Effort // pin the sub-agent's thinking effort ("" = its own per-turn heuristic)
 	// Root roots the sub-agent at another folder ("" = the parent's root). Its
@@ -72,10 +71,7 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 	// model authority — a worker never runs on anything the user did not select
 	// for this session.
 	runner := s.runner.Fork()
-	model := s.pin
-	if model == "" {
-		model = s.model
-	}
+	model := s.pin // no pin → the worker's binding check refuses; never a default model
 
 	root := s.root
 	if spec.Root != "" {
@@ -119,9 +115,6 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 		sub.purpose = spec.Purpose
 	} else {
 		sub.purpose = llm.Agent
-	}
-	if spec.IterCap > 0 {
-		sub.iterCap = spec.IterCap
 	}
 	// A sub-agent thinks at the user's chosen effort, unless it is a reasoning
 	// delegate pinning its own depth for the whole run.

@@ -39,6 +39,13 @@ func init() {
 		}
 		return 0, nil, false
 	})
+	provcore.RegisterErrorBody(func(err error) (string, bool) {
+		var anthErr *anthropicsdk.Error
+		if errors.As(err, &anthErr) {
+			return anthErr.RawJSON(), true
+		}
+		return "", false
+	})
 }
 
 // Anthropic is a minimal ModelProvider backed by the Claude Messages API.
@@ -899,7 +906,11 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		extra = append(extra, option.WithHeaderAdd("anthropic-beta", thinkingBindingBeta))
 	}
 	cl := a.clientWithKey(key, extra...)
-	stream := cl.Messages.NewStreaming(ctx, params)
+	// Bounded first-event and inactivity timeouts: a silent connection is
+	// abandoned as a StreamStallError instead of holding the turn on Thinking.
+	sctx, watch, stopWatch := provcore.WatchStream(ctx, provcore.StreamFirstEventTimeout, provcore.StreamStallIdle)
+	defer stopWatch()
+	stream := cl.Messages.NewStreaming(sctx, params)
 
 	builders := map[int]*blockAccum{}
 	var order []int
@@ -916,6 +927,7 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 	}
 
 	for stream.Next() {
+		watch.Touch()
 		switch evt := stream.Current().AsAny().(type) {
 		case anthropicsdk.MessageStartEvent:
 			inTok = int(evt.Message.Usage.InputTokens)
@@ -1015,6 +1027,9 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		}
 		if ctx.Err() != nil {
 			return partial, emitted, ctx.Err()
+		}
+		if watch.Stalled() {
+			return partial, emitted, &provcore.StreamStallError{Backend: "anthropic", Idle: watch.Idle()}
 		}
 		var apiErr *anthropicsdk.Error
 		if errors.As(err, &apiErr) {

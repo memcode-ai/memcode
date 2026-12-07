@@ -413,10 +413,17 @@ func (l *Lazy) Complete(ctx context.Context, r wire.Request) (wire.Response, err
 	if err != nil {
 		return wire.Response{}, err
 	}
+	if cs != nil {
+		// Another agent already learned this credential is at its limit:
+		// refuse locally until the reset instead of re-asking the provider.
+		if exh, held := gate.hold(rr.Binding); held {
+			return wire.Response{}, exh
+		}
+	}
 	resp, err := c.Complete(ctx, rr)
 	if cs != nil {
 		restamp(&resp, cs)
-		err = classifyQuotaErr(cs, err)
+		err = classifyQuotaErr(cs, rr.Binding, err)
 	}
 	return resp, err
 }
@@ -426,10 +433,17 @@ func (l *Lazy) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler)
 	if err != nil {
 		return wire.Response{}, err
 	}
+	if cs != nil {
+		// Another agent already learned this credential is at its limit:
+		// refuse locally until the reset instead of re-asking the provider.
+		if exh, held := gate.hold(rr.Binding); held {
+			return wire.Response{}, exh
+		}
+	}
 	resp, err := c.Stream(ctx, rr, h)
 	if cs != nil {
 		restamp(&resp, cs)
-		err = classifyQuotaErr(cs, err)
+		err = classifyQuotaErr(cs, rr.Binding, err)
 	}
 	return resp, err
 }

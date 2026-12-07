@@ -665,7 +665,9 @@ func TestSharedStreamStallRecoveryLifecycle(t *testing.T) {
 		t.Fatalf("recoverable stream stalls must not pollute scrollback:\n%s", out)
 	}
 
-	// 2. Exhausted recovery attempts surface the terminal error after 1 + maxStreamRetries calls.
+	// 2. Exhausted recovery attempts surface the terminal error after 1 + maxStallRetries calls:
+	// a SILENT stream already spent its idle timeout, so it gets one same-call retry, not
+	// maxStreamRetries (nested layers must not multiply five-minute stalls).
 	provExhaust := &scriptedStreamProvider{
 		steps: []func(wire.Request, wire.StreamHandler) (wire.Response, error){
 			func(wire.Request, wire.StreamHandler) (wire.Response, error) { return wire.Response{}, stallErr },
@@ -679,8 +681,8 @@ func TestSharedStreamStallRecoveryLifecycle(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "stream stalled") {
 		t.Fatalf("expected terminal stall error after exhausting retries, got %v", err)
 	}
-	if provExhaust.calls != 1+maxStreamRetries {
-		t.Fatalf("exhausted calls = %d, want %d", provExhaust.calls, 1+maxStreamRetries)
+	if provExhaust.calls != 1+maxStallRetries {
+		t.Fatalf("exhausted calls = %d, want %d", provExhaust.calls, 1+maxStallRetries)
 	}
 
 	// 3. Explicit user cancellation aborts immediately without retrying.

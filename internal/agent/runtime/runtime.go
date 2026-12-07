@@ -57,17 +57,14 @@ import (
 )
 
 const (
-	maxIterations     = 200  // soft cap for ask/auto (and the plan-mode runaway backstop) — a real multi-file task takes many tool rounds; 30 truncated legitimate work mid-task
-	maxIterationsYolo = 1000 // allow-all HARD ceiling: the pure runaway/token backstop for long unattended runs (the no-progress stall detector was removed — it killed legitimate long work)
-	reviewMaxTurns    = 8    // the tooled plan reviewer is a fast SANITY GATE, not a re-planner — a few targeted reads to spot-check the riskiest claims, then verdict (it was overshooting toward a full re-audit)
-	bashTimeout       = 2 * time.Minute
-	searchTimeout     = 30 * time.Second // a content search must never hang the turn
-	maxParallelTools  = 8                // read-only tool calls in one turn run concurrently, capped
-	maxToolOutput     = 8 * 1024
-	maxFileRead       = 64 * 1024
-	coalesceWindow    = 1500 * time.Millisecond // rapid successive lines merge into one turn
-	maxAttachInline   = 8 * 1024
-	predictMaxTokens  = 1024 // predict is two short sections; no need for the 4096 default
+	bashTimeout      = 2 * time.Minute
+	searchTimeout    = 30 * time.Second // a content search must never hang the turn
+	maxParallelTools = 8                // read-only tool calls in one turn run concurrently, capped
+	maxToolOutput    = 8 * 1024
+	maxFileRead      = 64 * 1024
+	coalesceWindow   = 1500 * time.Millisecond // rapid successive lines merge into one turn
+	maxAttachInline  = 8 * 1024
+	predictMaxTokens = 1024 // predict is two short sections; no need for the 4096 default
 
 	// maxRetriesClientVisible mirrors the SDK client's retry bound (sdk-go client.maxRetries).
 	// Shown in the "⊙ retrying (n/N)" TUI line so the user sees the retry budget. Kept in sync
@@ -115,13 +112,15 @@ type Session struct {
 	denyCommands    []string                                      // capability ceiling: command patterns this run may never execute
 	adminMode       bool                                          // admin session (`memcode admin`): admin tools only, settings doctrine
 	adminExec       AdminExecutor                                 // cmd-injected admin operations (engine never imports the gateway layer)
-	iterCap         int                                           // per-session runLoop iteration override (0 = mode default); set on the bounded plan-review sub-session
 	scope           string                                        // scout/explorer subsystem scope (tags gather telemetry)
 	lastText        string                                        // most recent assistant text (for Answer)
 	lastErr         error                                         // terminal error of the most recent turn (for one-shot exit codes)
 	sessionID       string
 	pinnedID        string                            // caller-chosen session id (SetSessionID): StartChat uses it verbatim instead of minting, for gateway conversation continuity
 	headSHA         string                            // repo HEAD at session start — provenance stamp for signals emitted this session
+	suspension      suspensionState                   // active usage-limit suspension (suspend.go)
+	pendingResume   *suspendedMarker                  // usage-limit suspension inherited from a previous process
+	turnFailed      atomic.Bool                       // this turn ended on an error (consumed or returned) → TxFailed
 	resumeID        string                            // when set, the next StartChat re-enters this session with its saved transcript (see transcript.go)
 	allowPending    string                            // permission-provenance note awaiting its surface's header (see allowNote/flushAllowNote)
 	hookSet         *hooks.Set                        // user hooks (~/.memcode/hooks.json + project), lazily loaded; see hooks.go

@@ -15,6 +15,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
+	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/todos"
@@ -90,23 +91,6 @@ const planMaxTokens = 32000
 // full planMaxTokens since its thinking is the largest.
 const mainMaxTokens = 16384
 
-// loopIterCap is the per-turn iteration budget. Normal ask/auto turns keep the 200-turn soft cap.
-// The HIGH ceiling (maxIterationsYolo — the pure runaway/token backstop, since the no-progress
-// stall detector was removed for killing legitimate long work) applies to allow-all AND to the
-// plan APPLY phase: executing a user-approved multi-phase plan IS that kind of long unattended
-// run, and capping it at 200 stranded big plans mid-execution ("reached max iterations — resend")
-// even though the user had approved the whole thing. Plan mode itself keeps the soft cap (its
-// reflect gate governs it). An explicit s.iterCap (the bounded plan-review audit loop) wins.
-func (s *Session) loopIterCap() int {
-	if s.iterCap > 0 {
-		return s.iterCap
-	}
-	if !s.planCtl.Planning() && (s.effectiveMode() == permissions.ModeAllowAll || s.planCtl.IsApplying()) {
-		return maxIterationsYolo
-	}
-	return maxIterations
-}
-
 // buildSteerNote wraps drained mid-turn steer(s) in the instructional frame the model sees.
 // Steers are, by definition, the RELATED case (the background classifier only folds a queued
 // follow-up in as a steer when it judges it a refinement of the current task — see
@@ -159,7 +143,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 	// the break by construction — it must NOT bail after one tool batch.
 	startPhase := s.planCtl.Phase()
 	overflowRetries := 0 // reactive compact-and-retry budget (per turn)
-	streamRetries := 0   // transient stream-cut retry budget (per turn)
 	// FOCUS DECAY: entering a new turn, clear the previous turns' stale tool
 	// dumps once the transcript is heavy — before they're re-sent another N times.
 	s.evictOnTurnStart(messages)
@@ -183,8 +166,10 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			s.noteHotPaths(s.turn.gather.byTarget)
 		}
 	}()
-	iterCap := s.loopIterCap()
-	for iterations = 1; iterations <= iterCap; iterations++ {
+	// No iteration or tool-call budget: the loop runs until the work is done,
+	// the user stops it, an unrecoverable error or a needed decision ends it,
+	// or a usage limit suspends it. Stalls are caught by evidence (loopguard.go).
+	for iterations = 1; ; iterations++ {
 		// A mid-turn EnterPlan flips planCtl.Active, but `sys` was captured at turn start
 		// (pre-plan, Mode "exec"/"chat"). Re-tag it to "plan" so the REST of this turn both
 		// composes the plan doctrine AND routes as a plan turn — without this the next call
@@ -193,12 +178,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		if pol := s.analysisPolicy(ctx); pol != nil {
 			if sys.mode != pol.Mode {
 				sys = sys.withMode(pol.Mode)
-			}
-			if iterations >= maxIterations {
-				// Runaway backstop — reflect once (gather user-only forks) then finish; no
-				// more research rounds on a pathological loop.
-				refl := s.reflectGate(ctx, messages, &committedOut, pol.ReflectionMode)
-				return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl, pol)
 			}
 		}
 		// Thinking depth is the user's choice (/effort), the same on every turn
@@ -222,9 +201,8 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				s.printf("\n■ interrupted.\n")
 				return iterations, false, nil
 			}
-			// Reactive end of the routing ladder: the prompt overflowed the window on
-			// every backend (the gateway already absorbs cheap-lane overflow up to Anthropic's
-			// 1M). Compact HARD at this safe boundary — the last model call didn't append
+			// Reactive overflow handling: the prompt overflowed the bound model's
+			// window. Compact HARD at this safe boundary — the last model call didn't append
 			// anything, so *messages still ends on a complete turn — and retry, including in
 			// plan/research modes (proactive mid-turn eviction stays off there for cache
 			// stability, but an actual window overflow must compact rather than crash).
@@ -235,34 +213,17 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 					continue
 				}
 			}
-			// Transient TRANSPORT failure: the gateway stream was cut mid-call (a dropped
-			// connection, or Cloud Run cutting the request at its timeout). The failed call
-			// appended nothing and ran no tools (tools execute only after a SUCCESSFUL call),
-			// so the history is intact — re-issue the SAME call from the SAME state. This is a
-			// per-CALL retry, NOT a turn replay, so no action is duplicated. Bounded + brief
-			// backoff so a persistently-down gateway still fails cleanly instead of dying
-			// silently with work half-done.
-			if isStreamRetryable(err) && streamRetries < maxStreamRetries {
-				streamRetries++
-				s.emit(ctx, events.KindNote, map[string]any{
-					"note":    "stream_incomplete_retry",
-					"attempt": streamRetries,
-					"max":     maxStreamRetries,
-					"error":   err.Error(),
-				})
-				select {
-				case <-ctx.Done():
-					return iterations, false, nil
-				case <-time.After(time.Duration(streamRetries*2) * time.Second):
-				}
-				continue
-			}
+			// Transient transport failures (a cut or silent stream) were already
+			// retried on the SAME call inside complete(); retrying here as well
+			// multiplied the attempts (and the minutes on "Thinking…").
+
 			// Credits exhausted: a user-action error, not a transient one. Surface
 			// a friendly message and stop the turn — no retry (buying credits is
 			// not something the loop can fix). The gateway returned 402 with code
 			// "insufficient_credits"; the client mapped it to the sentinel. The
 			// error is CONSUMED (a return would double-print as a raw "error:").
 			if errors.Is(err, wire.ErrInsufficientCredit) {
+				s.turnFailed.Store(true)
 				s.printf("\n■ %s\n", metaStyle.Render("Credits exhausted — add your own API keys with /apikeys, or manage your plan and credits at https://memcode.ai/account/billing"))
 				return iterations, false, nil
 			}
@@ -270,6 +231,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// call for an unsubscribed org, BYOK included. User-action error —
 			// consumed, no retry.
 			if errors.Is(err, wire.ErrSubscriptionRequired) {
+				s.turnFailed.Store(true)
 				s.printf("\n■ %s\n", metaStyle.Render("Subscription required — choose a plan at https://memcode.ai/account/billing"))
 				return iterations, false, nil
 			}
@@ -277,6 +239,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// lock never blocks the user's own keys — the gateway keeps BYOK
 			// serving via LimitToKeyed). Consumed, no retry.
 			if errors.Is(err, wire.ErrAccountLocked) {
+				s.turnFailed.Store(true)
 				s.printf("\n■ %s\n", metaStyle.Render("Balance negative — hosted models paused. Settle it at https://memcode.ai/account/billing, or keep working on your own keys with /apikeys"))
 				return iterations, false, nil
 			}
@@ -284,15 +247,24 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// to that credential, so the turn stops: nothing reissues it on
 			// memcode credits. Choosing credits is a new selection (/model).
 			if errors.Is(err, wire.ErrByokKeyFailed) {
+				s.turnFailed.Store(true)
 				s.printf("\n■ %s\n", metaStyle.Render("Your API key was rejected — fix or remove it with /apikeys"))
 				return iterations, false, nil
 			}
 			// A subscription/exported key hit its usage window. The turn stops:
 			// the session is bound to that lane, and serving it on other
 			// credentials (the gateway) would break the binding.
+			// Reaching here means it could NOT be waited out: no reliable reset
+			// time (spent credits, quota) or a reset that kept not arriving.
+			// Stop and say so — never guess a reset, never switch credentials.
 			var quotaExh *provider.ErrQuotaExhausted
 			if errors.As(err, &quotaExh) {
-				s.printf("\n■ %s\n", metaStyle.Render(provider.FriendlyError(quotaExh)+" — turn stopped. Pick another family with /model, or wait for the window."))
+				s.turnFailed.Store(true)
+				why := "execution stopped"
+				if quotaExh.Suspendable() {
+					why = "execution stopped: the provider kept refusing past its reported reset"
+				}
+				s.printf("\n■ %s\n", metaStyle.Render(quotaExh.Notice(time.Local)+" — "+why))
 				return iterations, false, nil
 			}
 			// Token rejected (401): the SESSION is signed out (expired or revoked
@@ -302,6 +274,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// double-print as a raw "error:" too).
 			if errors.Is(err, wire.ErrUnauthorized) {
 				s.ClearCredentials()
+				s.turnFailed.Store(true)
 				s.printf("\n○ %s\n", metaStyle.Render("Signed out — your saved login is no longer valid. Run /login to reconnect."))
 				return iterations, false, nil
 			}
@@ -418,9 +391,9 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			// (tool-answerable), ask the user (user-only), or synthesize. Honor the model's
 			// OWN verdict: as long as it says it needs more research, let it — a big task
 			// legitimately wants many rounds, and forcing synthesis early just yields a plan
-			// it can't write (→ escalation). No arbitrary round cap; the loop's runaway guard
-			// (maxIterations, above — plan mode hard-stops there) is the sole backstop against
-			// a model that never converges.
+			// it can't write. No round cap: research ends when the reflection judges the
+			// evidence sufficient; a model that only repeats itself is stopped by the
+			// loop guard, never by a counter.
 			pol := s.analysisPolicy(ctx)
 			if pol.Mode == "research" {
 				s.toolLine(true, "Reflect", "research", "", false)
@@ -448,9 +421,26 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
 		// Read-only calls in this turn run concurrently; mutating ones stay serial.
 		// (Hooked: user pre_tool_use hooks can veto a call — see hooks.go.)
+		batchStart := time.Now()
 		results := s.executeBatchHooked(ctx, uses)
+		bc := batchContext{dur: time.Since(batchStart), mutated: changedState(uses, results), now: time.Now()}
 		*messages = append(*messages, wire.Message{Role: "user", Blocks: results})
 		s.recordTurn(resp.Text(), uses) // episodic log: assistant text + meaningful actions
+
+		// Stall evidence, not a call count: identical calls with identical
+		// results (judged by elapsed time when each one waited), a repeating
+		// failure, or a cycle with no new result — reset by any state change.
+		switch verdict, why := s.turn.loops.observeCtx(uses, results, bc); verdict {
+		case loopNudge:
+			s.printf("%s\n", metaStyle.Render("  ⓘ possible loop — "+why+"; asking the model to change approach"))
+			*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: loopNudgeText(why)}})
+			s.emit(ctx, events.KindNote, map[string]any{"note": "loop_nudge", "why": why})
+		case loopStop:
+			s.turnFailed.Store(true)
+			s.printf("\n■ %s\n", metaStyle.Render("stopped: "+why+" — this is a loop, not progress. Completed work is kept; resend with new direction to continue."))
+			s.emit(ctx, events.KindNote, map[string]any{"note": "loop_stopped", "why": why})
+			return iterations, false, nil
+		}
 
 		// A delegated worker hit a terminal failure — it cannot succeed on a retry,
 		// so end the turn with the real cause instead of looping on it.
@@ -520,16 +510,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			s.turn.redirected = false
 		}
 	}
-	ceiling := "max iterations"
-	if iterCap == maxIterationsYolo {
-		ceiling = "long-run turn ceiling"
-		if s.planCtl.IsApplying() {
-			ceiling = "plan-execution turn ceiling"
-		}
-	}
-	s.printf("\n%s\n", metaStyle.Render(fmt.Sprintf(
-		"⚠ reached the %s (%d turns) without finishing — resend to continue.", ceiling, iterCap)))
-	return iterCap, false, nil
 }
 
 // unknown is one open question the executive surfaced while reflecting.
@@ -760,9 +740,8 @@ func (s *Session) reviewWithTools(ctx context.Context, messages []wire.Message, 
 	}
 	model := b.Model
 	sub := New(s.store, forked, s.root, model, permissions.ModeAsk, io.Discard)
-	sub.readOnly = true          // gates tools to the read-only whitelist (no edits, no bash)
-	sub.purpose = llm.Review     // selects the review budget/tool whitelist
-	sub.iterCap = reviewMaxTurns // bounded audit loop — a claim-verifier, not a full explorer
+	sub.readOnly = true      // gates tools to the read-only whitelist (no edits, no bash)
+	sub.purpose = llm.Review // selects the review budget/tool whitelist
 
 	skip := func(reason string) (planVerdict, string) {
 		s.emit(ctx, events.KindPlanReviewed, map[string]any{"review_status": "skipped", "skip_reason": reason})
@@ -977,7 +956,7 @@ func (s *Session) autoResolveUnknowns(ctx context.Context, refl reflection) stri
 // Opus, every time on a big task — you can't tell a model to plan while denying it the tools
 // it says it needs). So this is a tool-enabled continuation: if the model does a final read,
 // let it (execute + loop); when it returns prose with no tool call, that prose IS the plan.
-// Bounded only by the loop's runaway guard (maxIterations) — no arbitrary synthesis cap.
+// No round cap: it ends when the model writes the plan; the loop guard stops a stall.
 func (s *Session) synthesizePlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations int) (int, bool, error) {
 	// Research is done — offload its stale raw tool-output to re-fetchable pointers before synthesis,
 	// so the synthesis call (and every draft/review iteration that re-sends *messages) reasons over
@@ -1071,6 +1050,55 @@ func isStreamRetryable(err error) bool {
 	return errors.Is(err, wire.ErrStreamIncomplete) || strings.Contains(err.Error(), "stream stalled")
 }
 
+// completeOnce runs one model call with the bounded same-call stream retry:
+// an incomplete stream (dropped connection) retries up to maxStreamRetries; a
+// stalled (silent) stream retries ONCE — the adapter's first-event and idle
+// timeouts already spent minutes on it, and nested layers must not multiply.
+func (s *Session) completeOnce(ctx context.Context, purpose llm.Purpose, req wire.Request) (wire.Response, error) {
+	var resp wire.Response
+	var err error
+	for streamRetries, stallRetries := 0, 0; ; {
+		s.beginCall()
+		resp, err = s.runner.Stream(ctx, purpose, req, wire.StreamHandler{
+			Reasoning: s.onReasoning,
+			Usage:     s.onCallUsage,
+		})
+		s.endCall()
+		s.traceWire(purpose, req, resp, err) // env-gated (MEMCODE_TRACE) end-to-end wire capture
+		if err != nil && ctx.Err() == nil && isStreamRetryable(err) && streamRetries < maxStreamRetries {
+			if isStall(err) {
+				if stallRetries >= maxStallRetries {
+					return resp, err
+				}
+				stallRetries++
+			}
+			streamRetries++
+			s.emit(ctx, events.KindNote, map[string]any{
+				"note":    "stream_incomplete_retry",
+				"purpose": string(purpose),
+				"attempt": streamRetries,
+				"max":     maxStreamRetries,
+				"error":   err.Error(),
+			})
+			select {
+			case <-ctx.Done():
+				return resp, ctx.Err()
+			case <-time.After(streamRetryBackoff(streamRetries)):
+				continue
+			}
+		}
+		return resp, err
+	}
+}
+
+// maxStallRetries bounds same-call retries of a SILENT stream.
+const maxStallRetries = 1
+
+func isStall(err error) bool {
+	var st *provcore.StreamStallError
+	return errors.As(err, &st) || strings.Contains(err.Error(), "stream stalled")
+}
+
 // streamRetryBackoff returns the wait before retry attempt (1-based). Overridable in tests.
 var streamRetryBackoff = func(attempt int) time.Duration {
 	return time.Duration(attempt*2) * time.Second
@@ -1084,7 +1112,7 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 	// loop — a real inversion bug when it didn't. Both now run on the pinned
 	// model, which is the same model either way, so there is nothing to keep in
 	// sync.
-	for ; *iterations <= maxIterations; (*iterations)++ {
+	for ; ; (*iterations)++ {
 		req := wire.Request{Messages: *messages, Tools: s.toolDefsFor(ctx), Effort: s.effortOverride, MaxTokens: planMaxTokens}
 		var err error
 		resp, err = s.completeManaged(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), messages, *committedOut, false, true) // stream
@@ -1106,9 +1134,18 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		// A final read, an investigation, or a clarifying ask_user — execute and loop rather than
 		// forcing a stall (the model said it needs this before it can write/revise the plan).
 		*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
+		batchStart := time.Now()
 		results := s.executeBatchHooked(ctx, uses)
+		bc := batchContext{dur: time.Since(batchStart), mutated: changedState(uses, results), now: time.Now()}
 		*messages = append(*messages, wire.Message{Role: "user", Blocks: results})
 		s.recordTurn(resp.Text(), uses)
+		switch verdict, why := s.turn.loops.observeCtx(uses, results, bc); verdict {
+		case loopNudge:
+			*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: loopNudgeText(why)}})
+		case loopStop:
+			s.turnFailed.Store(true)
+			return resp, "", fmt.Errorf("stopped while writing the plan: %s — a loop, not progress", why)
+		}
 
 		// A delegated worker hit a terminal failure — it cannot succeed on a retry,
 		// so end the turn with the real cause instead of looping on it.
@@ -1116,7 +1153,6 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 			return resp, "", s.turn.fatalErr
 		}
 	}
-	return resp, strings.TrimSpace(resp.Text()), nil
 }
 
 // completeManaged runs the shared pre-dispatch context-budget check over req +
@@ -1182,35 +1218,37 @@ func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Re
 	// Streamed for the side channels only: reasoning summaries and the vendor's
 	// running usage reach the status line while the call works, so a long think
 	// is visibly alive. Reply text is NOT streamed (no Text handler): it still
-	// renders as one block when the call finishes, and with no text emitted the
-	// fallback walk stays available.
+	// renders as one block when the call finishes, and with no text emitted a
+	// same-model retry stays safe.
 	var resp wire.Response
 	var err error
-	for streamRetries := 0; ; {
-		s.beginCall()
-		resp, err = s.runner.Stream(ctx, purpose, req, wire.StreamHandler{
-			Reasoning: s.onReasoning,
-			Usage:     s.onCallUsage,
-		})
-		s.endCall()
-		s.traceWire(purpose, req, resp, err) // env-gated (MEMCODE_TRACE) end-to-end wire capture
-		if err != nil && ctx.Err() == nil && isStreamRetryable(err) && streamRetries < maxStreamRetries {
-			streamRetries++
-			s.emit(ctx, events.KindNote, map[string]any{
-				"note":    "stream_incomplete_retry",
-				"purpose": string(purpose),
-				"attempt": streamRetries,
-				"max":     maxStreamRetries,
-				"error":   err.Error(),
-			})
-			select {
-			case <-ctx.Done():
-				err = ctx.Err()
-			case <-time.After(streamRetryBackoff(streamRetries)):
-				continue
-			}
+	// USAGE-LIMIT SUSPENSION: a bound credential at its usage window (with a
+	// provider-reported reset) parks this call on a cancellable timer and then
+	// re-issues the SAME call from the SAME history — the failed call appended
+	// nothing and ran no tools, so nothing is repeated. Each new refusal's
+	// reset time is honored; one that stops moving forward is treated as
+	// unreliable and surfaces after maxStaleSuspensions (see suspend.go).
+	var lastReset time.Time
+	stale := 0
+	for {
+		resp, err = s.completeOnce(ctx, purpose, req)
+		exh, ok := suspendable(err)
+		if !ok || ctx.Err() != nil {
+			break
 		}
-		break
+		if !exh.ResetAt.After(lastReset) {
+			stale++
+		} else {
+			stale = 0
+		}
+		lastReset = exh.ResetAt
+		if stale >= maxStaleSuspensions {
+			break
+		}
+		if werr := s.awaitUsageReset(ctx, exh, purpose, req.Messages); werr != nil {
+			err = werr
+			break
+		}
 	}
 	if err != nil && resp.Model != "" {
 		s.recordServed(func(v *servedState) {

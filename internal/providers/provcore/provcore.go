@@ -44,19 +44,16 @@ func WithRetry[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 		// Vendor-agnostic: match Anthropic AND OpenAI (Responses) API errors, so
 		// both lanes retry. A type-assert on one SDK's error alone left the
 		// other's 429/5xx unretried.
-		code, hdr, ok := APIErrorInfo(err)
+		code, _, ok := APIErrorInfo(err)
 		if !ok {
 			return val, err // transport / non-API error — don't retry
 		}
-		if !IsRetryable(code) || attempt >= maxAttempts {
+		delay, retry := inlineRetry(err, code)
+		if !retry || attempt >= maxAttempts {
 			return val, err
 		}
-
-		delay := Backoff(attempt)
-		if hdr != nil {
-			if ra := RetryAfter(hdr); ra > 0 {
-				delay = ra
-			}
+		if delay == 0 {
+			delay = Backoff(attempt)
 		}
 		if ctx.Err() != nil {
 			return val, ctx.Err()
@@ -87,20 +84,49 @@ func StreamWithRetry(ctx context.Context, once func() (wire.Response, bool, erro
 		if err == nil {
 			return resp, nil
 		}
-		code, hdr, isAPI := APIErrorInfo(err)
-		if emitted || ctx.Err() != nil || !isAPI || !IsRetryable(code) || attempt >= maxAttempts {
+		code, _, isAPI := APIErrorInfo(err)
+		if emitted || ctx.Err() != nil || !isAPI || attempt >= maxAttempts {
 			return resp, err
 		}
-		delay := Backoff(attempt)
-		if hdr != nil {
-			if ra := RetryAfter(hdr); ra > 0 {
-				delay = ra
-			}
+		delay, retry := inlineRetry(err, code)
+		if !retry {
+			return resp, err
+		}
+		if delay == 0 {
+			delay = Backoff(attempt)
 		}
 		if serr := retrySleep(ctx, delay); serr != nil {
 			return resp, serr
 		}
 	}
+}
+
+// MaxInlineRetryWait is the longest wait a transport absorbs silently. A
+// longer Retry-After (or any usage window) goes up to the runtime, which shows
+// the user why execution paused instead of an unexplained Thinking spinner.
+const MaxInlineRetryWait = 60 * time.Second
+
+// inlineRetry decides one transport-level retry from the classified error:
+// only transient classes retry, a usage/credit/quota limit never does, a
+// silent (stalled) stream is left to the runtime's single same-call retry so
+// nested layers can't multiply five-minute stalls, and a Retry-After beyond
+// MaxInlineRetryWait is surfaced rather than slept on. delay 0 = use Backoff.
+func inlineRetry(err error, code int) (time.Duration, bool) {
+	var stall *StreamStallError
+	if errors.As(err, &stall) {
+		return 0, false
+	}
+	if !IsRetryable(code) {
+		return 0, false
+	}
+	l := Classify(err)
+	if !l.Class.Transient() {
+		return 0, false
+	}
+	if l.RetryAfter > MaxInlineRetryWait {
+		return 0, false
+	}
+	return l.RetryAfter, true
 }
 
 // retrySleep waits out one backoff, returning ctx.Err() on cancel. A package
@@ -141,6 +167,10 @@ func APIErrorInfo(err error) (status int, header http.Header, ok bool) {
 	if errors.As(err, &stall) {
 		return http.StatusServiceUnavailable, nil, true // a silent upstream is an unavailable one
 	}
+	var he *HTTPError
+	if errors.As(err, &he) && he.Status > 0 && he.Typed {
+		return he.Status, he.Header, true
+	}
 	extractorMu.RLock()
 	defer extractorMu.RUnlock()
 	for _, fn := range extractors {
@@ -164,7 +194,8 @@ func IsRetryable(code int) bool {
 // vendor's error), and retrying it only repeats the same refusal.
 func IsQuotaExhausted(body string) bool {
 	return strings.Contains(body, "insufficient_quota") ||
-		strings.Contains(body, "credit_balance_exhausted")
+		strings.Contains(body, "credit_balance_exhausted") ||
+		strings.Contains(body, "usage_limit_reached")
 }
 
 // RetryAfter parses a Retry-After header — the seconds form or the HTTP-date
@@ -186,8 +217,8 @@ func RetryAfter(h http.Header) time.Duration {
 	return 0
 }
 
-// Backoff is the bounded exponential delay for one attempt: 0.5s, 1s, 2s, 4s…
-// capped at 8s.
+// Backoff is the bounded exponential delay for one attempt: 1s, 2s, 4s…
+// capped at 20s, with equal jitter.
 func Backoff(attempt int) time.Duration {
 	d := time.Second << (attempt - 1)
 	if d > 20*time.Second {
@@ -216,28 +247,52 @@ func (e *StreamStallError) Error() string {
 	return fmt.Sprintf("%s stream stalled: no data for %s", e.Backend, e.Idle)
 }
 
+// StreamFirstEventTimeout bounds the wait from sending a streaming request
+// to its FIRST event (headers + message_start / response.created). Vendors
+// open the event stream before prefill/thinking, so a connection silent this
+// long is dead, not busy.
+var StreamFirstEventTimeout = 3 * time.Minute
+
 // StallWatch cancels a stream that goes silent: call Touch on every chunk, and
 // check Stalled when the stream errors. Stop it when the stream ends.
 type StallWatch struct {
 	idle    time.Duration
 	timer   *time.Timer
 	stalled atomic.Bool
+	idleFor atomic.Int64 // the bound that fired (first-event or inactivity)
+	touched atomic.Bool
 }
 
 // WatchStalls derives a context that is cancelled once idle passes with no
 // Touch, and the watch that tracks it.
 func WatchStalls(ctx context.Context, idle time.Duration) (context.Context, *StallWatch, context.CancelFunc) {
+	return WatchStream(ctx, idle, idle)
+}
+
+// WatchStream is WatchStalls with a separate bound for the first event: the
+// context is cancelled if nothing arrives within first, or if any later gap
+// exceeds idle.
+func WatchStream(ctx context.Context, first, idle time.Duration) (context.Context, *StallWatch, context.CancelFunc) {
 	sctx, cancel := context.WithCancel(ctx)
 	w := &StallWatch{idle: idle}
-	w.timer = time.AfterFunc(idle, func() { w.stalled.Store(true); cancel() })
+	w.idleFor.Store(int64(first))
+	w.timer = time.AfterFunc(first, func() { w.stalled.Store(true); cancel() })
 	return sctx, w, func() { w.timer.Stop(); cancel() }
 }
 
 // Touch records that data arrived, restarting the idle clock.
-func (w *StallWatch) Touch() { w.timer.Reset(w.idle) }
+func (w *StallWatch) Touch() {
+	if !w.touched.Swap(true) {
+		w.idleFor.Store(int64(w.idle))
+	}
+	w.timer.Reset(w.idle)
+}
 
 // Stalled reports whether the watch cancelled the stream for silence.
 func (w *StallWatch) Stalled() bool { return w.stalled.Load() }
+
+// Idle is the silence bound that applied when the watch fired.
+func (w *StallWatch) Idle() time.Duration { return time.Duration(w.idleFor.Load()) }
 
 // LogToolInputMalformed reports a replayed tool_use block whose Input is not
 // valid JSON — telemetry, never fatal. The event is marshaled (never string-

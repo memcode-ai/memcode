@@ -358,17 +358,23 @@ func (t *Transport) do(ctx context.Context, payload []byte, stream bool) (*http.
 		}
 		raw, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if ctx.Err() == nil && attempt < maxRetries && !provcore.IsQuotaExhausted(string(raw)) {
+		mapped := mapHTTPErrorHdr(resp.StatusCode, resp.Header, raw)
+		// Only transient failures retry here; a usage window, spent credits or
+		// a Retry-After longer than the inline bound go up to the runtime,
+		// which tells the user and waits deterministically.
+		lim := provcore.Classify(mapped)
+		if ctx.Err() == nil && attempt < maxRetries && !provcore.IsQuotaExhausted(string(raw)) &&
+			lim.Class.Transient() && lim.RetryAfter <= provcore.MaxInlineRetryWait {
 			delay, ok := retryAfterDelay(resp)
 			if !ok {
 				delay = backoffDelay(attempt)
 			}
-			if !t.sleep(ctx, attempt, mapHTTPError(resp.StatusCode, raw), delay) {
+			if !t.sleep(ctx, attempt, mapped, delay) {
 				return nil, ctx.Err()
 			}
 			continue
 		}
-		return nil, mapHTTPError(resp.StatusCode, raw)
+		return nil, mapped
 	}
 }
 

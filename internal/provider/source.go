@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/providers/provcore"
 )
 
 // Credential sources: the attached subscriptions (Claude, Codex, Copilot,
@@ -120,22 +122,93 @@ func (e *ErrNoCredential) Error() string {
 		e.Model, vendor, attached)
 }
 
-// ErrQuotaExhausted: a bound subscription or key hit its quota/rate window
-// (HTTP 429/402 after the adapter's own retries). Terminal for the turn: the
-// session is bound to that source, so nothing reissues it on other credentials.
+// ErrQuotaExhausted: a bound subscription or key hit a usage limit, rate
+// limit, credit or quota wall (after the adapter's own transient retries).
+// The session is bound to that source, so nothing reissues it on other
+// credentials or models. When ResetAt is known the runtime suspends and
+// resumes the same call at that time (Suspendable); otherwise the turn stops.
 type ErrQuotaExhausted struct {
 	Source  SourceInfo
 	Status  int
-	ResetAt time.Time // zero when unknown
-	Err     error
+	ResetAt time.Time // provider-reported reset; zero when unknown
+	Class   provcore.ErrorClass
+	Window  string // "5-hour", "weekly", … ("" when the provider didn't say)
+	Credits string // "out of usage credits" when reported
+	Key     string // usage-gate key of the bound credential
+	// FromGate: refused locally because another agent already learned this
+	// credential is exhausted — no request reached the provider.
+	FromGate bool
+	Err      error
 }
 
 func (e *ErrQuotaExhausted) Error() string {
-	msg := fmt.Sprintf("your %s %s hit its usage limit", ServingLabel(e.Source.Name), credentialNoun(e.Source.Kind))
-	if !e.ResetAt.IsZero() {
-		msg += " (resets ~" + e.ResetAt.Format("15:04") + ")"
+	return e.Notice(time.Local)
+}
+
+// Suspendable reports whether execution can wait for the limit to lift: a
+// usage window or rate limit with a provider-reported reset time. Credits
+// and quota walls without a reset need a user action, never a guessed wait.
+func (e *ErrQuotaExhausted) Suspendable() bool {
+	if e == nil || e.ResetAt.IsZero() {
+		return false
 	}
-	return msg
+	switch e.Class {
+	case provcore.ClassUsageLimit, provcore.ClassRateLimit, provcore.ClassCreditsExhausted:
+		return true
+	}
+	return false
+}
+
+// Notice is the one-line usage-limit message, Claude Code style:
+// "You've hit your 5-hour limit · resets 3:40pm (Asia/Saigon) · out of usage credits".
+func (e *ErrQuotaExhausted) Notice(loc *time.Location) string {
+	var lead string
+	switch e.Class {
+	case provcore.ClassRateLimit:
+		lead = "Rate limited by " + ServingLabel(e.Source.Name)
+	case provcore.ClassCreditsExhausted:
+		lead = "Your " + ServingLabel(e.Source.Name) + " " + credentialNoun(e.Source.Kind) + " is out of usage credits"
+	case provcore.ClassQuota:
+		lead = "Your " + ServingLabel(e.Source.Name) + " " + credentialNoun(e.Source.Kind) + " has insufficient quota"
+	default:
+		if e.Window != "" {
+			lead = "You've hit your " + e.Window + " limit"
+		} else {
+			lead = "You've hit your " + ServingLabel(e.Source.Name) + " usage limit"
+		}
+	}
+	parts := []string{lead}
+	if !e.ResetAt.IsZero() {
+		parts = append(parts, "resets "+FormatReset(e.ResetAt, loc, timeNow()))
+	} else {
+		parts = append(parts, "no reset time reported")
+	}
+	if e.Credits != "" && e.Class != provcore.ClassCreditsExhausted {
+		parts = append(parts, e.Credits)
+	}
+	return strings.Join(parts, " · ")
+}
+
+// FormatReset renders a reset instant the way Claude Code does: "3:40pm
+// (Asia/Saigon)", with the date when it is not today.
+func FormatReset(at time.Time, loc *time.Location, now time.Time) string {
+	if loc == nil {
+		loc = time.Local
+	}
+	t := at.In(loc)
+	clock := strings.ToLower(t.Format("3:04PM"))
+	if strings.HasSuffix(clock, ":00am") || strings.HasSuffix(clock, ":00pm") {
+		clock = strings.Replace(clock, ":00", "", 1)
+	}
+	n := now.In(loc)
+	if t.Year() != n.Year() || t.YearDay() != n.YearDay() {
+		clock = t.Format("Jan 2") + ", " + clock
+	}
+	zone := loc.String()
+	if zone == "Local" || zone == "" {
+		zone, _ = t.Zone()
+	}
+	return clock + " (" + zone + ")"
 }
 
 func (e *ErrQuotaExhausted) Unwrap() error { return e.Err }

@@ -54,6 +54,10 @@ func IsTerminal(err error) bool {
 			return false
 		}
 	}
+	var stall *provcore.StreamStallError
+	if errors.As(err, &stall) {
+		return false // a silent stream is transport trouble, not a doomed request
+	}
 	return terminalForFallback(err)
 }
 
@@ -81,6 +85,20 @@ func terminalForFallback(err error) bool {
 		return true
 	}
 	if errors.Is(err, provider.ErrNotLoggedIn) || errors.Is(err, provider.ErrGatewayOnly) {
+		return true
+	}
+	// A silent stream already spent its first-event/idle timeout in the
+	// adapter; the runtime's single same-call retry owns it. Retrying here too
+	// multiplied five-minute stalls across nested layers.
+	var stall *provcore.StreamStallError
+	if errors.As(err, &stall) {
+		return true
+	}
+	// Usage windows, spent credits and quota walls refuse again until a reset
+	// or a user action — the runtime suspends or stops on them, never a blind
+	// same-model retry.
+	switch provcore.Classify(err).Class {
+	case provcore.ClassUsageLimit, provcore.ClassCreditsExhausted, provcore.ClassQuota:
 		return true
 	}
 	return terminalStatus(err)

@@ -20,33 +20,54 @@ func (l *Lazy) routeInference(r wire.Request) (wire.Request, *conn, *credSource,
 	return r, nil, nil, ErrMissingBinding
 }
 
-// classifyQuotaErr wraps a source's terminal quota/rate failure as
-// ErrQuotaExhausted. 400/404 (bad request / unknown model — e.g. an id the
+// classifyQuotaErr wraps a source's usage/rate/credit/quota failure as
+// ErrQuotaExhausted, carrying the provider's structured reset metadata
+// (provcore.Classify). 400/404 (bad request / unknown model — e.g. an id the
 // codex backend doesn't serve) are ordinary errors and pass through: a
-// model-404 must never read as "subscription exhausted".
-func classifyQuotaErr(cs *credSource, err error) error {
+// model-404 must never read as "subscription exhausted". A limit with a known
+// reset is published to the usage gate so every agent on the same credential
+// waits instead of rediscovering it.
+func classifyQuotaErr(cs *credSource, b *wire.ExecutionBinding, err error) error {
 	if err == nil {
 		return nil
 	}
-	code, hdr, isAPI := provcore.APIErrorInfo(err)
-	if !isAPI {
+	lim := provcore.Classify(err)
+	code := lim.Status
+	if code == 0 {
 		// Compat sources (copilot) surface plain "… http NNN: …" errors rather
 		// than extractor-typed SDK errors — sniff the status from the text.
 		code = sniffHTTPStatus(err.Error())
 	}
-	if code != 429 && code != 402 {
-		return err
-	}
-	exh := &ErrQuotaExhausted{
-		Source: cs.info(),
-		Status: code,
-		Err:    err,
-	}
-	if hdr != nil {
-		if d := provcore.RetryAfter(hdr); d > 0 {
-			exh.ResetAt = timeNow().Add(d)
+	switch lim.Class {
+	case provcore.ClassUsageLimit, provcore.ClassCreditsExhausted, provcore.ClassQuota:
+	case provcore.ClassRateLimit:
+	default:
+		if code != 429 && code != 402 {
+			return err
+		}
+		lim.Class = provcore.ClassRateLimit
+		if code == 402 {
+			lim.Class = provcore.ClassCreditsExhausted
 		}
 	}
+	if code == 0 {
+		code = 429
+	}
+	model := ""
+	if b != nil {
+		model = b.Model
+	}
+	exh := &ErrQuotaExhausted{
+		Source:  cs.info(),
+		Status:  code,
+		ResetAt: lim.ResetAt,
+		Class:   lim.Class,
+		Window:  lim.Window,
+		Credits: lim.Credits,
+		Key:     gateKey(b, model, lim.ModelScope),
+		Err:     err,
+	}
+	gate.record(exh)
 	return exh
 }
 

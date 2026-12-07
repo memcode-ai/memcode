@@ -36,6 +36,14 @@ func (s *appState) modalUp() bool {
 // otherwise an idle marker (with a queued-count badge when input is waiting).
 func (s *appState) statusRow() ui.Widget {
 	if s.busy() {
+		// Parked on a provider usage limit: no inference is running, so no
+		// spinner and no Thinking clock — just when it resumes and how to stop.
+		if sus, ok := s.w.sess.Suspended(); ok {
+			return ui.RichText{Spans: []ui.TextSpan{
+				{Text: "◌ Waiting for usage limit reset · resumes " + provider.FormatReset(sus.Until, time.Local, time.Now()) + " ", Style: s.sty.muted},
+				{Text: "(esc to cancel)", Style: s.sty.dim},
+			}}
+		}
 		frame := string(spinFrames[s.spin%len(spinFrames)])
 		if s.busyOwner == runtime.OwnerAsync && s.asyncLabel != "" {
 			// Not model work: name it, and leave out tokens and effort.

@@ -382,6 +382,7 @@ func (s *appState) resumeChat(ref string) {
 	s.w.sess.SetResume(id)
 	s.chat = s.w.sess.StartChat(s.w.ctx)
 	s.sysln("↩ resumed " + id + " — the conversation continues where it left off.")
+	s.resumeSuspendedWork()
 }
 
 // forkChat copies a session's transcript (+ checkpoints) to a NEW session id and

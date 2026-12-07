@@ -17,7 +17,9 @@ type fakeVendor struct {
 	mu      sync.Mutex
 	models  []string
 	headers []http.Header
-	status  int // non-zero: answer every call with this HTTP status
+	status  int         // non-zero: answer every call with this HTTP status
+	errBody string      // error body for status (default {"error":{"message":"quota"}})
+	errHdr  http.Header // extra response headers for status
 }
 
 func (f *fakeVendor) serve() *httptest.Server {
@@ -28,11 +30,17 @@ func (f *fakeVendor) serve() *httptest.Server {
 		m, _ := body["model"].(string)
 		f.models = append(f.models, m)
 		f.headers = append(f.headers, r.Header.Clone())
-		status := f.status
+		status, errBody, errHdr := f.status, f.errBody, f.errHdr
 		f.mu.Unlock()
 		if status != 0 {
+			for k, v := range errHdr {
+				w.Header()[k] = v
+			}
 			w.WriteHeader(status)
-			_, _ = w.Write([]byte(`{"error":{"message":"quota"}}`))
+			if errBody == "" {
+				errBody = `{"error":{"message":"quota"}}`
+			}
+			_, _ = w.Write([]byte(errBody))
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

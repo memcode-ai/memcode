@@ -82,7 +82,7 @@ func TestFriendlyErrorQuotaExhausted(t *testing.T) {
 		Status: 429,
 		Err:    errors.New(`POST "https://api.anthropic.com/v1/messages": 429 Too Many Requests {"type":"error","error":{"message":"5-hour limit reached"}}`),
 	}
-	want := "your claude subscription hit its usage limit: 5-hour limit reached"
+	want := "You've hit your claude usage limit · no reset time reported: 5-hour limit reached"
 	if got := FriendlyError(fmt.Errorf("turn: %w", exh)); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}

@@ -44,6 +44,13 @@ func init() {
 		}
 		return 0, nil, false
 	})
+	provcore.RegisterErrorBody(func(err error) (string, bool) {
+		var oaErr *oai.Error
+		if errors.As(err, &oaErr) {
+			return oaErr.RawJSON(), true
+		}
+		return "", false
+	})
 }
 
 // OpenAI is the strong-tier ModelProvider backed by the OpenAI Responses API (GPT-5.6
@@ -509,7 +516,12 @@ func (o *OpenAI) Stream(ctx context.Context, r wire.Request, h wire.StreamHandle
 // were forwarded to h (a stream that has started can't be safely retried).
 func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewParams, r wire.Request, h wire.StreamHandler) (_ wire.Response, emitted bool, _ error) {
 	cl := o.client()
-	stream := cl.Responses.NewStreaming(ctx, params)
+	// Bounded first-event and inactivity timeouts (Codex's own client uses a
+	// 5-minute stream idle bound too): a silent connection becomes a
+	// StreamStallError instead of an indefinite Thinking spinner.
+	sctx, watch, stopWatch := provcore.WatchStream(ctx, provcore.StreamFirstEventTimeout, provcore.StreamStallIdle)
+	defer stopWatch()
+	stream := cl.Responses.NewStreaming(sctx, params)
 
 	// Function calls accumulate by output index; text accumulates by item id; reasoning
 	// by item id. The stream union is a FLATTENED struct — we switch on evt.Type and read
@@ -536,6 +548,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 	}
 
 	for stream.Next() {
+		watch.Touch()
 		evt := stream.Current()
 		switch evt.Type {
 		case "response.output_text.delta":
@@ -666,7 +679,18 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			if provcore.IsOverflowMessage(msg) {
 				return partial, emitted, &provcore.ContextOverflowError{Backend: o.backend, Message: msg}
 			}
-			return partial, emitted, fmt.Errorf("openai %s: %s", evt.Type, msg)
+			// Keep the structured error (code + body) so the usage-limit
+			// classifier reads the code, not the prose.
+			code := evt.Code
+			if code == "" {
+				code = string(evt.Response.Error.Code)
+			}
+			body, _ := json.Marshal(map[string]any{"error": map[string]any{"code": code, "message": msg}})
+			if raw := evt.RawJSON(); raw != "" && strings.Contains(raw, "resets_") {
+				body = []byte(raw) // the event itself carries reset metadata
+			}
+			return partial, emitted, &provcore.HTTPError{Backend: o.backend, Status: streamEventStatus(code), Body: string(body), Typed: true,
+				Msg: fmt.Sprintf("openai %s: %s", evt.Type, msg)}
 		}
 	}
 	if err := stream.Err(); err != nil {
@@ -682,13 +706,18 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		if ctx.Err() != nil {
 			return partial, emitted, ctx.Err()
 		}
+		if watch.Stalled() {
+			return partial, emitted, &provcore.StreamStallError{Backend: o.backend, Idle: watch.Idle()}
+		}
 		var apiErr *oai.Error
 		if errors.As(err, &apiErr) {
 			msg := apiErr.Message
 			if provcore.IsOverflowMessage(msg) {
 				return partial, emitted, &provcore.ContextOverflowError{Backend: o.backend, Message: msg}
 			}
-			return partial, emitted, fmt.Errorf("openai %d: %s", apiErr.StatusCode, msg)
+			// %w keeps the SDK error (status, headers, body) visible to the
+			// retry kernel and the usage-limit classifier.
+			return partial, emitted, fmt.Errorf("openai %d: %s: %w", apiErr.StatusCode, msg, apiErr)
 		}
 		return partial, emitted, fmt.Errorf("openai stream: %w", err)
 	}
@@ -863,3 +892,18 @@ func (o *OpenAI) Model() string { return o.defaultModel }
 
 // _keep param import referenced (used in buildParams via oai.String/Bool/Int aliases).
 var _ = param.NewOpt[string]
+
+// streamEventStatus maps an SSE error event's code to the HTTP status the
+// same failure carries on a plain response, so status-keyed policy (retry,
+// classification) treats both transports alike. 0 = not status-shaped.
+func streamEventStatus(code string) int {
+	switch code {
+	case "rate_limit_exceeded", "usage_limit_reached", "insufficient_quota":
+		return http.StatusTooManyRequests
+	case "server_error", "server_is_overloaded", "slow_down":
+		return http.StatusServiceUnavailable
+	case "invalid_api_key":
+		return http.StatusUnauthorized
+	}
+	return 0
+}
