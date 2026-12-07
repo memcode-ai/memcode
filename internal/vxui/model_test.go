@@ -15,7 +15,7 @@ func TestModelPickerRowsByokColumn(t *testing.T) {
 		{label: "terra", name: "GPT-5.6 Terra", desc: "Everyday OpenAI", window: 400_000},
 		{label: "kimi-k3", name: "Kimi K3", desc: "Moonshot flagship", window: 1_000_000, byok: true},
 	}
-	rows := modelPickerRows(entries, "", "")
+	rows := modelPickerRows(entries, "")
 	if len(rows) != len(entries) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(entries))
 	}
@@ -33,7 +33,7 @@ func TestModelPickerRowsByokColumn(t *testing.T) {
 	for i := range entries {
 		entries[i].byok = false
 	}
-	for _, row := range modelPickerRows(entries, "", "") {
+	for _, row := range modelPickerRows(entries, "") {
 		if strings.Contains(row, "byok") {
 			t.Errorf("unkeyed picker must not render a byok tag: %q", row)
 		}
@@ -50,7 +50,7 @@ func TestEndpointPickerRows(t *testing.T) {
 		{label: "sonnet", name: "sonnet", window: 1_000_000},
 		{freeText: true},
 	}
-	rows := modelPickerRows(entries, "mistral:latest", "")
+	rows := modelPickerRows(entries, "mistral:latest")
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d, want 3", len(rows))
 	}
@@ -103,10 +103,10 @@ func TestCostShowsUSD(t *testing.T) {
 // ASCII and non-ASCII rows alike.
 func TestModelPickerRowsNonASCIIAlignment(t *testing.T) {
 	entries := []modelEntry{
-		{label: "sonnet", name: "plain-model-xxxxxxxxxxxxxx", desc: "ascii row", window: 1_000_000, source: "gateway"},
-		{label: "sonnet", name: "übermodel-αβγ-xxxxxxxxxxxxx", desc: "unicode row", window: 500_000, source: "claude-sub"},
+		{label: "sonnet", name: "plain-model-xxxxxxxxxxxxxx", desc: "ascii row", window: 1_000_000},
+		{label: "sonnet", name: "übermodel-αβγ-xxxxxxxxxxxxx", desc: "unicode row", window: 500_000},
 	}
-	rows := modelPickerRows(entries, "", "")
+	rows := modelPickerRows(entries, "")
 	if len([]rune(rows[0])) != len([]rune(rows[1])) {
 		t.Fatalf("window column sheared across ASCII vs non-ASCII rows:\n%s (%d runes)\n%s (%d runes)",
 			rows[0], len([]rune(rows[0])), rows[1], len([]rune(rows[1])))
@@ -144,7 +144,7 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 		}
 	}
 
-	rows := modelPickerRows(sorted, "sonnet", "")
+	rows := modelPickerRows(sorted, "sonnet")
 	if !strings.Contains(rows[1], "Sonnet 5.5 ✔") {
 		t.Errorf("current selection indicator missing on sonnet row: %q", rows[1])
 	}
@@ -155,35 +155,33 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 	}
 }
 
-// One model several sources can serve is one row per source, each naming the
-// model's provider and the source it binds to; the ✔ marks only the session's
-// bound source.
-func TestSelectorRowsShowProviderAndSource(t *testing.T) {
+// The selector shows models, not credential sources: no Provider/Source
+// columns, no source names, and each model once — the source is resolved on
+// selection. This is the original layout (Model · Input · Cache · Output ·
+// Context [byok]).
+func TestSelectorRowsShowModelsNotSources(t *testing.T) {
 	entries := []modelEntry{
-		{label: "opus", name: "Opus 5.5", window: 1_000_000, source: "gateway"},
-		{label: "opus", name: "Opus 5.5", window: 1_000_000, source: "claude-sub"},
-		{label: "terra", name: "GPT-6.1 Terra", window: 1_050_000, source: "codex"},
+		{label: "opus", name: "Opus 5.5", window: 1_000_000},
+		{label: "terra", name: "GPT-6.1 Terra", window: 1_050_000},
 	}
 	hdr := modelPickerHeader(entries)
-	for _, col := range []string{"Model", "Provider", "Source"} {
+	if strings.Fields(hdr)[0] != "Model" || strings.Contains(hdr, "Source") || strings.Contains(hdr, "Provider") {
+		t.Errorf("header = %q, want the original Model/Input/Cache/Output/Context columns", hdr)
+	}
+	for _, col := range []string{"Input", "Cache", "Output", "Context"} {
 		if !strings.Contains(hdr, col) {
 			t.Errorf("header %q missing %q", hdr, col)
 		}
 	}
-	rows := modelPickerRows(entries, "opus", "claude-sub")
-	if !strings.Contains(rows[0], "anthropic") || !strings.Contains(rows[0], "gateway") || strings.Contains(rows[0], "✔") {
-		t.Errorf("gateway opus row = %q, want provider+source and no ✔", rows[0])
+	rows := modelPickerRows(entries, "opus")
+	if !strings.Contains(rows[0], "Opus 5.5 ✔") {
+		t.Errorf("current model must carry the ✔: %q", rows[0])
 	}
-	if !strings.Contains(rows[1], "claude-sub") || !strings.Contains(rows[1], "✔") {
-		t.Errorf("bound opus row = %q, want claude-sub ✔", rows[1])
-	}
-	if !strings.Contains(rows[2], "openai") || !strings.Contains(rows[2], "codex") {
-		t.Errorf("terra row = %q", rows[2])
-	}
-	// Signed out (no sources): no provider/source columns at all.
-	for _, r := range modelPickerRows([]modelEntry{{label: "opus", name: "Opus 5.5"}}, "", "") {
-		if strings.Contains(r, "gateway") {
-			t.Errorf("sourceless row grew a source: %q", r)
+	for _, r := range rows {
+		for _, src := range []string{"gateway", "claude-sub", "codex", "copilot", "ownkey", "anthropic", "openai"} {
+			if strings.Contains(r, src) {
+				t.Errorf("selector row exposes %q: %q", src, r)
+			}
 		}
 	}
 }

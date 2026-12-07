@@ -13,8 +13,9 @@ import (
 )
 
 // bindingRecorder answers like the plan fake and records the binding every
-// request carried, by purpose. Two sources serve every model, so a selection
-// without a source is ambiguous and the selector lists both.
+// request carried, by purpose. Two sources serve every model; like the real
+// provider, a selection without a source binds the preferred one (the
+// subscription), and the selector shows each model once with no source.
 type bindingRecorder struct {
 	mu   sync.Mutex
 	seen map[string][]wire.ExecutionBinding
@@ -43,7 +44,7 @@ func (p *bindingRecorder) NewExecutionBinding(model, source string) (wire.Execut
 }
 
 func (p *bindingRecorder) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
-	return fakeBinding(model, "gateway"), nil
+	return fakeBinding(model, p.ServingSources(model)[0]), nil
 }
 
 // Preferred first, as the real provider orders them: the subscription, then the gateway.
@@ -79,8 +80,9 @@ func TestAdvisorSelectorEscapeCancels(t *testing.T) {
 	}
 }
 
-// Enter on a selector row runs the advisor on exactly that model and source,
-// on its own advisor-scoped binding; the session's binding is untouched.
+// Enter on a selector row runs the advisor on that model, bound to the
+// preferred source resolved internally (the subscription), on its own
+// advisor-scoped binding; the session's binding is untouched.
 func TestAdvisorSelectorBindsTheSelectedRow(t *testing.T) {
 	prov := &bindingRecorder{}
 	st, be, runner := newPlanRunner(t, prov)
@@ -91,13 +93,11 @@ func TestAdvisorSelectorBindsTheSelectedRow(t *testing.T) {
 	for i, e := range st.modelEntries {
 		if e.label == "opus" {
 			opusRows++
-			if e.source == "claude-sub" {
-				pick = i
-			}
+			pick = i
 		}
 	}
-	if opusRows != 1 || pick < 0 {
-		t.Fatalf("opus rows = %d (claude-sub at %d): want ONE row per model, on the subscription", opusRows, pick)
+	if opusRows != 1 {
+		t.Fatalf("opus rows = %d: want each model exactly once", opusRows)
 	}
 	st.SetState(func() { st.modelSel = pick })
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, time.Now())
@@ -133,12 +133,12 @@ func TestReviewSelectorBindsTheSelectedRow(t *testing.T) {
 	pumpUntil(t, be, runner, func() bool { return st.modelPicking && len(st.modelEntries) > 1 })
 	pick := -1
 	for i, e := range st.modelEntries {
-		if e.label == "sonnet" && e.source == "claude-sub" {
+		if e.label == "sonnet" {
 			pick = i
 		}
 	}
 	if pick < 0 {
-		t.Fatal("no sonnet · claude-sub row")
+		t.Fatal("no sonnet row")
 	}
 	st.SetState(func() { st.modelSel = pick })
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, time.Now())

@@ -72,9 +72,11 @@ one operation and that never touches the session's.
 | `scope` | `""` for the session, or the operation it authorizes |
 
 - **One selector, one list.** `/model`, `/advisor` and "Review with another model" open the
-  same selector: **one row per model**, shown with the source it binds to. Enter selects;
-  Escape cancels and changes nothing. Typed forms: `/model <model> [source]`,
-  `/advisor [model [source]] [question]` — naming a source overrides the default.
+  same selector, which lists **models, not sources**: each model once (Model · Input ·
+  Cache · Output · Context, grouped by family, cheapest first).
+  Enter selects; Escape cancels and changes nothing. The source is resolved on selection
+  (below) and shown in the session footer. Typed forms: `/model <model> [source]`,
+  `/advisor [model [source]] [question]` — naming a source is the advanced override.
 - **Subscriptions first.** A model selected without a source binds to its preferred
   serving source: an attached subscription for that vendor (`claude-sub`, `codex`,
   `grok-sub`, then `copilot`), then an exported own key, then the gateway or endpoint.

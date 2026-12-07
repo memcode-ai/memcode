@@ -26,14 +26,15 @@ type modelEntry struct {
 	desc     string // one-line description ("1M context · Efficient for routine tasks")
 	group    string // model family/provider group ("Claude", "OpenAI", "Gemini", …)
 	window   int
-	byok     bool   // served by a vendor the user brought their own API key for
-	source   string // the connected source this row binds to ("" = signed out: pin only)
-	freeText bool   // the "type a model id" row (endpoint mode's fallback entry)
+	byok     bool // served by a vendor the user brought their own API key for
+	freeText bool // the "type a model id" row (endpoint mode's fallback entry)
 }
 
-// Selector purposes: what a selection in the ONE model selector means. Every
-// purpose produces an execution binding (model + source); only its scope
-// differs — the session's own, or one advisor question / plan review.
+// Selector purposes: what a selection in the ONE model selector means. Rows are
+// models, never credential sources: selecting one resolves the preferred
+// source internally (subscription, then own key, then gateway) and makes an
+// execution binding whose scope differs by purpose — the session's own, or
+// one advisor question / plan review.
 const (
 	pickSession     = ""
 	pickAdvisor     = "advisor"
@@ -42,8 +43,8 @@ const (
 )
 
 // modelSlash handles /model. No arg opens the selector; /model <model>
-// [source] selects directly (the source may be omitted only when one
-// connected source can serve the model).
+// selects directly on the preferred source; /model <model> <source> is the
+// advanced override that names the credential source explicitly.
 func (s *appState) modelSlash(args string) {
 	fields := strings.Fields(args)
 	switch {
@@ -66,9 +67,8 @@ func (s *appState) modelSlash(args string) {
 
 // openModelSelector opens the shared selector for purpose at once from the
 // cached model list (the boot fetch fills it; the embedded catalog stands in
-// before that), then refreshes behind the open selector. Each row is one
-// model on one connected source; a model several sources can serve appears
-// once per source.
+// before that), then refreshes behind the open selector. Each model appears
+// once.
 func (s *appState) openModelSelector(purpose string) {
 	cur := s.w.sess.Pin()
 	s.SetState(func() { s.modelPickPurpose = purpose })
@@ -86,14 +86,14 @@ func (s *appState) openModelSelector(purpose string) {
 				return
 			}
 			s.SetState(func() {
-				// Keep the highlighted row on the same model+source when the list changes.
-				var keep modelEntry
+				// Keep the highlighted row on the same model when the list changes.
+				label := ""
 				if s.modelSel < len(s.modelEntries) {
-					keep = s.modelEntries[s.modelSel]
+					label = s.modelEntries[s.modelSel].label
 				}
 				s.modelEntries, s.modelSel = fresh, 0
 				for i, e := range fresh {
-					if e.label == keep.label && e.source == keep.source {
+					if e.label == label {
 						s.modelSel = i
 					}
 				}
@@ -102,13 +102,12 @@ func (s *appState) openModelSelector(purpose string) {
 	}()
 }
 
-// selectorEntries builds the ONE model list: one row per pinnable model,
-// shown with the source it binds to (ServingSources[0], a subscription when
-// one is attached). Other sources stay reachable with /model <model> <source>.
-// Signed out, the session selector still lists models (pin only — the binding
-// is made after sign-in), as it does on a provider without bindings; an
-// advisor or review needs a source now, so unservable models are omitted for
-// them.
+// selectorEntries builds the model list: one row per pinnable model that some
+// connected source can serve. Which source serves it is resolved on selection,
+// not shown here. Signed out, the session selector still lists every model
+// (pin only — the binding is made after sign-in), as it does on a provider
+// without bindings; an advisor or review needs a source now, so unservable
+// models are omitted for them.
 func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string) []modelEntry {
 	connected, bindable := s.w.sess.Connected(), s.w.sess.CanBind()
 	entries := make([]modelEntry, 0, len(pins))
@@ -117,18 +116,13 @@ func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string
 		if name == "" {
 			name = p.Label
 		}
-		base := modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok}
-		sources := s.w.sess.ServingSources(p.Label)
-		if len(sources) == 0 {
-			if purpose == pickSession && (!connected || !bindable) {
-				entries = append(entries, base)
-			}
+		e := modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok}
+		if len(s.w.sess.ServingSources(p.Label)) == 0 && (purpose != pickSession || (connected && bindable)) {
 			continue
 		}
-		base.source = sources[0]
-		entries = append(entries, base)
+		entries = append(entries, e)
 	}
-	return entries
+	return sortModelEntries(entries)
 }
 
 func entryFamily(e modelEntry) string {
@@ -209,9 +203,8 @@ func sameEntries(a, b []modelEntry) bool {
 }
 
 // openEndpointSelector is the selector against a custom endpoint: its model
-// list (the config-curated allowlist when set, else GET {base}/models), every
-// row on the endpoint source, plus the free-text row for endpoints that list
-// nothing.
+// list (the config-curated allowlist when set, else GET {base}/models), plus
+// the free-text row for endpoints that list nothing.
 func (s *appState) openEndpointSelector(ep provider.Endpoint, cur, purpose string) {
 	s.runAsyncAs("loading models", func(ctx context.Context) string {
 		ids := ep.Models // the user's curated list is authoritative when present
@@ -223,9 +216,9 @@ func (s *appState) openEndpointSelector(ep provider.Endpoint, cur, purpose strin
 			// Window as declared for the endpoint, else from the embedded
 			// catalog when the id is known, blank otherwise — never a made-up
 			// number for a local model.
-			entries = append(entries, modelEntry{label: id, name: id, window: ep.LimitsFor(id).ContextWindow, source: provider.SourceEndpoint})
+			entries = append(entries, modelEntry{label: id, name: id, window: ep.LimitsFor(id).ContextWindow})
 		}
-		entries = append(entries, modelEntry{freeText: true, source: provider.SourceEndpoint})
+		entries = append(entries, modelEntry{freeText: true})
 		s.openModelPicker(entries, cur)
 		return ""
 	})
@@ -379,7 +372,7 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 				s.modelPicking = id == "" // empty submit stays in the picker
 			})
 			if id != "" {
-				s.applyPickedModel(modelEntry{label: id, name: id, window: provider.CatalogWindow(id), source: provider.SourceEndpoint})
+				s.applyPickedModel(modelEntry{label: id, name: id, window: provider.CatalogWindow(id)})
 			}
 			return ui.EventHandled
 		case "Escape":
@@ -441,13 +434,13 @@ func (s *appState) applyPickedModel(e modelEntry) {
 	s.SetState(func() { s.modelPickPurpose = "" })
 	switch purpose {
 	case pickAdvisor:
-		s.adviseWith(e.label, e.source, s.advisorQuestion)
+		s.adviseWith(e.label, "", s.advisorQuestion)
 	case pickPlanAdvisor:
-		s.planAdviseWith(e.label, e.source)
+		s.planAdviseWith(e.label, "")
 	case pickReview:
-		s.planReviewWithModel(e.label, e.source, e.name)
+		s.planReviewWithModel(e.label, "", e.name)
 	default:
-		s.selectSessionModel(e.label, e.source, e.name, e.window)
+		s.selectSessionModel(e.label, "", e.name, e.window)
 	}
 }
 
@@ -492,11 +485,7 @@ func (s *appState) modelPickerView() ui.Widget {
 		ui.RichText{Spans: []ui.TextSpan{{Text: hdr, Style: s.sty.muted}}},
 	)
 	opts := make([]choice, 0, len(s.modelEntries))
-	origSource := ""
-	if b, ok := s.w.sess.ExecutionBinding(); ok {
-		origSource = b.Source
-	}
-	for _, row := range modelPickerRows(s.modelEntries, s.modelOrig, origSource) {
+	for _, row := range modelPickerRows(s.modelEntries, s.modelOrig) {
 		opts = append(opts, choice{label: row})
 	}
 	rows = append(rows, s.optionList(opts, s.modelSel, false)...)
@@ -518,33 +507,9 @@ func fmtPrice(v float64) string {
 	return "$" + s
 }
 
-// entryProvider names the provider a row's model belongs to.
-func entryProvider(e modelEntry) string {
-	if e.source == provider.SourceEndpoint {
-		return "endpoint"
-	}
-	if v := catalog.ModelVendor(e.label); v != "" {
-		return v
-	}
-	return e.group
-}
-
-// showsSources reports whether the rows carry sources (always, once any
-// source is connected): the selector then shows Provider and Source columns.
-func showsSources(entries []modelEntry) bool {
-	for _, e := range entries {
-		if e.source != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func modelPickerCols(entries []modelEntry) (nameW, provW, srcW, inW, cacheW, outW, winW int) {
+func modelPickerCols(entries []modelEntry) (nameW, inW, cacheW, outW, winW int) {
 	rlen := utf8.RuneCountInString
 	nameW = rlen("Model")
-	provW = rlen("Provider")
-	srcW = rlen("Source")
 	inW = rlen("Input")
 	cacheW = rlen("Cache")
 	outW = rlen("Output")
@@ -556,12 +521,6 @@ func modelPickerCols(entries []modelEntry) (nameW, provW, srcW, inW, cacheW, out
 		}
 		if w := rlen(n); w > nameW {
 			nameW = w
-		}
-		if w := rlen(entryProvider(e)); w > provW {
-			provW = w
-		}
-		if w := rlen(e.source); w > srcW {
-			srcW = w
 		}
 		if p, ok := catalog.LookupModelPricing(e.label); ok {
 			if w := rlen(fmtPrice(p.Input)); w > inW {
@@ -579,11 +538,11 @@ func modelPickerCols(entries []modelEntry) (nameW, provW, srcW, inW, cacheW, out
 		}
 	}
 	nameW += 2 // room for " ✔"
-	return nameW, provW, srcW, inW, cacheW, outW, winW
+	return nameW, inW, cacheW, outW, winW
 }
 
 func modelPickerNameWidth(entries []modelEntry) int {
-	nameW, _, _, _, _, _, _ := modelPickerCols(entries)
+	nameW, _, _, _, _ := modelPickerCols(entries)
 	return nameW
 }
 
@@ -602,13 +561,9 @@ func padRightRunes(s string, w int) string {
 }
 
 func modelPickerHeader(entries []modelEntry) string {
-	nameW, provW, srcW, inW, cacheW, outW, winW := modelPickerCols(entries)
+	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
 	// optionList prefixes every row with 2 columns ("  " or "❯ "), so "Model" spans 2+nameW.
-	h := padRightRunes("Model", 2+nameW)
-	if showsSources(entries) {
-		h += "   " + padRightRunes("Provider", provW) + "   " + padRightRunes("Source", srcW)
-	}
-	return h +
+	return padRightRunes("Model", 2+nameW) +
 		"   " + padLeftRunes("Input", inW) +
 		"   " + padLeftRunes("Cache", cacheW) +
 		"   " + padLeftRunes("Output", outW) +
@@ -616,13 +571,12 @@ func modelPickerHeader(entries []modelEntry) string {
 }
 
 // modelPickerRows lays out the selector rows in aligned columns: friendly name
-// (✔ marks the session's model on its bound source), provider and source,
-// Input / Cache / Output prices per MTok, Context window, and a trailing byok
-// tag when served on the user's own API key.
-func modelPickerRows(entries []modelEntry, orig, origSource string) []string {
+// (✔ marks the session's model), Input / Cache / Output prices per MTok,
+// Context window, and a trailing byok tag when served on the user's own API
+// key. Rows are models only: no credential source is shown.
+func modelPickerRows(entries []modelEntry, orig string) []string {
 	const freeTextName = "Type a model id…"
-	nameW, provW, srcW, inW, cacheW, outW, winW := modelPickerCols(entries)
-	withSources := showsSources(entries)
+	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if e.freeText {
@@ -630,13 +584,10 @@ func modelPickerRows(entries []modelEntry, orig, origSource string) []string {
 			continue
 		}
 		name := e.name
-		if e.label == orig && (origSource == "" || e.source == "" || e.source == origSource) {
+		if e.label == orig {
 			name += " ✔"
 		}
-		row := padRightRunes(name, nameW)
-		if withSources {
-			row += "   " + padRightRunes(entryProvider(e), provW) + "   " + padRightRunes(e.source, srcW)
-		}
+		name = padRightRunes(name, nameW)
 		inStr, cacheStr, outStr := "-", "-", "-"
 		if p, ok := catalog.LookupModelPricing(e.label); ok {
 			inStr = fmtPrice(p.Input)
@@ -648,7 +599,8 @@ func modelPickerRows(entries []modelEntry, orig, origSource string) []string {
 		if w != "" || e.byok {
 			winCell = padLeftRunes(w, winW)
 		}
-		row += "   " + padLeftRunes(inStr, inW) +
+		row := name +
+			"   " + padLeftRunes(inStr, inW) +
 			"   " + padLeftRunes(cacheStr, cacheW) +
 			"   " + padLeftRunes(outStr, outW)
 		if winCell != "" {
