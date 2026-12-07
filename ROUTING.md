@@ -226,27 +226,13 @@ The gateway is a **metered serving endpoint**, deployed separately from this rep
   vendor identity, capabilities, windows, BYOK coverage, credits state. Anything new the
   client needs gets added there explicitly, never smuggled back into gateway routing.
 
-## Legacy (unbound) clients: the migration policy
+## No unbound requests
 
-Every memcode CLI released before execution bindings, and every third-party
-OpenAI-compatible client, sends requests WITHOUT `memcode_binding`. They are served
-only during an announced migration window (`gateway/internal/server/binding.go`):
-
-- Allowed while `MEMCODE_ALLOW_UNBOUND` is on (default on). Every unbound response
-  carries `Deprecation: true`, `Sunset: Mon, 01 Mar 2027` and a deprecation link.
-- The legacy payer lanes `""` / `byok_preferred` (the user's key when on file, else
-  credits) exist only on this path. A bound request can never use them, and nothing on
-  the legacy path relaxes a bound request's validation.
-- Retired model names (aliases) are refused for everyone, legacy included — CLIs up to
-  v0.50.0 that still send `gpt-oss-120b` for helper calls get `model_retired` naming
-  `haiku`.
-- `/v1/advisor` answers 410. The `vllm` backend tag is still accepted client-side for a
-  gateway that has not been redeployed.
-
-Removal: release the binding CLI; once unbound memcode traffic is zero for 30 days (or at
-the sunset), set `MEMCODE_ALLOW_UNBOUND=0` (unbound → `400 binding_required` naming the
-upgrade); then delete the unbound branch, the `byok_preferred` lane and the `vllm` tag,
-and unmount `/v1/advisor` one release later.
+The gateway serves only bound requests. A request without a `memcode_binding` claim
+object (including the bare context-id string sent by CLIs up to v0.56.21) is refused
+with `400 binding_required`; the server-side payer choice (`""` / `byok_preferred`)
+is gone. Retired model names are `400 model_retired` for every client, and
+`/v1/advisor` answers 410.
 
 ## Endpoint and local backends
 

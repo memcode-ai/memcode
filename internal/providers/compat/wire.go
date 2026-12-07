@@ -87,11 +87,9 @@ type ChatRequest struct {
 
 	// MemcodeBilling names the credential that pays (memcode backend only):
 	// "byok_only" (the user's own key for the serving vendor, or refuse —
-	// never credits) or "credits" (memcode credits). A bound request must
-	// send one of the two and it must equal the binding's billing. "" and
-	// "byok_preferred" exist only for legacy unbound clients during the
-	// migration window (see the gateway's binding.go); the gateway never
-	// picks a payer for a bound request.
+	// never credits) or "credits" (memcode credits). Every request sends one
+	// of the two and it must equal the binding's billing; the gateway never
+	// picks a payer.
 	MemcodeBilling string `json:"memcode_billing,omitempty"`
 
 	// MemcodeBinding is the execution-binding extension (memcode backend
