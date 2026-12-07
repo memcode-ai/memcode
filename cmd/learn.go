@@ -32,7 +32,7 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 			fmt.Printf("reconciled %d agent session(s) against git.\n", len(out))
 		}
 
-		_, runner, err := newModelRunner()
+		_, runner, err := newModelRunner(cfg)
 		if err != nil {
 			return err
 		}

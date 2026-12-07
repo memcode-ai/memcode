@@ -34,8 +34,7 @@ type turnState struct {
 	// after the batch, with the real cause, instead of being handed back as a
 	// tool error the model will cheerfully retry forever.
 	fatalErr       error
-	billingCredits bool   // user consented to serve THIS turn on memcode credits after a BYOK key failure
-	laneBypass     string // "gateway" after a consented lane-exhaustion fallback — this turn serves off-lane
+	billingCredits bool // user consented to serve THIS turn on memcode credits after a BYOK key failure
 }
 
 // newTurnState returns a fresh per-turn state (with an initialized gather tracker).

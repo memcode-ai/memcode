@@ -27,7 +27,8 @@ var authCmd = &cobra.Command{
 	Short: "Choose how memcode signs in (subscription, key, or account)",
 	Long: `Choose how memcode signs in and remember it.
 
-Run without arguments for an interactive picker, or set a subscription directly:
+Run without arguments for an interactive picker, or set a subscription directly
+(` + "`memcode auth <source>`" + ` and ` + "`memcode auth use <source>`" + ` are the same):
 
   memcode auth use claude     use a Claude Pro/Max subscription
   memcode auth use codex      use a ChatGPT (Codex) login
@@ -36,7 +37,11 @@ Run without arguments for an interactive picker, or set a subscription directly:
 
 The choice is saved to your global config, so later runs pick it up with no
 environment variable.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if len(args) == 1 {
+			return useSource(cmd.Context(), args[0]) // `memcode auth <source>`
+		}
 		if !interactiveTTY() {
 			return fmt.Errorf("run in a terminal, or set one directly: memcode auth use <claude|codex|copilot|grok>")
 		}
@@ -62,22 +67,28 @@ var authUseCmd = &cobra.Command{
 	Short: "Attach a subscription you already have (alias of `memcode auth <source>`)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		src, ok := canonicalSource(args[0])
-		if !ok {
-			return fmt.Errorf("unknown source %q — use one of: claude, codex, copilot, grok", args[0])
-		}
-		// Grok has no other tool's login to reuse: memcode signs in itself, so
-		// selecting it without a stored login starts the browser approval.
-		if src == "grok" && !grok.Available() {
-			if err := grokLogin(cmd.Context()); err != nil {
-				return err
-			}
-		}
-		if src != "grok" && !sourceAvailable(src) {
-			fmt.Printf("  Note: no %s login found yet. Saving your choice anyway — sign in to that tool and memcode will use it.\n", src)
-		}
-		return selectSource(src)
+		return useSource(cmd.Context(), args[0])
 	},
+}
+
+// useSource attaches a subscription source — the one handler behind both
+// `memcode auth <source>` and `memcode auth use <source>`.
+func useSource(ctx context.Context, arg string) error {
+	src, ok := canonicalSource(arg)
+	if !ok {
+		return fmt.Errorf("unknown source %q — use one of: claude, codex, copilot, grok", arg)
+	}
+	// Grok has no other tool's login to reuse: memcode signs in itself, so
+	// selecting it without a stored login starts the browser approval.
+	if src == "grok" && !grok.Available() {
+		if err := grokLogin(ctx); err != nil {
+			return err
+		}
+	}
+	if src != "grok" && !sourceAvailable(src) {
+		fmt.Printf("  Note: no %s login found yet. Saving your choice anyway — sign in to that tool and memcode will use it.\n", src)
+	}
+	return selectSource(src)
 }
 
 var authStatusCmd = &cobra.Command{

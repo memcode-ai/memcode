@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
-	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
@@ -218,7 +217,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			Messages: *messages, Tools: s.toolDefsFor(ctx),
 			Effort: eff, MaxTokens: maxTok,
 			BillingLane: s.turnBillingLane(), // "" normally; "credits" after an explicit BYOK-failure consent
-			LaneBypass:  s.turn.laneBypass,   // "" normally; "gateway" after a consented lane-exhaustion fallback
 		}), messages, committedOut, s.analysisPolicy(ctx) != nil, true) // suppress prose while gathering in analytical mode
 		if err != nil {
 			if ctx.Err() != nil { // the user cancelled this turn
@@ -296,16 +294,11 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				s.printf("\n■ %s\n", metaStyle.Render("Your API key was rejected — fix or remove it with /apikeys"))
 				return iterations, false, nil
 			}
-			// A subscription/own-key lane hit its usage window. Same doctrine as
-			// BYOK: never SILENTLY move spend — the only path onto credits is an
-			// explicit choice on the card (or a remembered "don't ask again").
-			// Headless sessions fail with the reason (and the reset time when known).
+			// A subscription/own-key lane hit its usage window. The turn stops:
+			// the session is bound to that lane, and serving it on other
+			// credentials (the gateway) would break the binding.
 			var laneExh *provider.ErrLaneExhausted
 			if errors.As(err, &laneExh) {
-				if s.consentLaneFallback(ctx, laneExh) {
-					s.printf("\n%s\n", metaStyle.Render("⊙ "+laneExh.Error()+" — continuing this turn on memcode credits"))
-					continue
-				}
 				s.printf("\n■ %s\n", metaStyle.Render(provider.FriendlyError(laneExh)+" — turn stopped. Pick another family with /model, or wait for the window."))
 				return iterations, false, nil
 			}
@@ -1407,65 +1400,6 @@ func estimateTokens(chars int) int {
 		return 0
 	}
 	return chars / 4
-}
-
-// Lane-exhaustion card answers.
-const (
-	optLaneContinue = "Continue"
-	optLaneAlways   = "Continue and don't ask again"
-	optLaneCancel   = "Cancel"
-)
-
-// consentLaneFallback asks how to continue when a lane's subscription/key hits
-// its usage window. True = serve THIS turn on memcode credits via the gateway.
-// "Continue" is this turn only — the next turn tries the subscription again
-// (its window may have reset) and asks again if it's still exhausted. "Don't
-// ask again" is remembered per vendor in .memcode/config.json; Cancel stops
-// the turn and is not remembered.
-func (s *Session) consentLaneFallback(ctx context.Context, exh *provider.ErrLaneExhausted) bool {
-	if !exh.CanFallback {
-		return false // no gateway base — nothing to fall back to
-	}
-	cfg, cfgErr := config.Load(s.root)
-	if cfgErr == nil && cfg.LaneFallback[exh.Lane.Vendor] == "gateway" {
-		s.turn.laneBypass = "gateway"
-		return true
-	}
-	if s.ask == nil || s.purpose != llm.MainLoop {
-		return false // headless / sub-agent: fail with the reason
-	}
-	resp := s.callAsk(ctx, AskRequest{
-		Question: exh.Error() + ". Continue this turn on memcode credits?",
-		Options: []AskOption{
-			{Label: optLaneContinue, Description: "This turn only, billed to your memcode credits — the next turn tries your " + laneNoun(exh.Lane) + " again"},
-			{Label: optLaneAlways, Description: "Whenever your " + laneNoun(exh.Lane) + " is exhausted, continue on credits without asking"},
-			{Label: optLaneCancel, Description: "Stop this turn — wait for the window, or /model another family"},
-		},
-	})
-	switch resp.Answer {
-	case optLaneAlways:
-		if cfgErr == nil {
-			if cfg.LaneFallback == nil {
-				cfg.LaneFallback = map[string]string{}
-			}
-			cfg.LaneFallback[exh.Lane.Vendor] = "gateway"
-			_ = cfg.Save()
-		}
-		fallthrough
-	case optLaneContinue:
-		s.turn.laneBypass = "gateway"
-		return true
-	}
-	return false
-}
-
-// laneNoun names an exhausted lane's credential for the card copy: "claude
-// subscription", "anthropic API key".
-func laneNoun(l provider.LaneInfo) string {
-	if l.Kind == "ownkey" {
-		return l.Vendor + " API key"
-	}
-	return provider.ServingLabel(l.Name) + " subscription"
 }
 
 // turnBillingLane returns the billing-lane extension for this turn's model

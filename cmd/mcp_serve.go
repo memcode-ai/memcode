@@ -50,10 +50,12 @@ The memory tools are read-only and run offline against the project's local memco
 		// register are the offline commands — they never dial it, so `serve`
 		// works signed-out.
 		prov := provider.NewFromEnvLazy()
+		runner := llm.NewRunner(prov)
+		pinRunner(prov, runner, cfg)
 		eng := introspect.New(introspect.Deps{
 			Root:     cfg.Root,
 			Store:    st,
-			Runner:   llm.NewRunner(prov),
+			Runner:   runner,
 			Prov:     prov,
 			Redactor: secrets.NewFromEnv(),
 		})

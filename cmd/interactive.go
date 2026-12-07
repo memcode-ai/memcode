@@ -101,6 +101,11 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 		sess.SetPin(pin, win)
 		sess.SetPolicy(sessionPolicy(cfg.Root, pin))
 	}
+	if cfg.ExecutionBinding != nil {
+		if err := sess.RestoreExecutionBinding(*cfg.ExecutionBinding); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: saved execution binding is unavailable: %v\n", err)
+		}
+	}
 	sess.SetServingDefault(cfg.ServingDefault) // cached cheap-lane model → banner/footer show it at once (refreshed by the /models fetch)
 	if chrome {
 		sess.SetBrowserEnabled(true)

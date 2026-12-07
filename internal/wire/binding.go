@@ -1,0 +1,46 @@
+package wire
+
+import (
+	"fmt"
+	"strings"
+)
+
+// ExecutionBinding identifies the model and credential authority selected for an
+// execution. It contains no credential material. Values must be copied rather
+// than modified after selection.
+type ExecutionBinding struct {
+	ContextID string `json:"context_id"`
+	Model     string `json:"model"`
+	Provider  string `json:"provider"`
+	Lane      string `json:"lane"`
+	Account   string `json:"account,omitempty"`
+	// Credential identifies which configured credential serves the lane (a
+	// source name for refreshing tokens, else a one-way key fingerprint). It is
+	// never credential material.
+	Credential   string       `json:"credential,omitempty"`
+	WireModel    string       `json:"wire_model"`
+	Destination  string       `json:"destination"`
+	Capabilities Capabilities `json:"capabilities"`
+}
+
+// Capabilities is the snapshot used for the lifetime of an execution binding.
+type Capabilities struct {
+	ContextWindow int  `json:"context_window,omitempty"`
+	Vision        bool `json:"vision,omitempty"`
+	PDF           bool `json:"pdf,omitempty"`
+	Reasoning     bool `json:"reasoning,omitempty"`
+}
+
+// Validate rejects incomplete bindings; transports must additionally compare
+// the selected fields with their actual destination, account and outbound model.
+func (b ExecutionBinding) Validate() error {
+	for _, f := range []struct{ name, value string }{
+		{"context ID", b.ContextID}, {"model", b.Model}, {"provider", b.Provider},
+		{"lane", b.Lane}, {"wire model", b.WireModel}, {"destination", b.Destination},
+	} {
+		if strings.TrimSpace(f.value) == "" {
+			return fmt.Errorf("execution binding missing %s; select a model and credential lane", f.name)
+		}
+	}
+	return nil
+}

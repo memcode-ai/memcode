@@ -41,7 +41,7 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 		if err != nil {
 			return err
 		}
-		prov, _, err := newModelRunner()
+		prov, _, err := newModelRunner(nil)
 		if err != nil {
 			return err
 		}

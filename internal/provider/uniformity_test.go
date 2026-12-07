@@ -210,8 +210,9 @@ func TestBackendUniformity(t *testing.T) {
 	// Every REAL turn is the pin — the self_heal turn included. Risk hints used
 	// to escalate a turn to the frontier tier; with one pinned model there is
 	// nothing to escalate to, and the pin is not something a hint may override.
-	// Only the classifier rides elsewhere, on the pinned vendor's small model.
-	wantHosted := []string{"sonnet", "haiku", "sonnet", "sonnet", "sonnet"}
+	// The classifier rides the pin too: the session's execution binding covers
+	// every purpose, so internal plumbing no longer substitutes a small model.
+	wantHosted := []string{"sonnet", "sonnet", "sonnet", "sonnet", "sonnet"}
 	if got := gw.requestedModels(); !equalStrings(got, wantHosted) {
 		t.Fatalf("hosted decision sequence = %v, want %v", got, wantHosted)
 	}

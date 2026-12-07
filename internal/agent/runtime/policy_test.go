@@ -61,46 +61,53 @@ func TestWorkersInheritPrimaryByDefault(t *testing.T) {
 	}
 }
 
-// An explicit agent.delegated policy is used by every delegated worker, and two
-// workers in the same session cannot differ — nothing about an invocation can
-// name a model.
-func TestDelegatedPolicyAppliesToEveryWorker(t *testing.T) {
-	prov := &recordingProv{}
-	s := policySession(t, prov)
-	s.policy.Workspace.Put(policy.AgentDelegated, "model", "haiku")
-
-	for _, spec := range []AgentSpec{{Task: "one", ReadOnly: true}, {Task: "two"}, {Task: "three"}} {
-		if _, err := s.spawnAgent(context.Background(), spec); err != nil {
-			t.Fatalf("%s: %v", spec.Task, err)
-		}
-	}
-	for i, m := range prov.models {
-		if m != "haiku" {
-			t.Fatalf("call %d ran on %q, want haiku; all: %v", i, m, prov.models)
-		}
-	}
-}
-
-// agent.explore narrows agent.delegated through DECLARED inheritance: an
-// explorer takes explore's model when set, the parent's otherwise.
-func TestExploreNarrowsDelegated(t *testing.T) {
+// Saved agent.delegated / agent.explore model policies are not a second model
+// authority: every worker — explorer or delegated — serves the session's
+// selected model. (They previously redirected workers onto other models.)
+func TestSavedWorkerModelPoliciesDoNotRedirectWorkers(t *testing.T) {
 	prov := &recordingProv{}
 	s := policySession(t, prov)
 	s.policy.Workspace.Put(policy.AgentDelegated, "model", "sonnet")
 	s.policy.Workspace.Put(policy.AgentExplore, "model", "haiku")
 
+	for _, spec := range []AgentSpec{
+		{Task: "scout", ReadOnly: true, Purpose: llm.Explore},
+		{Task: "one", ReadOnly: true}, {Task: "two"},
+	} {
+		if _, err := s.spawnAgent(context.Background(), spec); err != nil {
+			t.Fatalf("%s: %v", spec.Task, err)
+		}
+	}
+	if len(prov.models) == 0 {
+		t.Fatal("no worker requests recorded")
+	}
+	for i, m := range prov.models {
+		if m != "opus" {
+			t.Fatalf("worker call %d ran on %q, want the selected opus; all: %v", i, m, prov.models)
+		}
+	}
+}
+
+type codexRecordingProv struct{ recordingProv }
+
+func (*codexRecordingProv) PlannedBackend(pin string) string {
+	if pin == "gpt-6.2-sol" {
+		return "codex"
+	}
+	return ""
+}
+
+func TestExploreUsesCodexPinDespiteSavedWorkerPolicy(t *testing.T) {
+	prov := &codexRecordingProv{}
+	s := newSess(nil, prov, t.TempDir(), "gpt-6.2-sol", permissions.ModeAuto, io.Discard)
+	s.SetPin("gpt-6.2-sol", 1_000_000)
+	s.SetPolicy(&policy.Resolver{Workspace: policy.Set{}, Primary: "gpt-6.2-sol"})
+	s.policy.Workspace.Put(policy.AgentExplore, "model", "gemini-pro")
 	if _, err := s.spawnAgent(context.Background(), AgentSpec{Task: "scout", ReadOnly: true, Purpose: llm.Explore}); err != nil {
 		t.Fatal(err)
 	}
-	if prov.models[0] != "haiku" {
-		t.Fatalf("explorer ran on %q, want explore's haiku", prov.models[0])
-	}
-	prov.models = nil
-	if _, err := s.spawnAgent(context.Background(), AgentSpec{Task: "work"}); err != nil {
-		t.Fatal(err)
-	}
-	if prov.models[0] != "sonnet" {
-		t.Fatalf("delegated worker ran on %q, want delegated's sonnet", prov.models[0])
+	if len(prov.models) != 1 || prov.models[0] != "gpt-6.2-sol" {
+		t.Fatalf("Codex scout requests = %v, want the session pin", prov.models)
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/catalog"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/wire"
 	"google.golang.org/genai"
@@ -79,64 +78,52 @@ func userReq(text string) wire.Request {
 	return wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock(text)}}}}
 }
 
-func TestPinServesEveryRealPurposeAndUtilityRidesTheVendorsSmallModel(t *testing.T) {
+func TestPinServesEveryPurposeIncludingUtility(t *testing.T) {
 	p := &scriptedProv{}
 	r := pinnedRunner(p, prodInfo(nil), "opus")
 
-	// Real work (including context compaction checkpoints) rides the pin so
-	// multi-hour autonomous sessions never lose task knowledge on a small model.
-	for _, purpose := range []Purpose{MainLoop, Synth, Reflect, Compact, Explore, Agent, Learn, Predict} {
+	// Real work and lightweight plumbing (classifiers, instruction shrinkwrap)
+	// alike ride the pin: utility-model substitution was a second model
+	// authority and is deleted.
+	all := []Purpose{MainLoop, Synth, Reflect, Compact, Explore, Agent, Learn, Predict, Classify, Shrinkwrap}
+	for _, purpose := range all {
 		if _, err := r.Complete(context.Background(), purpose, userReq("hi")); err != nil {
 			t.Fatalf("%s: %v", purpose, err)
 		}
 	}
-	// Lightweight plumbing (classifiers + instruction shrinkwrap) runs on the
-	// pinned vendor's small model (opus is Anthropic, so haiku).
-	for _, purpose := range []Purpose{Classify, Shrinkwrap} {
-		if _, err := r.Complete(context.Background(), purpose, userReq("hi")); err != nil {
-			t.Fatalf("%s: %v", purpose, err)
-		}
+	if len(p.requested) != len(all) {
+		t.Fatalf("requests = %v, want one per purpose", p.requested)
 	}
-
-	for i := 0; i < 8; i++ {
-		if p.requested[i] != "opus" {
-			t.Errorf("real-work call %d requested %q, want the pin (opus); all: %v", i, p.requested[i], p.requested)
-		}
-	}
-	for i := 8; i < 10; i++ {
-		if p.requested[i] != "haiku" {
-			t.Errorf("utility call %d requested %q, want the vendor's small model (haiku); all: %v", i, p.requested[i], p.requested)
+	for i, m := range p.requested {
+		if m != "opus" {
+			t.Errorf("call %d (%s) requested %q, want the pin (opus); all: %v", i, all[i], m, p.requested)
 		}
 	}
 }
 
-// Helper calls stay with the vendor of the model the user set. On that vendor's
-// attached subscription they ride the subscription (subOnly); otherwise they run
-// hosted on the vendor's small model; a pin with no known vendor falls back to
-// the catalog utility_model. A Gemini pin must never send helpers to Anthropic
-// or Fireworks, even when a Claude subscription is attached.
-func TestHelperCallsStayWithThePinnedVendor(t *testing.T) {
+// Helper calls never leave the model the user set — not for a small sibling
+// model, not onto an attached subscription's helper, not onto the catalog
+// utility_model. (They used to substitute the vendor's small model.)
+func TestHelperCallsServeThePinnedModel(t *testing.T) {
 	sub := prodInfo(nil)
 	sub.SubVendors = map[string]bool{"anthropic": true}
 	for _, tc := range []struct {
-		name    string
-		pin     string
-		info    provider.ModelsInfo
-		want    string
-		subOnly bool
+		name string
+		pin  string
+		info provider.ModelsInfo
 	}{
-		{"claude sub, claude pin", "opus", sub, "haiku", true},
-		{"claude sub, gemini pin", "gemini-pro", sub, "gemini-flash", false},
-		{"no sub, claude pin", "opus", prodInfo(nil), "haiku", false},
-		{"gemini pin", "gemini-pro", prodInfo(nil), "gemini-flash", false},
-		{"openai pin", "sol", prodInfo(nil), "luna", false},
-		{"fireworks pin", "glm-5p3", prodInfo(nil), "glm-5p3-flash", false},
-		{"grok pin", "grok-4.7", prodInfo(nil), "grok-4.7", false},
-		{"unknown vendor", "not-a-catalog-model", prodInfo(nil), catalog.UtilityModel(), false},
+		{"claude sub, claude pin", "opus", sub},
+		{"claude sub, gemini pin", "gemini-pro", sub},
+		{"no sub, claude pin", "opus", prodInfo(nil)},
+		{"openai pin", "sol", prodInfo(nil)},
+		{"fireworks pin", "glm-5p3", prodInfo(nil)},
+		{"unknown vendor", "not-a-catalog-model", prodInfo(nil)},
 	} {
-		res := resolveHosted(wire.Intent{Purpose: "classify", Pin: tc.pin}, userReq("hi"), tc.info)
-		if res.err != nil || res.label != tc.want || res.subOnly != tc.subOnly {
-			t.Errorf("%s: got %q subOnly=%v (%v), want %q subOnly=%v", tc.name, res.label, res.subOnly, res.err, tc.want, tc.subOnly)
+		for _, purpose := range []string{"classify", "shrinkwrap"} {
+			res := resolveHosted(wire.Intent{Purpose: purpose, Pin: tc.pin}, userReq("hi"), tc.info)
+			if res.err != nil || res.label != tc.pin {
+				t.Errorf("%s/%s: got %q (%v), want the pin %q", tc.name, purpose, res.label, res.err, tc.pin)
+			}
 		}
 	}
 }
@@ -281,11 +268,10 @@ func (subLaner) Lanes() []provider.LaneInfo {
 }
 func (subLaner) GatewayPresent() bool { return true }
 
-// Plumbing kept on the subscription stays there when it fails: haiku's
-// declared fallback (luna, another vendor via the gateway) is the leak the
-// subscription routing exists to stop.
+// Plumbing on a subscription-served pin stays on that model when it fails:
+// no declared fallback (another vendor via the gateway) may serve it.
 func TestSubscriptionUtilityNeverWalksOffTheSubscription(t *testing.T) {
-	p := &scriptedProv{failures: map[string]error{"haiku": errors.New("anthropic http 500: boom")}}
+	p := &scriptedProv{failures: map[string]error{"opus": errors.New("anthropic http 500: boom")}}
 	r := NewRunner(subLaner{p})
 	r.sel.fetch = func(context.Context) (provider.ModelsInfo, error) { return prodInfo(nil), nil }
 	r.SetPin("opus")
@@ -294,8 +280,8 @@ func TestSubscriptionUtilityNeverWalksOffTheSubscription(t *testing.T) {
 		t.Fatal("the subscription failure must surface")
 	}
 	for _, m := range p.requested {
-		if m != "haiku" {
-			t.Fatalf("calls = %v, want haiku only: the subscription plumbing never leaves it", p.requested)
+		if m != "opus" {
+			t.Fatalf("calls = %v, want opus only: the subscription plumbing never leaves the pin", p.requested)
 		}
 	}
 }

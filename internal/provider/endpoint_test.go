@@ -98,7 +98,10 @@ func TestBackendSelectionMatrix(t *testing.T) {
 			t.Error("signed out must not report an endpoint")
 		}
 		if _, err := l.Complete(context.Background(), reqPing()); !errors.Is(err, ErrNotLoggedIn) {
-			t.Errorf("signed-out calls must fail ErrNotLoggedIn, got %v", err)
+			t.Errorf("signed-out completion = %v, want ErrNotLoggedIn", err)
+		}
+		if _, err := l.Stream(context.Background(), reqPing(), wire.StreamHandler{}); !errors.Is(err, ErrNotLoggedIn) {
+			t.Errorf("signed-out stream = %v, want ErrNotLoggedIn", err)
 		}
 	})
 

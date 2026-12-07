@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -104,18 +103,12 @@ type resolved struct {
 	pinned bool   // the user's explicit /model choice served as-is
 	reason string // client-side absorb reason ("vision" | "document" | "context_overflow") for the ⇄ line
 	err    error  // turn-fatal capability refusal (no capable lane reachable)
-	// subOnly: plumbing kept on the user's subscription. Its failure surfaces
-	// instead of walking the fallback chain onto another vendor's model.
-	subOnly bool
 }
 
-// utilityPurposes are the lightweight internal-plumbing purposes that run on
-// the pinned vendor's small helper model (classify/authorize and shrinkwrap).
-// Context compaction ("compact") intentionally rides the session's primary
-// pinned model so multi-hour autonomous runs retain full architectural,
-// verification, and constraint fidelity rather than degrading through a tiny
-// classifier model.
-var utilityPurposes = map[string]bool{"classify": true, "shrinkwrap": true}
+// Utility-model substitution is DELETED: classify/shrinkwrap used to run on
+// the pinned vendor's small helper model. Every purpose now serves the
+// session's bound model, so no internal plumbing reaches a model the user did
+// not select.
 
 // resolveHosted maps an Intent to a concrete model label.
 //
@@ -131,36 +124,6 @@ var utilityPurposes = map[string]bool{"classify": true, "shrinkwrap": true}
 // pin replaced, and keeping a second selection authority alive is how the
 // footer and the serving model came to disagree.
 func resolveHosted(it wire.Intent, req wire.Request, info provider.ModelsInfo) resolved {
-	purpose := strings.TrimSpace(strings.ToLower(it.Purpose))
-
-	if utilityPurposes[purpose] {
-		// On a subscription the user chose (a Claude Pro/Max login), plumbing stays
-		// on it: the vendor's small model rides the same lane as the pin.
-		v := catalog.ModelVendor(it.Pin)
-		var utilLabel string
-		subOnly := false
-		if v != "" && info.SubVendors[v] {
-			if u := catalog.SubscriptionUtilityModel(v); u != "" {
-				utilLabel, subOnly = u, true
-			}
-		}
-		if utilLabel == "" {
-			if u := catalog.VendorUtilityModel(v); v != "" && u != "" {
-				utilLabel = u
-			} else if u := catalog.UtilityModel(); u != "" {
-				utilLabel = u
-			}
-		}
-		if utilLabel != "" {
-			if err := checkWindowFit(utilLabel, req, info); err != nil {
-				return resolved{err: err}
-			}
-			return resolved{label: utilLabel, subOnly: subOnly}
-		}
-		// No utility model declared: fall through to the pin rather than
-		// inventing a model. Losing a classifier is better than a silent pick.
-	}
-
 	if it.Pin == "" {
 		// The pin resolver guarantees a pin (it seeds from default_model when
 		// nothing is stored). Reaching here means a caller bypassed it — a bug,
@@ -213,6 +176,12 @@ func checkWindowFit(label string, req wire.Request, info provider.ModelsInfo) er
 
 func capabilityCheck(label string, req wire.Request, info provider.ModelsInfo) resolved {
 	f := resolveModelFact(label, info)
+	if req.Binding != nil && req.Binding.Capabilities.ContextWindow > 0 {
+		f.Window = req.Binding.Capabilities.ContextWindow
+		f.Vision = req.Binding.Capabilities.Vision
+		f.PDF = req.Binding.Capabilities.PDF
+		info.Models = []provider.ModelFact{f}
+	}
 	name := label
 	if f.Name != "" {
 		name = f.Name

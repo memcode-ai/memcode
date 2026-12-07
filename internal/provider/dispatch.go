@@ -9,20 +9,26 @@ import (
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// route picks the serving conn for a turn: the request's model family → that
+func (l *Lazy) routeInference(r wire.Request) (wire.Request, *conn, *lane, error) {
+	if r.Binding != nil {
+		return l.routeBound(r)
+	}
+	if !l.Connected() {
+		return r, nil, nil, ErrNotLoggedIn
+	}
+	return r, nil, nil, ErrMissingBinding
+}
+
+// route predicts the legacy serving conn for the UI: the request's model family → that
 // vendor's lane, else the base (gateway or exclusive endpoint). Only turn
 // traffic dispatches; side channels always ride base. The returned request is
 // a COPY when a lane rewrites the wire model (catalog label → raw vendor id).
 func (l *Lazy) route(r wire.Request) (wire.Request, *conn, *lane, error) {
+	if r.Binding != nil {
+		return l.routeBound(r)
+	}
 	base := l.c.Load()
 	lanes := l.laneSet()
-	// A consented exhaustion choice bypasses lane dispatch for this turn.
-	if r.LaneBypass == "gateway" {
-		if base == nil {
-			return r, nil, nil, ErrNotLoggedIn
-		}
-		return r, base, nil, nil
-	}
 	if len(lanes) == 0 {
 		if base == nil {
 			return r, nil, nil, ErrNotLoggedIn
@@ -128,10 +134,9 @@ func (l *Lazy) classifyLaneErr(ln *lane, err error) error {
 		return err
 	}
 	exh := &ErrLaneExhausted{
-		Lane:        ln.info(),
-		Status:      code,
-		CanFallback: l.c.Load() != nil,
-		Err:         err,
+		Lane:   ln.info(),
+		Status: code,
+		Err:    err,
 	}
 	if hdr != nil {
 		if d := provcore.RetryAfter(hdr); d > 0 {
@@ -164,23 +169,4 @@ func restamp(resp *wire.Response, ln *lane) {
 	if ln != nil {
 		resp.Backend = ln.backendName()
 	}
-}
-
-// CompleteOnGateway forces a turn onto the gateway base, bypassing lane
-// dispatch — the consented-fallback path after an ErrLaneExhausted card.
-func (l *Lazy) CompleteOnGateway(ctx context.Context, r wire.Request) (wire.Response, error) {
-	c := l.c.Load()
-	if c == nil {
-		return wire.Response{}, ErrNotLoggedIn
-	}
-	return c.Complete(ctx, r)
-}
-
-// StreamOnGateway is CompleteOnGateway's streaming twin.
-func (l *Lazy) StreamOnGateway(ctx context.Context, r wire.Request, h wire.StreamHandler) (wire.Response, error) {
-	c := l.c.Load()
-	if c == nil {
-		return wire.Response{}, ErrNotLoggedIn
-	}
-	return c.Stream(ctx, r, h)
 }

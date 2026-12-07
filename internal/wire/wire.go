@@ -218,6 +218,9 @@ type Request struct {
 	Purpose string `json:"-"`
 	Session string `json:"-"`
 
+	// Binding is copied with the logical request; credentials are never embedded.
+	Binding *ExecutionBinding `json:"-"`
+
 	// Pin is the CLI-side carrier for the session's model choice: the resolved
 	// catalog LABEL the transport puts in the wire `model` field. Under
 	// all-policy-client-side the CLI's selection policy stamps it on EVERY
@@ -231,10 +234,6 @@ type Request struct {
 	// from that extension and the gateway ENFORCES it — it never silently
 	// reroutes between the user's keys and credits. NOT marshaled on this type.
 	BillingLane string `json:"-"`
-	// LaneBypass forces a turn OFF its family lane after an explicit,
-	// consented exhaustion choice: "gateway" serves it on the hosted base.
-	// Client-side routing state only — never serialized to any wire.
-	LaneBypass string `json:"-"`
 }
 
 // Response is a model completion result, plus the serving telemetry the footer/

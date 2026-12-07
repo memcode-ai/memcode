@@ -59,8 +59,8 @@ func req(pin string) wire.Request {
 	return wire.Request{Pin: pin, Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}
 }
 
-// C3+C6: family dispatch, label→raw-id translation at the lane boundary,
-// header isolation, per-turn provenance restamp; gateway keeps labels.
+// Explicit lane dispatch translates the selected label, preserves identity
+// headers and provenance, and never sends mismatches to the gateway.
 func TestLaneDispatchMatrix(t *testing.T) {
 	anth := &fakeVendor{}
 	anthSrv := anth.serve()
@@ -73,21 +73,25 @@ func TestLaneDispatchMatrix(t *testing.T) {
 	baseEp := Endpoint{Name: "gw", BaseURL: baseSrv.URL, Key: "g"}
 	l := lazyWith(dialEndpoint(baseEp), lanes)
 
-	// Anthropic label rides the lane, translated to the raw id.
-	resp, err := l.Complete(context.Background(), req("opus"))
+	// The explicitly selected Anthropic lane receives the translated model.
+	b, err := l.NewExecutionBinding("opus", "claude-sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := req("opus")
+	r.Binding = &b
+	resp, err := l.Complete(context.Background(), r)
 	if err != nil {
 		t.Fatalf("lane turn: %v", err)
 	}
 	if resp.Backend != "claude-sub" {
 		t.Fatalf("Backend = %q, want claude-sub", resp.Backend)
 	}
-	// Fireworks label rides base, label untouched.
-	if _, err := l.Complete(context.Background(), req("kimi-k3")); err != nil {
-		t.Fatalf("base turn: %v", err)
-	}
-	// Unknown model rides base verbatim.
-	if _, err := l.Complete(context.Background(), req("custom-x")); err != nil {
-		t.Fatalf("unknown-model turn: %v", err)
+	for _, model := range []string{"kimi-k3", "custom-x"} {
+		r.Pin = model
+		if _, err := l.Complete(context.Background(), r); err == nil {
+			t.Fatalf("unexpected model %q accepted", model)
+		}
 	}
 
 	anth.mu.Lock()
@@ -102,35 +106,28 @@ func TestLaneDispatchMatrix(t *testing.T) {
 	}
 	anth.mu.Unlock()
 	base.mu.Lock()
-	if len(base.models) != 2 || base.models[0] != "kimi-k3" || base.models[1] != "custom-x" {
-		t.Errorf("base saw models %v, want [kimi-k3 custom-x]", base.models)
-	}
-	for _, h := range base.headers {
-		if h.Get("X-Lane-Probe") != "" {
-			t.Error("lane identity header leaked to base")
-		}
+	if len(base.models) != 0 {
+		t.Errorf("base unexpectedly received requests: %v", base.models)
 	}
 	base.mu.Unlock()
 }
 
-// C5: off-family with no gateway is ErrNoLane naming vendor + attached lanes.
+// An attached lane does not make an unselected request valid.
 func TestLaneDispatchNoBase(t *testing.T) {
 	anth := &fakeVendor{}
 	srv := anth.serve()
 	defer srv.Close()
 	l := lazyWith(nil, []lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
 
-	_, err := l.Complete(context.Background(), req("kimi-k3"))
-	var noLane *ErrNoLane
-	if !errors.As(err, &noLane) {
-		t.Fatalf("err = %v, want ErrNoLane", err)
+	for _, model := range []string{"kimi-k3", ""} {
+		if _, err := l.Complete(context.Background(), req(model)); !errors.Is(err, ErrMissingBinding) {
+			t.Fatalf("unselected model %q: %v, want ErrMissingBinding", model, err)
+		}
 	}
-	if noLane.Vendor != "fireworks" {
-		t.Errorf("Vendor = %q, want fireworks", noLane.Vendor)
-	}
-	// Empty pin serves on the first lane (its default model applies).
-	if _, err := l.Complete(context.Background(), req("")); err != nil {
-		t.Fatalf("empty-pin turn: %v", err)
+	anth.mu.Lock()
+	defer anth.mu.Unlock()
+	if len(anth.models) != 0 {
+		t.Fatalf("unselected requests reached the lane: %v", anth.models)
 	}
 }
 
@@ -146,20 +143,30 @@ func TestLaneExhaustedClassification(t *testing.T) {
 	l := lazyWith(dialEndpoint(Endpoint{Name: "gw", BaseURL: baseSrv.URL, Key: "g"}),
 		[]lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
 
-	_, err := l.Complete(context.Background(), req("sonnet"))
+	b, err := l.NewExecutionBinding("sonnet", "claude-sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := req("sonnet")
+	r.Binding = &b
+	_, err = l.Complete(context.Background(), r)
 	var exh *ErrLaneExhausted
 	if !errors.As(err, &exh) {
 		t.Fatalf("err = %v, want ErrLaneExhausted", err)
 	}
-	if !exh.CanFallback {
-		t.Error("CanFallback = false with a gateway base present")
+	base.mu.Lock()
+	if len(base.models) != 0 {
+		t.Errorf("bound exhaustion reached the base: %v", base.models)
 	}
+	base.mu.Unlock()
 	if exh.Lane.Name != "claude-sub" {
 		t.Errorf("Lane.Name = %q", exh.Lane.Name)
 	}
 
+	anth.mu.Lock()
 	anth.status = 404
-	_, err = l.Complete(context.Background(), req("sonnet"))
+	anth.mu.Unlock()
+	_, err = l.Complete(context.Background(), r)
 	var exhAgain *ErrLaneExhausted
 	if errors.As(err, &exhAgain) {
 		t.Fatalf("model-404 classified as exhaustion: %v", err)
@@ -189,8 +196,8 @@ func TestCredentialSwapsPreserveLanes(t *testing.T) {
 	}
 }
 
-// codex+copilot are both openai-family: FIRST listed wins, both orders.
-func TestOpenAIFamilyConflictFirstWins(t *testing.T) {
+// Codex and Copilot are both available for explicit selection.
+func TestOpenAIFamilyLanesRemainDistinct(t *testing.T) {
 	restore := resolveSourceFn
 	defer func() { resolveSourceFn = restore }()
 	resolveSourceFn = func(source string) (Endpoint, bool) {
@@ -208,12 +215,12 @@ func TestOpenAIFamilyConflictFirstWins(t *testing.T) {
 
 	t.Setenv(EnvCredentials, "codex,copilot")
 	t.Setenv(EnvCredentialSource, "")
-	if lanes := buildLanes(); len(lanes) != 1 || lanes[0].ep.Name != "codex" {
-		t.Fatalf("codex,copilot → %+v, want single codex lane", lanesNames(lanes))
+	if lanes := buildLanes(); len(lanes) != 2 || lanes[0].ep.Name != "codex" || lanes[1].ep.Name != "copilot" {
+		t.Fatalf("codex,copilot → %+v, want both lanes", lanesNames(lanes))
 	}
 	t.Setenv(EnvCredentials, "copilot,codex")
-	if lanes := buildLanes(); len(lanes) != 1 || lanes[0].ep.Name != "copilot" {
-		t.Fatalf("copilot,codex → %+v, want single copilot lane", lanesNames(lanes))
+	if lanes := buildLanes(); len(lanes) != 2 || lanes[0].ep.Name != "copilot" || lanes[1].ep.Name != "codex" {
+		t.Fatalf("copilot,codex → %+v, want both lanes", lanesNames(lanes))
 	}
 }
 

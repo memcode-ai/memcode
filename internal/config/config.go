@@ -15,6 +15,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/atomicfile"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
+	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // DirName is the directory an older memcode created inside each project. Only
@@ -120,6 +121,9 @@ type Config struct {
 	// so the ctx meter is sized right on launch before the first serve reports one.
 	PinnedWindow int `json:"pinned_window,omitempty"`
 
+	// ExecutionBinding records the explicitly selected model and lane without credentials.
+	ExecutionBinding *wire.ExecutionBinding `json:"execution_binding,omitempty"`
+
 	// Personality is the chosen agent voice (a built-in key like "joker"/"mirror" or a
 	// free-text custom voice). It travels to the gateway as a fact and is realized there
 	// as a tone-only prose envelope; empty means the default neutral voice. Set via
@@ -150,13 +154,6 @@ type Config struct {
 	// continue, "skip" = never prompt, just proceed on the dirty tree. Persisted
 	// when the user picks either "don't ask again" option on the card.
 	CommitBeforeWork string `json:"commit_before_work,omitempty"`
-
-	// LaneFallback remembers "Continue and don't ask again" on the
-	// subscription-exhausted card, per vendor ("anthropic" → "gateway"): when
-	// that vendor's subscription/key hits its usage window, the turn continues
-	// on memcode credits without asking (the notice line still prints every
-	// time). Absent = ask. Delete the entry to be asked again.
-	LaneFallback map[string]string `json:"lane_fallback,omitempty"`
 
 	// IngestExternalTools opts IN to reading Claude Code's/Codex's own local
 	// session transcripts (~/.claude/projects, ~/.codex/sessions) so a thread

@@ -171,7 +171,7 @@ func gwWake(ctx context.Context, st *autonomy.Store, home, agent string, cfg gwc
 	if err != nil {
 		return "", fmt.Errorf("no model configured: %w", err)
 	}
-	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: llm.NewRunner(prov)}
+	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: autonomyRunner(prov)}
 	out, err := ex.RunOnce(ctx)
 	if err != nil {
 		return "", err
@@ -218,7 +218,7 @@ func gwAnswer(ctx context.Context, st *autonomy.Store, home, agent, id, answer s
 	if err != nil {
 		return "", fmt.Errorf("no model configured: %w", err)
 	}
-	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: llm.NewRunner(prov)}
+	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: autonomyRunner(prov)}
 	// Resume FIRST, mark answered only after: a failed resume must stay
 	// retryable rather than swallowing the answer.
 	out, err := ex.ResumeSuspended(ctx, in, answer)
@@ -370,4 +370,12 @@ func mcpConnectChrome(ctx context.Context) *mcp.Manager {
 	return mcp.Connect(ctx, map[string]mcp.ServerConfig{
 		"chrome-devtools": {Type: "stdio", Command: "npx", Args: []string{"-y", browser.ChromeDevToolsMCPPackage, "--autoConnect"}},
 	}, mcp.Options{Version: "0.1.0"})
+}
+
+// autonomyRunner pins an autonomy run to the user's selected model; the runner
+// then binds it to one credential lane for the whole run.
+func autonomyRunner(prov provider.ModelProvider) *llm.Runner {
+	r := llm.NewRunner(prov)
+	pinRunner(prov, r, nil)
+	return r
 }

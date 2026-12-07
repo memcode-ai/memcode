@@ -5,16 +5,16 @@
 > cost to pick a model on the user's behalf. The pin is authoritative: what it names is
 > what serves, or the turn fails with a reason.
 >
-> Two mechanisms are allowed to run a call on something other than the pin, and both are
-> deliberately narrow: **utility plumbing** (classify, compact, shrinkwrap) rides a
-> declared `utility_model`, and **infrastructure failure** may fall back down a declared
-> chain for the current call only. Neither may ever be reached from a judgment about the
-> work. Anything that influences *which model runs* based on *what the work looks like*
-> is routing, and routing is gone.
+> Every model-backed call in a session — main loop, plumbing, compaction, workers,
+> scouts, web search — runs on the selected model **and** the selected credential lane,
+> captured once as an **execution binding**, or fails before anything is sent. There is
+> no utility model, no cross-model fallback, and no lane or gateway fallback. Anything
+> that influences *which model runs* based on *what the work looks like* is routing, and
+> routing is gone.
 >
 > Design/decision record; the **code is the source of truth**
-> (`internal/config/pin.go`, `internal/llm/{resolve.go,recover.go}`, `internal/policy`,
-> and the shared catalog `models.json`).
+> (`internal/config/pin.go`, `internal/llm/{llm.go,resolve.go,recover.go}`,
+> `internal/provider/binding.go`, and the shared catalog `models.json`).
 
 > **History.** A semantic ladder chose a model per turn, first server-side (2026-06 to
 > 2026-08-08), then ported into the CLI. v0.29.0 deleted it: lanes, roles, tier triples,
@@ -44,32 +44,47 @@ resolved at call time.
 
 ## What the pin governs
 
-Everything the user's work runs on: the main loop, plan drafting, delegated workers, and
-scouts. `/model` changes it mid-session.
+Everything: the main loop, plan drafting, classifiers, shrinkwrap, compaction, delegated
+workers, scouts, and model-backed web search/fetch. `/model` changes it mid-session.
+Saved `agent.delegated` / `agent.explore` model policies no longer redirect workers;
+`agent.explore` still sets scout concurrency.
 
-**Delegated work** may run on a *different* pin, chosen by the user, through the policy
-layer (`internal/policy`, target `agent.delegated`, which sub-agent and scout targets
-inherit from). Unset means inherit the primary. This is the user spending the expensive
-model where they decided it belongs, not the system deciding for them.
+The one user-directed exception is **"Review with another model"** on the plan approval
+card: the model the user names there runs that single critique on its own fork, bound
+to its own lane, and nothing else. (The `/advisor` second opinion is likewise an
+explicit user action; the gateway chooses its model.)
 
-## The two exceptions
+## The execution binding
 
-**1. Utility plumbing.** `classify`, `compact`, and `shrinkwrap` ride the catalog's
-`utility_model`. These summarize and route internal state; none of them produces user
-work, and none may select, substitute, escalate, downgrade, or steer the pinned model. If
-no utility model is declared, the work falls through to the pin rather than inventing a
-model: losing a classifier is better than a silent pick.
+The first model call binds the pin to one credential lane
+(`wire.ExecutionBinding`, `provider.Binder`), and that snapshot is reused unchanged for
+the rest of the session and copied into every fork:
 
-When the pin is served by an attached subscription (a Claude Pro/Max login), plumbing
-stays on that subscription: `utility_models` maps the vendor to its small model
-(`anthropic` → `haiku`), which rides the same lane as the pin. Web search and fetch
-follow the pin onto its lane the same way. Neither leaks to the gateway's utility vendor
-while the user is on a subscription they chose, and a failed plumbing call on a
-subscription surfaces rather than falling back to another vendor.
+| Field | Meaning |
+|---|---|
+| `model`, `wire_model` | The selected label and the exact id sent on the wire |
+| `lane` | `gateway`, `endpoint`, or an attached lane (`claude-sub`, `codex`, `copilot`, `ownkey:<vendor>`, …) |
+| `credential` | Which configured credential serves it: `source:<name>` for a refreshing subscription token, else a one-way key fingerprint. Never credential material |
+| `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`); not required elsewhere |
+| `destination`, `capabilities` | The lane's base URL, and the model's window/vision/PDF snapshot |
 
-**2. Infrastructure failure.** See below.
-
-Nothing else. A capability gap is *not* an exception.
+- **Default lane.** `/model <model>` binds the model's vendor lane when one is attached,
+  else the base connection (the gateway, or the configured endpoint). API-key
+  endpoints and own-key lanes bind by credential identity; no account id is needed.
+- **Explicit lane.** `/model <model> <lane>` names the lane (e.g. `copilot` instead of
+  `codex`) and is persisted as `execution_binding` in the workspace config. On the next
+  start it is restored only if the lane still matches; otherwise every model call is
+  refused until you choose again with `/model`. A different `/model` pick replaces it.
+- **Enforcement.** Before dispatch, the provider re-resolves the bound lane and compares
+  its live identity (credential, account, destination, wire model) with the binding;
+  the final connection checks the outbound request again. Any mismatch — a swapped key,
+  a detached subscription, a changed model — is refused with zero requests sent.
+  `/login` and `/logout` re-derive a default binding; an explicit one is never moved.
+- **Side channels.** Web search/fetch ride the bound lane (its native web tools, or the
+  gateway when the binding *is* the gateway) or refuse; they never borrow other
+  credentials. Web fetch then falls back to a plain local HTTP fetch.
+- **Lane exhaustion stops the turn.** A subscription or key that hits its usage window
+  is reported with its reset time; the turn is not reissued on memcode credits.
 
 ## Capability gaps refuse, they do not substitute
 
@@ -79,37 +94,16 @@ or a prompt past the window is a **visible refusal that names the fix**
 turn onto a model the user never chose and never saw. That was routing wearing a
 different hat.
 
-## Fallback is infrastructure resilience only
+## Failures retry the same model only
 
-Each catalog model declares a `fallback` chain. On a provider or transport failure the
-Runner walks it and retries the same call, naming the substitute on the ⇄ line so a
-rescue is never silent.
+On an infrastructure-class failure (5xx, transport, timeout, 429) with nothing emitted,
+the Runner retries the **same call on the same model and lane** after a backoff
+(`internal/llm/recover.go`), and surfaces the error naming the model when the retries are
+spent. The catalog's per-model `fallback` chains are no longer walked by the CLI.
 
-The rules that keep this from becoming routing again:
-
-- **Current call only.** The next turn resolves the primary pin as normal.
-- **Never after output was emitted.**
-- **Never from a judgment.** No code path leads here from "the result looked weak" or
-  "this task looks hard". Only from an error.
-- **The first hop always changes vendor.** `gemini-flash` falling back to `gemini-pro` is
-  not a fallback: same adapter, same API, same failure. Enforced by
-  `TestFallbackFirstHopLeavesTheVendor`.
-
-### Which errors walk the chain
-
-The distinction is whether a *different model* could plausibly succeed:
-
-| Class | Behavior | Why |
-|---|---|---|
-| 400 malformed, 401/403 auth, 404 unknown model | **Terminal** | The request is what is wrong; every model rejects it identically |
-| 408 timeout, 429 rate limit | Walk | Timing, not shape |
-| 5xx, transport failures, stream cuts | Walk | Infrastructure |
-| Context overflow | Terminal for the chain | Compaction handles it, then retries |
-| Billing, entitlement, BYOK key, sign-out | Terminal for the chain | Each carries its own policy: the billing dialog, `/apikeys`, `/login` |
-
-Getting this wrong is expensive in a way that hides: a single malformed request walked
-across a chain becomes one bug reported as many failures, and a terminal failure treated
-as retryable becomes a run that never ends.
+Errors with their own policy never retry: billing/entitlement, BYOK key failures,
+auth/sign-out, requests we malformed (4xx), and context overflow (compaction handles it,
+then retries).
 
 ## The gateway serves; it does not choose
 
@@ -137,8 +131,8 @@ same one-model-per-session rule holds; it is simply the endpoint that names it.
 
 ## The rule, restated
 
-> The pinned model is authoritative. Utility plumbing and infrastructure failure are the
-> only paths to another model, and neither may be reached from a judgment about the work.
+> The selected model, on the selected credential lane, serves every call — or the call
+> fails before it is sent.
 
 If a change would let memcode run a turn on a model the user did not choose, because of
 something about the *task*, it is reintroducing routing.

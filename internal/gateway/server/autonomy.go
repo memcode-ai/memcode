@@ -8,6 +8,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/autonomy"
 	"github.com/memcode-ai/memcode/internal/channels"
+	"github.com/memcode-ai/memcode/internal/config"
 	gwconfig "github.com/memcode-ai/memcode/internal/gateway/config"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
@@ -172,7 +173,16 @@ func (r *runtime) runAutonomousWake(ctx context.Context, agentID string) string 
 	if err != nil {
 		return "error: no model configured: " + err.Error()
 	}
-	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agentID, Objective: a.Objective, Runner: llm.NewRunner(prov)}
+	runner := llm.NewRunner(prov)
+	if e, on := prov.(provider.Endpointer); on {
+		if ep, isEP := e.Endpoint(); isEP {
+			runner.SetPin(ep.Model)
+		} else {
+			pin, _ := config.ResolvePin(nil, "")
+			runner.SetPin(pin) // the user's selected model, bound on first use
+		}
+	}
+	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agentID, Objective: a.Objective, Runner: runner}
 	out, err := ex.RunOnce(ctx)
 	if err != nil {
 		return "error: " + err.Error()

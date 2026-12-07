@@ -1,0 +1,97 @@
+package runtime
+
+import (
+	"errors"
+	"io"
+	"testing"
+
+	"github.com/memcode-ai/memcode/internal/agent/permissions"
+	"github.com/memcode-ai/memcode/internal/llm"
+	"github.com/memcode-ai/memcode/internal/wire"
+)
+
+type bindingProvider struct {
+	recordingProv
+	binding wire.ExecutionBinding
+	err     error
+}
+
+func (p *bindingProvider) NewExecutionBinding(model, lane string) (wire.ExecutionBinding, error) {
+	if p.err != nil {
+		return wire.ExecutionBinding{}, p.err
+	}
+	b := p.binding
+	b.ContextID = "new-context"
+	return b, nil
+}
+
+func TestRestoreExecutionBindingChecksAccountAndPreservesSelection(t *testing.T) {
+	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Lane: "codex", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
+	p := &bindingProvider{binding: b}
+	s := New(nil, llm.NewRunner(p), t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
+	if err := s.RestoreExecutionBinding(b); err != nil {
+		t.Fatal(err)
+	}
+	got, ok := s.ExecutionBinding()
+	if !ok || got != b {
+		t.Fatalf("restored binding = %+v", got)
+	}
+	p.binding.Account = "another-account"
+	if err := s.RestoreExecutionBinding(b); err == nil {
+		t.Fatal("account switch must fail")
+	}
+	got, ok = s.ExecutionBinding()
+	if !ok || got != b {
+		t.Fatal("failed restore must not replace existing selection")
+	}
+	p.err = errors.New("source unavailable")
+	if err := s.SelectExecutionBinding("sol", "codex"); err == nil {
+		t.Fatal("unavailable source must fail")
+	}
+	got, ok = s.ExecutionBinding()
+	if !ok || got != b {
+		t.Fatal("failed selection must not replace existing binding")
+	}
+}
+
+// A saved lane selection that no longer matches refuses turns (no active
+// binding to keep) instead of silently continuing on another lane; choosing a
+// model again clears it.
+func TestFailedRestoreRefusesUntilReselected(t *testing.T) {
+	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Lane: "codex", WireModel: "wire", Destination: "https://example.invalid"}
+	p := &bindingProvider{binding: b, err: errors.New("lane detached")}
+	runner := llm.NewRunner(p)
+	s := New(nil, runner, t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
+	s.SetPin("sol", 0)
+	if err := s.RestoreExecutionBinding(b); err == nil {
+		t.Fatal("restore against a detached lane must fail")
+	}
+	if _, err := runner.Complete(t.Context(), llm.MainLoop, wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}); err == nil {
+		t.Fatal("turn accepted after a failed restore")
+	}
+	if len(p.models) != 0 {
+		t.Fatalf("refused turn reached the provider: %v", p.models)
+	}
+	s.SetPin("sol", 0)
+	if _, err := runner.Complete(t.Context(), llm.MainLoop, wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}); err != nil {
+		t.Fatalf("after reselecting: %v", err)
+	}
+}
+
+// Picking a different model in /model while bound is an explicit selection:
+// it must take effect (it used to be silently ignored).
+func TestModelPickerReplacesBinding(t *testing.T) {
+	b := wire.ExecutionBinding{ContextID: "c", Model: "sol", Provider: "openai", Lane: "codex", WireModel: "wire", Destination: "https://example.invalid"}
+	p := &bindingProvider{binding: b}
+	s := New(nil, llm.NewRunner(p), t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
+	if err := s.SelectExecutionBinding("sol", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	s.SetPin("opus", 0)
+	if s.Pin() != "opus" {
+		t.Fatalf("pin = %q, want opus", s.Pin())
+	}
+	if got, ok := s.ExecutionBinding(); ok && got.Model != "opus" {
+		t.Fatalf("binding still serves %q after selecting opus", got.Model)
+	}
+}

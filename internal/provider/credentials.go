@@ -24,8 +24,7 @@ var canonicalSourceAliases = map[string]string{
 }
 
 // sourceVendors maps a canonical source to the catalog vendor family its lane
-// serves. Both codex and copilot are openai-family; when both are attached the
-// FIRST listed wins (deliberate, pinned by tests).
+// serves. Codex and Copilot are distinct lanes in the same vendor family.
 var sourceVendors = map[string]string{
 	"claude":  "anthropic",
 	"codex":   "openai",

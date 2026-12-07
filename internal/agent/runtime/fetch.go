@@ -130,7 +130,11 @@ func (s *Session) tryWebFetch(ctx context.Context, url string) (string, bool) {
 	if !ok || isLocalURL(url) {
 		return "", false
 	}
-	content, err := wf.WebFetch(provider.WithPin(ctx, s.pin), url)
+	sctx, err := s.sideCtx(ctx)
+	if err != nil {
+		return "", false // local fetch below stays available
+	}
+	content, err := wf.WebFetch(sctx, url)
 	if err != nil || strings.TrimSpace(content) == "" {
 		return "", false
 	}
@@ -284,4 +288,21 @@ func formatBytes(n int) string {
 	default:
 		return fmt.Sprintf("%d B", n)
 	}
+}
+
+// sideCtx stamps the session's execution binding on ctx so model-backed side
+// channels ride the bound lane or refuse — never other credentials. Providers
+// that cannot bind (test fakes) get the legacy pin hint.
+func (s *Session) sideCtx(ctx context.Context) (context.Context, error) {
+	if s.runner == nil {
+		return provider.WithPin(ctx, s.pin), nil
+	}
+	b, ok, err := s.runner.Binding()
+	if err != nil {
+		return ctx, err
+	}
+	if !ok {
+		return provider.WithPin(ctx, s.pin), nil
+	}
+	return provider.WithBinding(ctx, b), nil
 }

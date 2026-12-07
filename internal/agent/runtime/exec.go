@@ -771,7 +771,11 @@ func (s *Session) webSearchTool(ctx context.Context, input json.RawMessage) tool
 	// Print the marker BEFORE the (multi-second, blocking) call so the card shows at
 	// call time, not after the result lands.
 	s.toolLine(true, "Web Search", query, "", false)
-	ans, err := ws.WebSearch(provider.WithPin(ctx, s.pin), query)
+	sctx, err := s.sideCtx(ctx)
+	ans := ""
+	if err == nil {
+		ans, err = ws.WebSearch(sctx, query)
+	}
 	if err != nil {
 		// Surface the real error inline — don't swallow it as a bare "· failed".
 		s.printf("%s\n", metaStyle.Render("  ⎿ failed: "+clip(err.Error(), 200)))

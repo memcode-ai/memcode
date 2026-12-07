@@ -65,6 +65,8 @@ type conn struct {
 	turn turnTransport
 	side *cloudclient.Client
 	ep   *Endpoint // non-nil = arbitrary-endpoint mode (no memcode backend)
+	url  string    // gateway base (hosted mode): the binding destination
+	cred string    // gateway credential identity (fingerprint, never the token)
 }
 
 // dial builds the gateway connection for one (url, token) pair: the memcode
@@ -78,6 +80,8 @@ func dial(url, token string) *conn {
 			Compose: composeDoctrine,
 		}),
 		side: cloudclient.New(url, token),
+		url:  url,
+		cred: credentialID(LaneGateway, token, false),
 	}
 }
 
@@ -103,25 +107,49 @@ func dialEndpoint(ep Endpoint) *conn {
 }
 
 func (c *conn) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
+	if err := c.guard(r); err != nil {
+		return wire.Response{}, err
+	}
 	return c.turn.Complete(ctx, r)
 }
 
 func (c *conn) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler) (wire.Response, error) {
+	if err := c.guard(r); err != nil {
+		return wire.Response{}, err
+	}
 	return c.turn.Stream(ctx, r, h)
 }
 
 func (c *conn) WebSearch(ctx context.Context, query string) (string, error) {
-	if c.side == nil {
-		return "", ErrGatewayOnly
+	model, err := c.sideModel(ctx, "web search")
+	if err != nil {
+		return "", err
 	}
-	return c.side.WebSearchModel(ctx, query, PinFrom(ctx))
+	return c.side.WebSearchModel(ctx, query, model)
 }
 
 func (c *conn) WebFetch(ctx context.Context, url string) (string, error) {
+	model, err := c.sideModel(ctx, "web fetch")
+	if err != nil {
+		return "", err
+	}
+	return c.side.WebFetchModel(ctx, url, model)
+}
+
+// sideModel returns the model a gateway side channel may run on: the bound
+// model when ctx carries a binding for THIS gateway connection.
+func (c *conn) sideModel(ctx context.Context, capability string) (string, error) {
 	if c.side == nil {
 		return "", ErrGatewayOnly
 	}
-	return c.side.WebFetchModel(ctx, url, PinFrom(ctx))
+	b, ok := BindingFrom(ctx)
+	if !ok {
+		return PinFrom(ctx), nil
+	}
+	if b.Lane != LaneGateway || b.Destination != c.url || b.Credential != c.cred {
+		return "", &ErrSideChannelUnbound{Capability: capability, Lane: b.Lane}
+	}
+	return b.Model, nil
 }
 
 func (c *conn) Advise(ctx context.Context, question, effort string) (string, error) {

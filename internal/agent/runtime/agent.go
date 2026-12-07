@@ -13,7 +13,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/mood"
 	"github.com/memcode-ai/memcode/internal/agent/room"
 	"github.com/memcode-ai/memcode/internal/llm"
-	"github.com/memcode-ai/memcode/internal/policy"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/todos"
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -68,24 +67,12 @@ type AgentResult struct {
 // Task primitive: the caller (the LLM via a tool, or plan mode) blocks until the sub-agent
 // finishes, then acts on the result.
 func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, error) {
-	// Which model a delegated worker runs on is POLICY, resolved at this
-	// decision point. Read-only explorers resolve agent.explore, which declares
-	// agent.delegated as its parent, which ends at the session's own model — so
-	// the default is still "everything runs on the model you chose", and a
-	// split exists only because someone asked for one.
-	//
-	// Nothing here inspects the task. The target is chosen by the worker's
-	// PURPOSE, which the caller already fixed, and the agent tool has no model
-	// parameter to override it with.
-	target := policy.AgentDelegated
-	if spec.Purpose == llm.Explore {
-		target = policy.AgentExplore
-	}
-	model := s.policy.Resolve(target).Model("model")
+	// Every worker serves the session's execution binding: the same model on
+	// the same credential lane. Saved worker-model policies are not a second
+	// model authority — a worker never runs on anything the user did not select
+	// for this session.
 	runner := s.runner.Fork()
-	if model != "" && model != s.pin {
-		runner = s.runner.ForkWithModel(model)
-	}
+	model := s.pin
 	if model == "" {
 		model = s.model
 	}

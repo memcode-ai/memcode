@@ -60,7 +60,11 @@ func openProject(ctx context.Context) (store.Store, *config.Config, error) {
 // newModelRunner builds the active model backend the way every model-backed
 // command does: load the gitignored .env into the environment, construct the
 // provider from it, and wrap it in a runner.
-func newModelRunner() (provider.ModelProvider, *llm.Runner, error) {
+//
+// The runner is pinned to the session model (an endpoint's configured model,
+// else the --model/workspace/user/default_model chain for cfg) and binds it
+// to one credential lane on first use; nil cfg uses the user-level pin.
+func newModelRunner(cfg *config.Config) (provider.ModelProvider, *llm.Runner, error) {
 	provider.LoadDotEnv()
 	// The same backend selection as the TUI: a login's gateway PLUS the
 	// attached subscription and own-key lanes, a configured endpoint, or
@@ -70,7 +74,22 @@ func newModelRunner() (provider.ModelProvider, *llm.Runner, error) {
 	if !prov.Connected() {
 		return nil, nil, provider.ErrNotConnected()
 	}
-	return prov, llm.NewRunner(prov), nil
+	runner := llm.NewRunner(prov)
+	pinRunner(prov, runner, cfg)
+	return prov, runner, nil
+}
+
+// pinRunner settles a standalone runner's model the way interactive sessions
+// do, so one-shot commands serve the same selected model, never a default.
+func pinRunner(prov provider.ModelProvider, runner *llm.Runner, cfg *config.Config) {
+	if epr, ok := prov.(provider.Endpointer); ok {
+		if e, on := epr.Endpoint(); on {
+			runner.SetPin(e.Model)
+			return
+		}
+	}
+	pin, _ := config.ResolvePin(cfg, "")
+	runner.SetPin(pin)
 }
 
 // openModelProject is openProject plus the model backend — the setup shared by
@@ -82,7 +101,7 @@ func openModelProject(ctx context.Context) (store.Store, *config.Config, provide
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	prov, runner, err := newModelRunner()
+	prov, runner, err := newModelRunner(cfg)
 	if err != nil {
 		st.Close()
 		return nil, nil, nil, nil, err

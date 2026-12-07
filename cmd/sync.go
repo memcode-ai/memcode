@@ -54,7 +54,7 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 			return nil
 		}
 
-		_, runner, err := newModelRunner()
+		_, runner, err := newModelRunner(cfg)
 		if err != nil {
 			if auto {
 				return nil // no backend in a hook context — skip silently, don't break the commit

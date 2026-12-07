@@ -58,32 +58,24 @@ func (l lane) backendName() string {
 	return l.ep.Name
 }
 
-// buildLanes constructs the lane set at boot: consented subscription sources
-// in list order (first lane per vendor wins — codex before copilot is a
-// deliberate, test-pinned choice), then own-key lanes for vendors no sub
-// covers (sub > key, per-vendor).
+// buildLanes constructs all attached subscription and own-key lanes. Explicit
+// selection must be able to see credentials in the same vendor family.
 func buildLanes() []lane {
 	var lanes []lane
-	haveVendor := map[string]bool{}
 	for _, src := range AttachedSources() {
 		vendor := SourceVendor(src)
-		if vendor == "" || haveVendor[vendor] {
+		if vendor == "" {
 			continue
 		}
 		ep, ok := resolveSourceFn(src)
 		if !ok {
 			continue // boot warns via SelectedSourcesUnresolved
 		}
-		haveVendor[vendor] = true
 		lanes = append(lanes, lane{vendor: vendor, kind: laneSub, ep: ep, c: dialLane(ep)})
 	}
 	for _, v := range ownKeyVendors {
-		if haveVendor[v.name] {
-			continue
-		}
 		if key := strings.TrimSpace(os.Getenv(v.env)); key != "" {
 			ep := Endpoint{Name: v.name, BaseURL: v.baseURL, Key: key, Model: sourceModel(v.defModel)}
-			haveVendor[v.name] = true
 			lanes = append(lanes, lane{vendor: v.name, kind: laneOwnKey, ep: ep, c: dialLane(ep)})
 		}
 	}
@@ -139,15 +131,13 @@ func (e *ErrNoLane) Error() string {
 }
 
 // ErrLaneExhausted: a lane's credential hit its quota/rate window (HTTP
-// 429/402 after the adapter's own retries). The provider NEVER reroutes on
-// its own — the runtime raises the fallback-choice card and, on consent,
-// reissues via CompleteOnGateway/StreamOnGateway.
+// 429/402 after the adapter's own retries). Terminal for the turn: the
+// session is bound to that lane, so nothing reissues it on other credentials.
 type ErrLaneExhausted struct {
-	Lane        LaneInfo
-	Status      int
-	ResetAt     time.Time // zero when unknown
-	CanFallback bool      // a gateway base exists for a consented reissue
-	Err         error
+	Lane    LaneInfo
+	Status  int
+	ResetAt time.Time // zero when unknown
+	Err     error
 }
 
 func (e *ErrLaneExhausted) Error() string {

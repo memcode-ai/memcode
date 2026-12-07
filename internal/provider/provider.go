@@ -414,7 +414,7 @@ func (l *Lazy) SetRetryNotify(fn func(attempt int, err error, delay time.Duratio
 }
 
 func (l *Lazy) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
-	rr, c, ln, err := l.route(r)
+	rr, c, ln, err := l.routeInference(r)
 	if err != nil {
 		return wire.Response{}, err
 	}
@@ -427,7 +427,7 @@ func (l *Lazy) Complete(ctx context.Context, r wire.Request) (wire.Response, err
 }
 
 func (l *Lazy) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler) (wire.Response, error) {
-	rr, c, ln, err := l.route(r)
+	rr, c, ln, err := l.routeInference(r)
 	if err != nil {
 		return wire.Response{}, err
 	}
@@ -440,6 +440,17 @@ func (l *Lazy) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler)
 }
 
 func (l *Lazy) WebSearch(ctx context.Context, query string) (string, error) {
+	if b, ok := BindingFrom(ctx); ok {
+		w, c, model, err := l.boundSide(b, "web search")
+		if err != nil {
+			return "", err
+		}
+		if w != nil {
+			ans, _, err := w.WebSearch(ctx, query)
+			return ans, err
+		}
+		return c.side.WebSearchModel(ctx, query, model)
+	}
 	if w := l.laneWeb(ctx); w != nil {
 		ans, _, err := w.WebSearch(ctx, query)
 		return ans, err
@@ -452,6 +463,17 @@ func (l *Lazy) WebSearch(ctx context.Context, query string) (string, error) {
 }
 
 func (l *Lazy) WebFetch(ctx context.Context, url string) (string, error) {
+	if b, ok := BindingFrom(ctx); ok {
+		w, c, model, err := l.boundSide(b, "web fetch")
+		if err != nil {
+			return "", err
+		}
+		if w != nil {
+			doc, _, err := w.WebFetch(ctx, url)
+			return doc, err
+		}
+		return c.side.WebFetchModel(ctx, url, model)
+	}
 	if w := l.laneWeb(ctx); w != nil {
 		doc, _, err := w.WebFetch(ctx, url)
 		return doc, err

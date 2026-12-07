@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"strings"
 
@@ -313,7 +314,16 @@ func (s *Session) SetModel(model string) { s.model = model }
 // model (even another Anthropic tier) can't vouch for them. Replaying foreign
 // thinking produces "thinking blocks in the latest assistant message cannot be
 // modified" (a hard 400). Text and tool blocks are provider-neutral and stay.
+//
+// Choosing a model is an explicit selection: a different model replaces the
+// execution binding (the next request binds it once, to the lane its
+// credentials serve it on); re-choosing the bound model keeps the binding.
 func (s *Session) SetPin(label string, window int) {
+	if s.runner != nil {
+		if b, ok := s.runner.ExecutionBinding(); ok && label == b.Model && window <= 0 {
+			window = b.Capabilities.ContextWindow
+		}
+	}
 	s.pin = label
 	s.pinWindow = window
 	if label != "" {
@@ -328,6 +338,74 @@ func (s *Session) SetPin(label string, window int) {
 	if s.liveChat != nil {
 		s.refreshLiveProjection(s.liveChat.messages)
 	}
+}
+
+// SelectExecutionBinding explicitly chooses the model and credential lane.
+// A failed selection leaves the current execution unchanged.
+func (s *Session) SelectExecutionBinding(model, lane string) error {
+	selector, ok := s.prov.(interface {
+		NewExecutionBinding(string, string) (wire.ExecutionBinding, error)
+	})
+	if !ok {
+		return fmt.Errorf("this provider cannot establish an execution binding")
+	}
+	b, err := selector.NewExecutionBinding(model, lane)
+	if err != nil {
+		return err
+	}
+	if err := s.runner.SetExecutionBinding(b); err != nil {
+		return err
+	}
+	s.SetPin(b.Model, b.Capabilities.ContextWindow)
+	return nil
+}
+
+// ExecutionBinding returns the current binding snapshot, if one was selected.
+func (s *Session) ExecutionBinding() (wire.ExecutionBinding, bool) {
+	return s.runner.ExecutionBinding()
+}
+
+// ExplicitBinding returns the explicitly selected lane binding, if any — what
+// /model persists. Bindings derived from the model alone are not persisted.
+func (s *Session) ExplicitBinding() (wire.ExecutionBinding, bool) {
+	return s.runner.ExplicitBinding()
+}
+
+// RestoreExecutionBinding validates a persisted selection against the current
+// source before restoring its original execution context. On failure an active
+// binding is kept; with none active the session refuses inference until the
+// user selects again, so a saved lane selection never continues on another lane.
+func (s *Session) RestoreExecutionBinding(saved wire.ExecutionBinding) (err error) {
+	defer func() {
+		if err == nil || s.runner == nil {
+			return
+		}
+		if _, active := s.runner.ExecutionBinding(); !active {
+			s.runner.RefuseUntilSelected(fmt.Errorf("saved model/lane selection (%s on %s) is unavailable: %w", saved.Model, saved.Lane, err))
+		}
+	}()
+	selector, ok := s.prov.(interface {
+		NewExecutionBinding(string, string) (wire.ExecutionBinding, error)
+	})
+	if !ok {
+		return fmt.Errorf("this provider cannot restore an execution binding")
+	}
+	if err := saved.Validate(); err != nil {
+		return err
+	}
+	current, err := selector.NewExecutionBinding(saved.Model, saved.Lane)
+	if err != nil {
+		return err
+	}
+	current.ContextID = saved.ContextID
+	if current != saved {
+		return fmt.Errorf("saved execution binding no longer matches the selected model, lane, credential or destination; select again with /model <model> <lane>")
+	}
+	if err := s.runner.SetExecutionBinding(saved); err != nil {
+		return err
+	}
+	s.SetPin(saved.Model, saved.Capabilities.ContextWindow)
+	return nil
 }
 
 // Pin returns the pinned model label ("" = Automatic).
@@ -387,13 +465,6 @@ func (s *Session) PlanPolicyOverride(target string) map[string]any {
 // Policy exposes the resolver so callers at a decision point can read it, and
 // so the /policy view and the policy tool can show and mutate the session layer.
 func (s *Session) Policy() *policy.Resolver { return s.policy }
-
-// DelegatedModel reports the model delegated work runs on, resolved through
-// policy. It exists for display (/status, /policy) — decision points resolve
-// the target they care about rather than asking a general question.
-func (s *Session) DelegatedModel() string {
-	return s.policy.Resolve(policy.AgentDelegated).Model("model")
-}
 
 // Planning reports whether the session is currently in plan mode.
 func (s *Session) Planning() bool { return s.planCtl.Planning() }

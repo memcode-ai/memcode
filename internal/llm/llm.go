@@ -230,6 +230,11 @@ type Runner struct {
 	sel     *selection // control-plane snapshot + selection policy (forks share it)
 	session string     // this Session's id — stamped onto every request (the wire `user` field)
 	pin     string     // the session's model (the pin resolver settles it at start)
+	// mu guards the binding state below.
+	mu       sync.Mutex
+	binding  *wire.ExecutionBinding // immutable snapshot for this execution
+	explicit bool                   // binding was selected with an explicit lane
+	bindErr  error                  // a persisted binding could not be honored
 	// retryNotify, when set, is told before each same-model retry (attempt,
 	// cause, wait), so the user sees the model being retried.
 	retryNotify func(attempt int, err error, delay time.Duration)
@@ -250,21 +255,129 @@ func (r *Runner) SetSession(id string) { r.session = id }
 
 // SetPin ties this Runner to the session's model — the label every real request
 // serves on. The pin resolver settles it once at session start; nothing else
-// changes it mid-session except an explicit /model.
-func (r *Runner) SetPin(label string) { r.pin = label }
+// changes it mid-session except an explicit /model. Selecting a DIFFERENT model
+// is an explicit selection: it drops the old binding, and the next request binds
+// the new model once. Re-selecting the bound model keeps its binding. Either
+// way a pending restore failure is cleared — the user has chosen again.
+func (r *Runner) SetPin(label string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.binding != nil && r.binding.Model != label {
+		r.binding, r.explicit = nil, false
+	}
+	r.bindErr = nil
+	r.pin = label
+}
 
-// ForkWithModel returns a fork that serves ONE explicitly chosen model instead
-// of the session's pin, for a user-directed one-shot like "review this plan with
-// another model".
-//
-// The override lives on the returned Runner and dies with it: the session pin,
-// the workspace store, and the user store are all untouched. That containment is
-// the point — an ephemeral override is the one seam through which per-request
-// model switching could grow back, so it exists in exactly one function and
-// leaves no trace.
+// SetExecutionBinding installs a copy of an explicitly selected binding.
+func (r *Runner) SetExecutionBinding(b wire.ExecutionBinding) error {
+	if err := b.Validate(); err != nil {
+		return err
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	copy := b
+	r.binding, r.explicit, r.bindErr = &copy, true, nil
+	r.pin = b.Model
+	return nil
+}
+
+// RefuseUntilSelected makes every inference call fail with err until the user
+// selects a model again (SetPin / SetExecutionBinding). Used when a persisted
+// binding can no longer be honored: the session must not silently continue on
+// a different lane.
+func (r *Runner) RefuseUntilSelected(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.binding, r.explicit, r.bindErr = nil, false, err
+}
+
+// ResetDerivedBinding drops a binding that was DERIVED from the pin (not
+// explicitly selected with a lane), so the next request re-derives it against
+// credentials the user just changed (/login, /logout). Explicit lane bindings
+// are kept and fail closed if their lane no longer matches.
+func (r *Runner) ResetDerivedBinding() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.explicit {
+		r.binding = nil
+	}
+}
+
+// ExecutionBinding returns a copy, so callers cannot mutate the runner's binding.
+func (r *Runner) ExecutionBinding() (wire.ExecutionBinding, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.binding == nil {
+		return wire.ExecutionBinding{}, false
+	}
+	return *r.binding, true
+}
+
+// ExplicitBinding returns the binding only when the user selected its lane
+// explicitly (/model <model> <lane> or a restored selection) — the one kind
+// worth persisting. A binding derived from the pin is re-derived each run.
+func (r *Runner) ExplicitBinding() (wire.ExecutionBinding, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.binding == nil || !r.explicit {
+		return wire.ExecutionBinding{}, false
+	}
+	return *r.binding, true
+}
+
+// ensureBinding returns the binding every request of this execution rides.
+// Providers that can bind (the production lazy provider and plain connections)
+// get one derived ONCE from the pin and then reused unchanged; test fakes
+// without the capability stay unbound.
+func (r *Runner) ensureBinding() (*wire.ExecutionBinding, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.bindErr != nil {
+		return nil, r.bindErr
+	}
+	if r.binding != nil {
+		copy := *r.binding
+		return &copy, nil
+	}
+	binder, ok := r.prov.(provider.Binder)
+	if !ok {
+		return nil, nil
+	}
+	b, err := binder.DefaultExecutionBinding(r.pin)
+	if err != nil {
+		return nil, err
+	}
+	r.binding = &b
+	if r.pin == "" {
+		r.pin = b.Model // an endpoint's configured model, now explicit
+	}
+	copy := b
+	return &copy, nil
+}
+
+// Binding returns the execution binding requests on this runner ride,
+// deriving it if needed. ok=false (with nil error) for providers that cannot
+// bind (test fakes).
+func (r *Runner) Binding() (wire.ExecutionBinding, bool, error) {
+	b, err := r.ensureBinding()
+	if err != nil || b == nil {
+		return wire.ExecutionBinding{}, false, err
+	}
+	return *b, true, nil
+}
+
+// ForkWithModel returns a fork that serves ONE model the USER named for a
+// one-shot ("review this plan with another model"). It is not an alternate
+// model authority: callers pass only a user-named model, and the fork binds it
+// to its own lane, explicitly, for its lifetime. The session pin, binding and
+// stores are untouched.
 func (r *Runner) ForkWithModel(label string) *Runner {
 	f := r.Fork()
-	f.pin = label
+	if label != "" && label != f.pin {
+		f.binding, f.explicit, f.bindErr = nil, false, nil
+		f.pin = label
+	}
 	return f
 }
 
@@ -289,7 +402,15 @@ func (r *Runner) InvalidateModels() { r.sel.Invalidate() }
 // snapshot), never an executor with per-context state. The pin is inherited:
 // /model pins the whole session, sub-agents included.
 func (r *Runner) Fork() *Runner {
-	return &Runner{prov: r.prov, ledger: r.ledger, sel: r.sel, pin: r.pin, retryNotify: r.retryNotify}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	f := &Runner{prov: r.prov, ledger: r.ledger, sel: r.sel, pin: r.pin, retryNotify: r.retryNotify,
+		explicit: r.explicit, bindErr: r.bindErr}
+	if r.binding != nil {
+		copy := *r.binding // the child serves the parent's exact binding
+		f.binding = &copy
+	}
+	return f
 }
 
 // Provider returns the wrapped provider — ONLY for capability assertions that aren't
@@ -317,6 +438,18 @@ func (r *Runner) hostedPolicy() bool {
 func (r *Runner) TargetModelWindow(ctx context.Context, p Purpose) (label, vendor string, window int) {
 	if r == nil {
 		return "", "", 0
+	}
+	if b, ok := r.ExecutionBinding(); ok {
+		// Every purpose serves the bound model; size against its snapshot.
+		window = b.Capabilities.ContextWindow
+		if window <= 0 {
+			window = catalog.ContextWindow(b.Model)
+		}
+		vendor = catalog.ModelVendor(b.Model)
+		if vendor == "" {
+			vendor = b.Provider
+		}
+		return b.Model, vendor, window
 	}
 	if !r.hostedPolicy() {
 		label = r.pin
@@ -358,8 +491,20 @@ func (r *Runner) TargetModelWindow(ctx context.Context, p Purpose) (label, vendo
 // req.Pin; the transport puts it in the wire `model`.
 func (r *Runner) prepare(ctx context.Context, p Purpose, req *wire.Request) (resolved, provider.ModelsInfo, bool, error) {
 	req.Purpose, req.Session = string(p), r.session
+	b, err := r.ensureBinding()
+	if err != nil {
+		return resolved{}, provider.ModelsInfo{}, false, err
+	}
+	pin := r.pin
+	if b != nil {
+		pin = b.Model // the bound model, even if a selection races this call
+		req.Binding = b
+		if req.Model != "" && req.Model != b.WireModel {
+			return resolved{}, provider.ModelsInfo{}, false, fmt.Errorf("request does not match execution binding (model %s on %s)", b.Model, b.Lane)
+		}
+	}
 	if !r.hostedPolicy() {
-		req.Pin = r.pin // endpoint mode / test fakes: session model or raw pass-through
+		req.Pin = pin // endpoint mode / test fakes: session model or raw pass-through
 		req.Effort = resolveEffort(req.Pin, req.Effort)
 		dropEmptyAssistant(req)
 		if ep, ok := r.prov.(provider.Endpointer); ok {
@@ -375,7 +520,7 @@ func (r *Runner) prepare(ctx context.Context, p Purpose, req *wire.Request) (res
 	if lz, ok := r.prov.(provider.Laner); ok {
 		info = applyLaneFacts(info, lz.Lanes(), lz.GatewayPresent())
 	}
-	it := wire.Intent{Purpose: string(p), Mode: req.Mode, Reasoning: req.Effort, Pin: r.pin}
+	it := wire.Intent{Purpose: string(p), Mode: req.Mode, Reasoning: req.Effort, Pin: pin}
 	res := resolveHosted(it, *req, info)
 	if res.err != nil {
 		return res, info, true, res.err

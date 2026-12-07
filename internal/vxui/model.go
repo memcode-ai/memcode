@@ -36,6 +36,25 @@ type modelEntry struct {
 // There is no Automatic row and no vendor switch. Both were ways of NOT
 // choosing a model, and the pin is the only model concept left.
 func (s *appState) modelSlash(args string) {
+	fields := strings.Fields(args)
+	if len(fields) == 2 {
+		if err := s.w.sess.SelectExecutionBinding(fields[0], fields[1]); err != nil {
+			s.sysln("model selection failed: " + err.Error())
+			return
+		}
+		if binding, ok := s.w.sess.ExplicitBinding(); ok {
+			s.persistModel(func(cfg *config.Config) {
+				cfg.ExecutionBinding = &binding
+				cfg.PinnedModel, cfg.PinnedWindow = binding.Model, binding.Capabilities.ContextWindow
+			})
+		}
+		s.sysln("model → " + fields[0] + " · lane " + fields[1])
+		return
+	}
+	if len(fields) > 2 {
+		s.sysln("usage: /model [model [lane]]")
+		return
+	}
 	if ep, ok := s.w.sess.Endpoint(); ok {
 		s.endpointModelSlash(ep, strings.TrimSpace(args))
 		return
@@ -236,7 +255,14 @@ func (s *appState) openModelPicker(entries []modelEntry, cur string) {
 func (s *appState) applyEndpointModel(ep provider.Endpoint, model string) {
 	win := ep.LimitsFor(model).ContextWindow
 	s.w.sess.SetPin(model, win)
-	s.persistModel(func(cfg *config.Config) { cfg.RememberEndpointModel(ep, model) })
+	binding, explicit := s.w.sess.ExplicitBinding() // kept only when re-picking its model
+	s.persistModel(func(cfg *config.Config) {
+		cfg.ExecutionBinding = nil
+		if explicit {
+			cfg.ExecutionBinding = &binding
+		}
+		cfg.RememberEndpointModel(ep, model)
+	})
 	msg := "model → " + model
 	if w := fmtWindow(win); w != "" {
 		msg += " · " + w + " context"
@@ -271,7 +297,10 @@ func (s *appState) resolveEndpointModel() {
 			return
 		}
 		s.w.sess.SetPin(model, ep.LimitsFor(model).ContextWindow)
-		s.persistModel(func(cfg *config.Config) { cfg.RememberEndpointModel(ep, model) })
+		s.persistModel(func(cfg *config.Config) {
+			cfg.ExecutionBinding = nil
+			cfg.RememberEndpointModel(ep, model)
+		})
 		s.SetState(func() {})
 		s.sysln("model → " + model + " (first listed by endpoint " + ep.Name + " — change with /model)")
 	})
@@ -295,7 +324,15 @@ func (s *appState) applyModelChoice(choice, display string, window int) {
 	// Persist to BOTH stores: the workspace remembers what this repo runs on,
 	// and the user level seeds the next NEW repo — "I use Opus" shouldn't have
 	// to be re-said per checkout.
-	s.persistModel(func(cfg *config.Config) { cfg.PinnedModel, cfg.PinnedWindow = choice, window })
+	binding, bound := s.w.sess.ExplicitBinding() // kept only when re-picking its model
+	s.persistModel(func(cfg *config.Config) {
+		if bound {
+			cfg.ExecutionBinding = &binding
+		} else {
+			cfg.ExecutionBinding = nil
+		}
+		cfg.PinnedModel, cfg.PinnedWindow = choice, window
+	})
 	config.SaveUserPin(choice, window)
 	// Picker selections carry a friendly name + context window — echo THAT (what the
 	// user actually picked), not the bare gateway label, so the confirmation reads as
