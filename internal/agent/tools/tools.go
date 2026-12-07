@@ -774,7 +774,7 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        Skill,
-			Description: "Find/load installed SKILLS, or discover/install new ones from the skills.sh catalog — expert guidance for a tool/library/service. Reach for one the moment you work with a third-party CLI, package, or service you lack strong guidance for, before improvising. `find` searches installed skills; `load` pulls one in by exact name (gated). Nothing installed for the topic? `discover` searches the public catalog; `install` adds \"owner/repo@skill\" (gated — writes files). Prefer find→load. For ordinary repo questions just read the code.",
+			Description: "Expert guidance for unfamiliar third-party tools, libraries, and services. `find` installed skills, then `load` by exact name (gated); `discover` searches skills.sh, `install` adds \"owner/repo@skill\" (gated). Skip ordinary repo work and built-in tools such as explore; those are not skills.",
 			InputSchema: obj(map[string]any{
 				"find":     str("search query: a technology/library/CLI/topic (e.g. \"supabase\", \"next.js\") — returns matching INSTALLED skills"),
 				"load":     str("exact installed skill name to pull its full guidance into context (gated). Get it from `find` (e.g. \"claude-api\", \"vercel:ai-sdk\")"),
@@ -858,7 +858,7 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        CancelPlan,
-			Description: "ABANDON plan mode because the user said to stop (\"never mind\", \"cancel\") — the plan is discarded, nothing presented or executed. NEVER call this to finish planning: to finish, write the plan as your prose reply and the approve/execute selector appears automatically. To execute an approved plan, use execute_plan.",
+			Description: "ABANDON plan mode because the user said to stop (\"never mind\", \"cancel\", \"leave plan mode and fix it\"). If they also requested work, continue that authorized work outside the abandoned plan — the plan is discarded, nothing presented or executed. NEVER call this to finish planning: to finish, write the plan as your prose reply and the approve/execute selector appears automatically. To execute an approved plan, use execute_plan.",
 			InputSchema: obj(map[string]any{}),
 		},
 		{

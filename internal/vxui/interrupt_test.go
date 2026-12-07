@@ -34,6 +34,32 @@ func (p *blockingProvider) Complete(ctx context.Context, _ wire.Request) (wire.R
 	return wire.Response{}, ctx.Err()
 }
 
+func TestInterruptedPlanningTurnAbandonsPlan(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		name := "escape"
+		if explicit {
+			name = "explicit exit"
+		}
+		t.Run(name, func(t *testing.T) {
+			prov := &blockingProvider{}
+			as, sess, be, runner := newPlanGateRunnerWith(t, prov)
+			now := time.Now()
+			sess.EnterPlan(context.Background(), runtime.WithTask("migrate billing"))
+			as.route(as.sched.Accept("draft the plan", runtime.GateInput{Internal: true}))
+			waitFor(t, be, runner, now, func() bool { return prov.calls.Load() > 0 })
+			if explicit {
+				as.submit("leave plan mode")
+			} else {
+				runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEsc}, now)
+			}
+			waitFor(t, be, runner, now, func() bool { return !as.busy() })
+			if sess.Planning() || as.planChoosing {
+				t.Fatal("the interrupted draft still owns plan mode")
+			}
+		})
+	}
+}
+
 // TestEscapeInterruptsBusyTurn: the status row advertises "esc to interrupt" while a turn
 // is running, but plain Escape (no card/picker open) was a dead key — only Ctrl+C actually
 // cancelled anything. Esc must cancel an in-flight turn exactly like Ctrl+C does.

@@ -12,6 +12,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -196,13 +197,15 @@ type appState struct {
 	syncDetected []memsync.DetectedTarget // existence/managed status from disk
 
 	// plan mode: a plan turn ran and is awaiting Execute / advisor / revise / Cancel.
-	lastResult    runtime.TransactionResult // how the last transaction ended (completed/cancelled/failed)
-	planChoosing  bool
-	planChoice    int    // highlighted option in the plan selector
-	planStage     int    // 0 = fresh (Execute · Ask an advisor · Cancel), 1 = advised (gpt-5.5 weighed in)
-	planAdvice    string // stashed advisor prose, folded into the plan by "Revise plan with advice"
-	planCommitAsk bool   // dirty tree at selector-raise time → Execute splits into commit-first/without variants
-	turnStart     time.Time
+	lastResult        runtime.TransactionResult // how the last transaction ended (completed/cancelled/failed)
+	planChoosing      bool
+	planExitRequested bool // abandon after the active transaction has unwound
+	planExitFollowup  string
+	planChoice        int    // highlighted option in the plan selector
+	planStage         int    // 0 = fresh (Execute · Ask an advisor · Cancel), 1 = advised (gpt-5.5 weighed in)
+	planAdvice        string // stashed advisor prose, folded into the plan by "Revise plan with advice"
+	planCommitAsk     bool   // dirty tree at selector-raise time → Execute splits into commit-first/without variants
+	turnStart         time.Time
 	// HITL wait accounting: the "Thinking…" clock must measure LLM/processing time, NOT how long
 	// the user took to answer an ask_user / approval card. hitlWaitAt marks when the current card
 	// went up (zero = not waiting); hitlWait accumulates finished waits. turnElapsed subtracts both.
@@ -760,7 +763,7 @@ func (s *appState) startTurn() {
 		}
 		promoted := s.sched.Finish(res)
 		// A completed plan turn that produced a plan → raise the selector (or auto-execute in yolo).
-		planReady := s.w.sess.Planning() && s.w.sess.PlanPresentable()
+		planReady := res.State == runtime.TxCompleted && s.w.sess.Planning() && s.w.sess.PlanPresentable()
 		yolo := planReady && s.w.sess.PlanYolo()
 		// Dirty-tree check runs HERE (off the UI thread, once per raise) — it shells out to git.
 		commitAsk := planReady && !yolo && s.w.sess.CommitGateNeeded(s.w.ctx)
@@ -784,6 +787,19 @@ func (s *appState) startTurn() {
 					s.planAutoStep = s.pendingAlwaysStep()
 				}
 			})
+			requested, followup := s.planExitRequested, s.planExitFollowup
+			s.planExitRequested, s.planExitFollowup = false, ""
+			if requested || (res.State == runtime.TxCancelled && s.w.sess.Planning()) {
+				s.abandonPlan()
+				if followup != "" {
+					s.acceptAndRoute(followup)
+				}
+				s.drainPlanDeferred(runtime.ExitCancel)
+				if promoted && !s.busy() {
+					s.startTurn()
+				}
+				return
+			}
 			s.refreshFooter()
 			if yolo {
 				// An explicit execute instruction (yolo) IS the authorization to leave Read
@@ -975,7 +991,28 @@ func (s *appState) submit(line string) {
 	// acceptAndRoute gets an AwaitVerdict decision and runs the classify/finalize
 	// two-phase. System-generated plan instructions (revise/advisor/apply) never reach
 	// here — they don't go through this composer path.
+	if s.w.sess.Planning() {
+		// Only the typed first line can control mode; expanded pastes are task data.
+		if followup, ok := planExitIntent(line); ok {
+			s.requestPlanExit(expandPasteTokens(followup, pastes))
+			return
+		}
+	}
 	s.acceptAndRoute(full)
+}
+
+// Match a direct imperative at the start of a clause, not a quoted command or
+// a description of plan mode. Keep any work specified before or after it.
+var planExitPhrase = regexp.MustCompile(`(?i)(^|[.!?;]\s+)(?:please\s+)?(?:exit|leave|cancel|quit|stop|end)\s+plan\s+mode(?:\s+and\s+|[.!?,;:]\s*|\s*$)`)
+
+func planExitIntent(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	first, _, _ := strings.Cut(line, "\n")
+	m := planExitPhrase.FindStringSubmatchIndex(first)
+	if m == nil {
+		return "", false
+	}
+	return strings.TrimSpace(line[:m[3]] + line[m[1]:]), true
 }
 
 const (
@@ -1073,7 +1110,11 @@ func (s *appState) imageChips(text string) string {
 
 // expandPastes replaces every [pasted …]/[Image #n] token with its real content (for the engine).
 func (s *appState) expandPastes(line string) string {
-	for token, content := range s.pastes {
+	return expandPasteTokens(line, s.pastes)
+}
+
+func expandPasteTokens(line string, pastes map[string]string) string {
+	for token, content := range pastes {
 		line = strings.ReplaceAll(line, token, content)
 	}
 	return line
@@ -1538,6 +1579,10 @@ func (s *appState) HandleEvent(ctx ui.EventContext, ev ui.Event) ui.EventResult 
 			// A typed OR pasted revision always means "revise with this" — through the
 			// SAME composerReply helper as the approval/ask paths, so the three reply
 			// sinks (which look identical to the user) can't derive their text differently.
+			if _, exit := planExitIntent(s.composer); exit {
+				s.submit(s.composer)
+				return ui.EventHandled
+			}
 			if rev := s.composerReply(); rev != "" {
 				s.planRevise(rev)
 				return ui.EventHandled

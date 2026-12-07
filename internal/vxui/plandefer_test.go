@@ -178,6 +178,35 @@ func TestPlanCancelDrainsDeferred(t *testing.T) {
 	})
 }
 
+func TestExplicitPlanExitBypassesRelevanceGate(t *testing.T) {
+	as, sess, be, runner := newPlanGateRunner(t, `{"related":false,"title":"Wrongly deferred"}`)
+	sess.EnterPlan(context.Background(), runtime.WithTask("migrate billing"))
+	as.submit("Fix the CLI. Leave plan mode and fix it ->\n[pasted #1 1.2KB]")
+	waitFor(t, be, runner, time.Now(), func() bool {
+		return !as.busy() && strings.Contains(be.recorded(), "ACKTOKEN")
+	})
+	if sess.Planning() || strings.Contains(be.recorded(), "checking relevance") || len(sess.PlanDeferredTitles()) != 0 {
+		t.Fatalf("explicit exit must run outside the plan gate: %q", be.recorded())
+	}
+}
+
+func TestPlanExitIntent(t *testing.T) {
+	for _, tc := range []struct{ input, work string }{
+		{"leave plan mode and fix it", "fix it"},
+		{"Fix the CLI. Leave plan mode and fix it ->\n[pasted #1 1.2KB]", "Fix the CLI. fix it ->\n[pasted #1 1.2KB]"},
+		{"Please cancel plan mode.", ""},
+	} {
+		if got, ok := planExitIntent(tc.input); !ok || got != tc.work {
+			t.Errorf("planExitIntent(%q) = %q, %v; want %q, true", tc.input, got, ok, tc.work)
+		}
+	}
+	for _, input := range []string{`"leave plan mode"`, "how do I leave plan mode?", "leave plan mode on", "fix it\nleave plan mode"} {
+		if _, ok := planExitIntent(input); ok {
+			t.Errorf("unexpected exit for %q", input)
+		}
+	}
+}
+
 // TestPlanCancelWhileClassifyingRoutesInsteadOfStranding: the stranded-defer regression.
 // If the plan exits (cancel/execute) while a relevance classify is still in flight, the
 // late verdict must ROUTE the message as a normal turn — deferring it then would park it

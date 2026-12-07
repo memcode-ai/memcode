@@ -280,6 +280,9 @@ func TestImplementationAutonomyAndReadOnlyBoundaries(t *testing.T) {
 		if !strings.Contains(stable, "finding a root cause is not finishing the task") {
 			t.Errorf("%s: missing implementation autonomy guidance in coreLaws", mode)
 		}
+		if !strings.Contains(stable, "Carry forward prior authorization") || !strings.Contains(stable, "Fix every confirmed in-scope defect this turn") {
+			t.Errorf("%s: missing follow-through guidance for corrections and multi-bug reports", mode)
+		}
 		if strings.Contains(stable, "Confirm intent before you act. Don't edit files") {
 			t.Errorf("%s: still contains legacy premature-permission-seeking wording", mode)
 		}

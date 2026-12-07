@@ -7,6 +7,15 @@ import (
 	"github.com/memcode-ai/memcode/internal/skills"
 )
 
+func TestBuiltinExploreDoesNotTriggerSkillApproval(t *testing.T) {
+	s := &Session{skills: []skills.Skill{{Name: "explore"}}, nudgedSkills: map[string]bool{}}
+	for _, text := range []string{"use explore to trace the renderer", "fix this:\n⏺ Explore(memcode.ai/apps/www) · failed"} {
+		if got := s.skillNudge(text); got != "" {
+			t.Errorf("built-in reference triggered skill nudge: %q", got)
+		}
+	}
+}
+
 func TestSkillNudge(t *testing.T) {
 	newSess := func(names ...string) *Session {
 		sk := make([]skills.Skill, len(names))

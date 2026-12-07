@@ -678,13 +678,32 @@ func (s *appState) planReviseWithAdvice() {
 	s.route(s.sched.Accept(instruction, runtime.GateInput{Internal: true}))
 }
 
-func (s *appState) planCancel() {
+func (s *appState) abandonPlan() {
 	s.w.sess.ExitPlan(s.w.ctx, false)
-	s.SetState(func() { s.planChoosing = false })
+	s.SetState(func() {
+		s.planChoosing = false
+		s.planAutoStep = ""
+	})
 	s.sysln("Plan cancelled.")
-	// Nothing else is queued ahead of these on cancel — they start right away.
+	s.refreshFooter()
+}
+
+func (s *appState) requestPlanExit(followup string) {
+	if s.busyOwner == runtime.OwnerTurn {
+		// ExitPlan restores session state; wait for the turn's UI completion,
+		// even if Scheduler.Finish already ran and Cancel is now a no-op.
+		s.planExitRequested, s.planExitFollowup = true, followup
+		s.sched.Cancel()
+		return
+	}
+	s.abandonPlan()
+	if followup != "" {
+		s.acceptAndRoute(followup)
+	}
 	s.drainPlanDeferred(runtime.ExitCancel)
 }
+
+func (s *appState) planCancel() { s.requestPlanExit("") }
 
 // planRevise feeds free-text feedback as another planning turn (plan mode is still active).
 func (s *appState) planRevise(feedback string) {

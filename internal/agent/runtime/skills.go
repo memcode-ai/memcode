@@ -23,7 +23,8 @@ func skillsPointer(roots []string) string {
 		"start working with a third-party CLI, package, or service you lack strong guidance for (a new import, a " +
 		"`vercel`/`prisma`/`supabase` command, an Anthropic-API task), `find` it before improvising. The skills also " +
 		"live as SKILL.md files under: " + strings.Join(roots, ", ") + " if you want to read one directly. Skip for " +
-		"routine repo work; one at a time; reconcile against the repo's ACTUAL dependency versions."
+		"routine repo work and built-in Memcode tools (e.g. `explore`); a name collision is not a skill request. " +
+		"Use one at a time; reconcile against the repo's ACTUAL dependency versions."
 }
 
 // skillNudge turns the passive skills pointer into an active reminder when the request
@@ -41,7 +42,10 @@ func (s *Session) skillNudge(text string) string {
 	var triggers []string
 	for _, sk := range s.skills {
 		for _, trig := range skillTriggers(sk) { // ["supabase"]; "vercel:ai-sdk" → ["vercel"]; or metadata.triggers
-			if len(trig) < 4 || !triggerMatches(trig, words, lower) || s.nudgedSkills[trig] {
+			// `explore` is a built-in tool and a common verb. Even a quoted
+			// Explore(...) line can match it; never auto-nudge on this name.
+			// Explicit skill find/load is still available.
+			if trig == "explore" || len(trig) < 4 || !triggerMatches(trig, words, lower) || s.nudgedSkills[trig] {
 				continue
 			}
 			s.nudgedSkills[trig] = true
