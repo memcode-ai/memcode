@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -37,6 +38,13 @@ type Binder interface {
 // ErrMissingBinding distinguishes a connected but unbound inference request
 // from a provider with no configured credentials at all.
 var ErrMissingBinding = fmt.Errorf("no execution binding — select a model with /model (optionally /model <model> <source>)")
+
+// endpointCredentialID is the credential identity of an endpoint: a
+// subscription (whose tokens rotate by design) is identified by its source and
+// account, everything else by its key fingerprint.
+func endpointCredentialID(ep Endpoint) string {
+	return credentialID(ep.Name, ep.Key, ep.Tokens != nil || SubscriptionEndpointName(ep.Name))
+}
 
 // credentialID identifies WHICH configured credential serves a source without
 // carrying credential material. A refreshing credential (a subscription token
@@ -109,7 +117,7 @@ func baseTarget(c *conn, model, sourceName string) (target, error) {
 	}
 	ep := *c.ep
 	t := target{source: SourceEndpoint, provider: "endpoint:" + ep.Name, wireModel: model, destination: ep.BaseURL, c: c,
-		credential: credentialID(ep.Name, ep.Key, ep.Tokens != nil)}
+		credential: endpointCredentialID(ep), account: ep.Account}
 	if m, ok := catalog.LookupModel(model); ok {
 		t.capabilities = catalogCaps(m)
 	}
@@ -125,16 +133,20 @@ func sourceTarget(cs credSource, model string) (target, error) {
 	if !ok || m.Vendor != cs.vendor {
 		return target{}, fmt.Errorf("model %q is not served by credential source %q", model, cs.name())
 	}
-	// Codex selects the subscription by account header; the source cannot
-	// serve without it, so it is part of the identity.
-	account := strings.TrimSpace(cs.ep.Headers["ChatGPT-Account-Id"])
+	// The provider account, where exposed, is part of the identity: a source
+	// re-authed as someone else no longer matches. Codex selects the
+	// subscription by account header and cannot serve without it.
+	account := cs.ep.Account
+	if account == "" {
+		account = strings.TrimSpace(cs.ep.Headers["ChatGPT-Account-Id"])
+	}
 	if cs.name() == "codex" && account == "" {
 		return target{}, fmt.Errorf("credential source %q has no account identity; run `memcode auth codex` again", cs.name())
 	}
 	copy := cs
 	return target{
 		source: cs.name(), provider: m.Vendor, account: account,
-		credential: credentialID(cs.ep.Name, cs.ep.Key, cs.ep.Tokens != nil),
+		credential: endpointCredentialID(cs.ep),
 		wireModel:  m.ID, destination: cs.ep.BaseURL, capabilities: catalogCaps(m), c: cs.c, cs: &copy,
 	}, nil
 }
@@ -334,12 +346,26 @@ func (c *conn) guard(r wire.Request) error {
 	}
 	dest, cred := c.url, c.cred
 	if c.ep != nil {
-		dest, cred = c.ep.BaseURL, credentialID(c.ep.Name, c.ep.Key, c.ep.Tokens != nil)
+		dest, cred = c.ep.BaseURL, endpointCredentialID(*c.ep)
 	}
 	if dest != b.Destination || cred != b.Credential || r.Pin != b.WireModel || (r.Model != "" && r.Model != b.WireModel) {
 		return fmt.Errorf("outbound request does not match execution binding (source %s); refused before sending", b.Source)
 	}
 	return nil
+}
+
+// outboundCtx stamps the binding's identity for the transport-level Guard,
+// which verifies every HTTP request — each SDK retry and redirect included —
+// before it is sent, and records opt-in diagnostics.
+func outboundCtx(ctx context.Context, b wire.ExecutionBinding, purpose string) context.Context {
+	o := provcore.Outbound{
+		ContextID: b.ContextID, Scope: b.Scope, Purpose: purpose, Source: b.Source, Provider: b.Provider,
+		SelectedModel: b.Model, WireModel: b.WireModel, Destination: b.Destination,
+	}
+	if b.Source == "codex" {
+		o.AccountHeader, o.Account = "ChatGPT-Account-Id", b.Account
+	}
+	return provcore.WithOutbound(ctx, o)
 }
 
 // bindingCtxKey carries the session's execution binding to side channels.
@@ -389,7 +415,7 @@ func (l *Lazy) boundSide(b wire.ExecutionBinding, capability string) (nativeWeb,
 	}
 	if t.cs != nil {
 		if n, ok := t.c.turn.(*nativeShim); ok && n.web != nil {
-			return n.web, nil, "", nil
+			return n.web, t.c, b.WireModel, nil
 		}
 		return nil, nil, "", &ErrSideChannelUnbound{Capability: capability, Source: b.Source}
 	}

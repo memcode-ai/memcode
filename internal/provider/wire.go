@@ -98,7 +98,6 @@ func dialEndpoint(ep Endpoint) *conn {
 		turn: compat.New(compat.Config{
 			BaseURL: ep.BaseURL, // the FULL base as configured, incl. any path prefix
 			Token:   ep.Key,     // "" = no Authorization header
-			Model:   ep.Model,   // the session model when a request doesn't pin one
 			Headers: ep.Headers, // a subscription backend's required identity headers
 			Compose: composeDoctrine,
 		}),
@@ -110,14 +109,14 @@ func (c *conn) Complete(ctx context.Context, r wire.Request) (wire.Response, err
 	if err := c.guard(r); err != nil {
 		return wire.Response{}, err
 	}
-	return c.turn.Complete(ctx, r)
+	return c.turn.Complete(outboundCtx(ctx, *r.Binding, r.Purpose), r)
 }
 
 func (c *conn) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler) (wire.Response, error) {
 	if err := c.guard(r); err != nil {
 		return wire.Response{}, err
 	}
-	return c.turn.Stream(ctx, r, h)
+	return c.turn.Stream(outboundCtx(ctx, *r.Binding, r.Purpose), r, h)
 }
 
 func (c *conn) WebSearch(ctx context.Context, query string) (string, error) {

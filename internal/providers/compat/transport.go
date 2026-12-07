@@ -108,7 +108,9 @@ func New(cfg Config) *Transport {
 		// genuinely-long turn is bounded by the GATEWAY (clean error) and this
 		// is only a backstop against a hung connection (same rationale as the
 		// legacy SDK client).
-		t.http = &http.Client{Timeout: 62 * time.Minute}
+		// Guard verifies every binding-stamped request (destination,
+		// account, model) on each attempt and redirect before it is sent.
+		t.http = &http.Client{Timeout: 62 * time.Minute, Transport: provcore.Guard(nil)}
 	}
 	return t
 }

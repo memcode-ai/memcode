@@ -646,7 +646,10 @@ func isGeminiOverflow(err error) bool {
 // WebSearch answers a query using Gemini's GoogleSearch tool, returning the
 // synthesized text. The model runs the searches within the single turn; we
 // return the assistant's text parts.
-func (g *Gemini) WebSearch(ctx context.Context, query string) (string, wire.Response, error) {
+func (g *Gemini) WebSearch(ctx context.Context, model, query string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errors.New("web side channel needs the bound model")
+	}
 	if g.apiKey == "" && len(g.serviceAccountJSON) == 0 {
 		return "", wire.Response{}, fmt.Errorf("no Gemini credentials (set %s or %s)", EnvGeminiKey, EnvGCPSAKey)
 	}
@@ -660,23 +663,23 @@ func (g *Gemini) WebSearch(ctx context.Context, query string) (string, wire.Resp
 		Tools:             []*genai.Tool{{GoogleSearch: &genai.GoogleSearch{}}},
 	}
 	resp, err := provcore.WithRetry(ctx, func() (*genai.GenerateContentResponse, error) {
-		return cl.Models.GenerateContent(ctx, catalog.ModelGeminiFlash,
+		return cl.Models.GenerateContent(ctx, model,
 			[]*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: query}}}}, cfg)
 	})
 	if err != nil {
-		return "", wire.Response{Model: catalog.ModelGeminiFlash, Backend: "gemini"}, err
+		return "", wire.Response{Model: model, Backend: "gemini"}, err
 	}
-	return strings.TrimSpace(resp.Text()), geminiSideUsage(resp), nil
+	return strings.TrimSpace(resp.Text()), geminiSideUsage(resp, model), nil
 }
 
 // geminiSideUsage maps a GenerateContent result onto the neutral usage shape for
-// side-channel metering (websearch/webfetch run on Flash). SearchCount is
+// side-channel metering (websearch/webfetch run on the bound model). SearchCount is
 // deliberately left 0: Google Search grounding bills per grounded PROMPT (not per
 // search, with a free daily tier), the genai usage metadata exposes no billed
 // search counter, and models.json search_fees carries no "gemini" entry — so no
 // surcharge is modeled for this vendor. Revisit if grounding spend shows up.
-func geminiSideUsage(resp *genai.GenerateContentResponse) wire.Response {
-	out := wire.Response{Model: catalog.ModelGeminiFlash, Backend: "gemini"}
+func geminiSideUsage(resp *genai.GenerateContentResponse, model string) wire.Response {
+	out := wire.Response{Model: model, Backend: "gemini"}
 	if u := resp.UsageMetadata; u != nil {
 		out.InputTokens = int(u.PromptTokenCount)
 		out.OutputTokens = int(u.CandidatesTokenCount)
@@ -687,7 +690,10 @@ func geminiSideUsage(resp *genai.GenerateContentResponse) wire.Response {
 // WebFetch retrieves a URL using Gemini's GoogleSearch tool with the URL in the
 // prompt (Gemini has no dedicated url_fetch tool; the model retrieves and
 // summarizes the URL content). Returns the readable content as text.
-func (g *Gemini) WebFetch(ctx context.Context, url string) (string, wire.Response, error) {
+func (g *Gemini) WebFetch(ctx context.Context, model, url string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errors.New("web side channel needs the bound model")
+	}
 	if g.apiKey == "" && len(g.serviceAccountJSON) == 0 {
 		return "", wire.Response{}, fmt.Errorf("no Gemini credentials (set %s or %s)", EnvGeminiKey, EnvGCPSAKey)
 	}
@@ -701,11 +707,11 @@ func (g *Gemini) WebFetch(ctx context.Context, url string) (string, wire.Respons
 	}
 	prompt := "Fetch this URL and return its full readable content verbatim as markdown, no commentary: " + url
 	resp, err := provcore.WithRetry(ctx, func() (*genai.GenerateContentResponse, error) {
-		return cl.Models.GenerateContent(ctx, catalog.ModelGeminiFlash,
+		return cl.Models.GenerateContent(ctx, model,
 			[]*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: prompt}}}}, cfg)
 	})
 	if err != nil {
-		return "", wire.Response{Model: catalog.ModelGeminiFlash, Backend: "gemini"}, err
+		return "", wire.Response{Model: model, Backend: "gemini"}, err
 	}
-	return strings.TrimSpace(resp.Text()), geminiSideUsage(resp), nil
+	return strings.TrimSpace(resp.Text()), geminiSideUsage(resp, model), nil
 }

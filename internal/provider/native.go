@@ -58,7 +58,7 @@ func nativeTurnTransport(ep Endpoint) turnTransport {
 		if override != "" {
 			p.SetBaseURL(override)
 		}
-		return &nativeShim{prov: p, model: ep.Model, web: p}
+		return &nativeShim{prov: p, web: p}
 	case "chatgpt.com":
 		// A Codex subscription: the Responses adapter pointed at the ChatGPT
 		// backend, carrying the originator + account identity it requires.
@@ -67,13 +67,13 @@ func nativeTurnTransport(ep Endpoint) turnTransport {
 		p.SetExtraHeaders(ep.Headers)
 		// The Codex backend rejects the adapter's non-streaming web calls, so
 		// they ride its ordinary streamed turn instead.
-		return &nativeShim{prov: p, model: ep.Model, web: turnWeb{t: p, model: ep.Model}}
+		return &nativeShim{prov: p, web: turnWeb{t: p}}
 	case "api.x.ai":
 		p := openai.NewGrok(ep.Key)
 		if override != "" {
 			p.SetBaseURL(override)
 		}
-		return &nativeShim{prov: p, model: ep.Model, web: p}
+		return &nativeShim{prov: p, web: p}
 	case "api.anthropic.com":
 		p := anthropic.NewAnthropic(ep.Key)
 		if override != "" {
@@ -82,13 +82,13 @@ func nativeTurnTransport(ep Endpoint) turnTransport {
 		if ep.Tokens != nil {
 			p.SetTokenSource(ep.Tokens) // subscription: self-heal expiry / Claude Code re-auth
 		}
-		return &nativeShim{prov: p, model: ep.Model, web: p}
+		return &nativeShim{prov: p, web: p}
 	case "generativelanguage.googleapis.com":
 		p := gemini.NewGemini(ep.Key)
 		if override != "" {
 			p.SetBaseURL(override)
 		}
-		return &nativeShim{prov: p, model: ep.Model, web: p}
+		return &nativeShim{prov: p, web: p}
 	}
 	return nil
 }
@@ -100,21 +100,21 @@ type nativeProvider interface {
 }
 
 // nativeShim adapts a shared wire adapter to the turnTransport seam: it
-// finalizes the model (the session pin, else the endpoint default), composes
+// finalizes the model (always the bound wire model), composes
 // legacy-shaped side calls exactly like the compat transport, and satisfies
 // the retry-notify seam (a no-op — the shared adapters run their own bounded
 // retry).
 type nativeShim struct {
-	prov  nativeProvider
-	model string
-	web   nativeWeb // the adapter's web side channel; nil when the endpoint can't serve it
+	prov nativeProvider
+	web  nativeWeb // the adapter's web side channel; nil when the endpoint can't serve it
 }
 
 // nativeWeb is the web side channel the shared adapters expose: a subscription
-// or exported key serves web search/fetch on its own credential.
+// or exported key serves web search/fetch on its own credential, on the
+// caller's bound wire model — never a model of the adapter's choosing.
 type nativeWeb interface {
-	WebSearch(ctx context.Context, query string) (string, wire.Response, error)
-	WebFetch(ctx context.Context, url string) (string, wire.Response, error)
+	WebSearch(ctx context.Context, model, query string) (string, wire.Response, error)
+	WebFetch(ctx context.Context, model, url string) (string, wire.Response, error)
 }
 
 func (n *nativeShim) finalize(r wire.Request) (wire.Request, error) {
@@ -124,10 +124,8 @@ func (n *nativeShim) finalize(r wire.Request) (wire.Request, error) {
 			return r, err
 		}
 	}
+	// The wire model is the bound one, always: no adapter default stands in.
 	r.Model = r.Pin
-	if r.Model == "" {
-		r.Model = n.model
-	}
 	if r.Model == "" {
 		return r, ErrNoEndpointModel
 	}
@@ -158,13 +156,15 @@ var _ turnTransport = (*nativeShim)(nil)
 // web_search tool, for backends that accept nothing else (the Codex
 // subscription). The adapter swaps the tool for its vendor's built-in search.
 type turnWeb struct {
-	t     nativeProvider
-	model string
+	t nativeProvider
 }
 
-func (w turnWeb) WebSearch(ctx context.Context, query string) (string, wire.Response, error) {
+func (w turnWeb) WebSearch(ctx context.Context, model, query string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errors.New("web side channel needs the bound model")
+	}
 	resp, err := w.t.Stream(ctx, wire.Request{
-		Model:    w.model,
+		Model:    model,
 		System:   provcore.WebSearchSystemPrompt,
 		Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock(query)}}},
 		Tools:    []wire.ToolDef{{Name: provcore.WebSearchToolName}},
@@ -175,7 +175,7 @@ func (w turnWeb) WebSearch(ctx context.Context, query string) (string, wire.Resp
 // WebFetch declines: asked to return a page's content, the model refuses
 // (live-tested on Codex). The runtime then reads the page with its own local
 // HTTP fetch, which also keeps the call off the gateway.
-func (w turnWeb) WebFetch(context.Context, string) (string, wire.Response, error) {
+func (w turnWeb) WebFetch(context.Context, string, string) (string, wire.Response, error) {
 	return "", wire.Response{}, errTurnWebFetch
 }
 

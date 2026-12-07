@@ -60,6 +60,11 @@ type Endpoint struct {
 	// through to the compat transport.
 	Headers map[string]string
 
+	// Account is the provider account a subscription source is signed in as,
+	// where the provider exposes one (Codex account id, Claude account uuid);
+	// "" otherwise. Identity only, never credential material.
+	Account string
+
 	// Tokens, when set, supplies a LIVE credential that supersedes Key per
 	// request (a Claude subscription token expires mid-session or is replaced
 	// by a Claude Code re-auth). nil for static keys.

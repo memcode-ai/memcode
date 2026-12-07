@@ -441,7 +441,7 @@ func (l *Lazy) WebSearch(ctx context.Context, query string) (string, error) {
 			return "", err
 		}
 		if w != nil {
-			ans, _, err := w.WebSearch(ctx, query)
+			ans, _, err := w.WebSearch(outboundCtx(ctx, b, "web_search"), model, query)
 			return ans, err
 		}
 		return c.side.WebSearchModel(ctx, query, model)
@@ -456,7 +456,7 @@ func (l *Lazy) WebFetch(ctx context.Context, url string) (string, error) {
 			return "", err
 		}
 		if w != nil {
-			doc, _, err := w.WebFetch(ctx, url)
+			doc, _, err := w.WebFetch(outboundCtx(ctx, b, "web_fetch"), model, url)
 			return doc, err
 		}
 		return c.side.WebFetchModel(ctx, url, model)

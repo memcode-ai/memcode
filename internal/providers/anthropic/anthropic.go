@@ -668,15 +668,22 @@ func (a *Anthropic) Complete(ctx context.Context, r wire.Request) (wire.Response
 	return a.Stream(ctx, r, wire.StreamHandler{})
 }
 
+// errNoSideModel: a web side channel needs the caller's bound model; it never
+// substitutes one of its own.
+var errNoSideModel = errors.New("web side channel needs the bound model")
+
 // WebSearch answers a query (or "read this URL: …" request) using Anthropic's
 // server-side web_search tool, returning the synthesized text. The API runs the
 // searches within the single turn; we just return the assistant's text blocks.
-func (a *Anthropic) WebSearch(ctx context.Context, query string) (string, wire.Response, error) {
+func (a *Anthropic) WebSearch(ctx context.Context, model, query string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errNoSideModel
+	}
 	if a.apiKey == "" {
 		return "", wire.Response{}, fmt.Errorf("no Anthropic API key (set %s)", EnvAnthropicKey)
 	}
 	params := anthropicsdk.MessageNewParams{
-		Model:     anthropicsdk.Model(catalog.ModelSonnet),
+		Model:     anthropicsdk.Model(model),
 		MaxTokens: 3000,
 		System:    a.sideSystem(provcore.WebSearchSystemPrompt),
 		Messages: []anthropicsdk.MessageParam{
@@ -699,9 +706,9 @@ func (a *Anthropic) WebSearch(ctx context.Context, query string) (string, wire.R
 		var apiErr *anthropicsdk.Error
 		if errors.As(err, &apiErr) {
 			raw := apiErr.RawJSON()
-			return "", wire.Response{Model: catalog.ModelSonnet, Backend: "anthropic"}, fmt.Errorf("anthropic %s: %s", string(apiErr.Type()), raw)
+			return "", wire.Response{Model: model, Backend: "anthropic"}, fmt.Errorf("anthropic %s: %s", string(apiErr.Type()), raw)
 		}
-		return "", wire.Response{Model: catalog.ModelSonnet, Backend: "anthropic"}, err
+		return "", wire.Response{Model: model, Backend: "anthropic"}, err
 	}
 	// Anthropic splits a web_search reply into MULTIPLE text blocks whenever a span carries a
 	// citation — often mid-sentence, e.g. ["Today's top story: ", "something happened."]. These
@@ -715,7 +722,7 @@ func (a *Anthropic) WebSearch(ctx context.Context, query string) (string, wire.R
 			b.WriteString(tb.Text)
 		}
 	}
-	return strings.TrimSpace(b.String()), anthropicSideUsage(msg), nil
+	return strings.TrimSpace(b.String()), anthropicSideUsage(msg, model), nil
 }
 
 // sideSystem builds a side-channel system prompt. On the OAuth path the Claude
@@ -740,9 +747,9 @@ func (a *Anthropic) sideSystem(prompt string) []anthropicsdk.TextBlockParam {
 // on top of tokens (SearchFeeUSD), so a /v1/websearch call meters it too. WebFetch
 // naturally reports 0 here: web_fetch has no per-request fee and its requests are
 // not counted in web_search_requests.
-func anthropicSideUsage(msg *anthropicsdk.Message) wire.Response {
+func anthropicSideUsage(msg *anthropicsdk.Message, model string) wire.Response {
 	return wire.Response{
-		Model:        catalog.ModelSonnet,
+		Model:        model,
 		Backend:      "anthropic",
 		InputTokens:  int(msg.Usage.InputTokens),
 		OutputTokens: int(msg.Usage.OutputTokens),
@@ -755,12 +762,15 @@ func anthropicSideUsage(msg *anthropicsdk.Message) wire.Response {
 // text). Handles text + PDF; does NOT render JavaScript pages. No extra charge
 // beyond tokens. The URL is in the request context, satisfying web_fetch's
 // "URL must appear in context" rule.
-func (a *Anthropic) WebFetch(ctx context.Context, url string) (string, wire.Response, error) {
+func (a *Anthropic) WebFetch(ctx context.Context, model, url string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errNoSideModel
+	}
 	if a.apiKey == "" {
 		return "", wire.Response{}, fmt.Errorf("no Anthropic API key (set %s)", EnvAnthropicKey)
 	}
 	params := anthropicsdk.MessageNewParams{
-		Model:     anthropicsdk.Model(catalog.ModelSonnet),
+		Model:     anthropicsdk.Model(model),
 		MaxTokens: 8192,
 		System:    a.sideSystem(""),
 		Messages: []anthropicsdk.MessageParam{
@@ -790,9 +800,9 @@ func (a *Anthropic) WebFetch(ctx context.Context, url string) (string, wire.Resp
 		var apiErr *anthropicsdk.Error
 		if errors.As(err, &apiErr) {
 			raw := apiErr.RawJSON()
-			return "", wire.Response{Model: catalog.ModelSonnet, Backend: "anthropic"}, fmt.Errorf("anthropic %s: %s", string(apiErr.Type()), raw)
+			return "", wire.Response{Model: model, Backend: "anthropic"}, fmt.Errorf("anthropic %s: %s", string(apiErr.Type()), raw)
 		}
-		return "", wire.Response{Model: catalog.ModelSonnet, Backend: "anthropic"}, err
+		return "", wire.Response{Model: model, Backend: "anthropic"}, err
 	}
 	// Prefer the fetched document text from typed result blocks; fall back to text blocks.
 	// Same citation-boundary splitting as WebSearch above (see the comment there) — join
@@ -820,12 +830,12 @@ func (a *Anthropic) WebFetch(ctx context.Context, url string) (string, wire.Resp
 		// The model answered without calling the tool (live: a refusal to
 		// reproduce the page). That text is not the page; failing lets the
 		// caller read the page directly.
-		return "", anthropicSideUsage(msg), fmt.Errorf("anthropic web_fetch: the model did not fetch %s", url)
+		return "", anthropicSideUsage(msg, model), fmt.Errorf("anthropic web_fetch: the model did not fetch %s", url)
 	}
 	if strings.TrimSpace(doc.String()) != "" {
-		return strings.TrimSpace(doc.String()), anthropicSideUsage(msg), nil
+		return strings.TrimSpace(doc.String()), anthropicSideUsage(msg, model), nil
 	}
-	return strings.TrimSpace(text.String()), anthropicSideUsage(msg), nil
+	return strings.TrimSpace(text.String()), anthropicSideUsage(msg, model), nil
 }
 
 type blockAccum struct {

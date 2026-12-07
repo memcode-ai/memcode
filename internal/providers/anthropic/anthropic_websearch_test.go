@@ -2,6 +2,7 @@ package anthropic
 
 import (
 	"context"
+	"github.com/memcode-ai/memcode/catalog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -37,7 +38,7 @@ func TestWebSearchParsesServerToolResult(t *testing.T) {
 	c := NewAnthropic("test-key")
 	c.baseURL = srv.URL
 
-	out, usage, err := c.WebSearch(context.Background(), "latest news today")
+	out, usage, err := c.WebSearch(context.Background(), catalog.ModelSonnet, "latest news today")
 	if err != nil {
 		t.Fatalf("WebSearch errored on a valid server-tool response: %v", err)
 	}
@@ -73,7 +74,7 @@ func TestWebSearchJoinsCitationSplitBlocksWithNoSeparator(t *testing.T) {
 	c := NewAnthropic("test-key")
 	c.baseURL = srv.URL
 
-	out, _, err := c.WebSearch(context.Background(), "latest news today")
+	out, _, err := c.WebSearch(context.Background(), catalog.ModelSonnet, "latest news today")
 	if err != nil {
 		t.Fatalf("WebSearch errored: %v", err)
 	}
@@ -97,7 +98,7 @@ func TestWebSearchSurfacesAPIError(t *testing.T) {
 	c := NewAnthropic("test-key")
 	c.baseURL = srv.URL
 
-	_, _, err := c.WebSearch(context.Background(), "q")
+	_, _, err := c.WebSearch(context.Background(), catalog.ModelSonnet, "q")
 	if err == nil || !strings.Contains(err.Error(), "invalid_request_error") || !strings.Contains(err.Error(), "bad tool") {
 		t.Errorf("expected the API error surfaced, got: %v", err)
 	}

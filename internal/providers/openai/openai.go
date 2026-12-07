@@ -762,12 +762,15 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 
 // WebSearch answers a query using the Responses API's built-in web_search tool, returning
 // the synthesized text (replaces Anthropic's server-side web_search).
-func (o *OpenAI) WebSearch(ctx context.Context, query string) (string, wire.Response, error) {
+func (o *OpenAI) WebSearch(ctx context.Context, model, query string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errors.New("web side channel needs the bound model")
+	}
 	if o.apiKey == "" {
 		return "", wire.Response{}, fmt.Errorf("no API key (set %s)", o.keyEnv)
 	}
 	params := responses.ResponseNewParams{
-		Model:           shared.ResponsesModel(o.defaultModel),
+		Model:           shared.ResponsesModel(model),
 		Instructions:    oai.String(provcore.WebSearchSystemPrompt),
 		MaxOutputTokens: oai.Int(3000),
 		Input: responses.ResponseNewParamsInputUnion{
@@ -789,17 +792,17 @@ func (o *OpenAI) WebSearch(ctx context.Context, query string) (string, wire.Resp
 		return cl.Responses.New(ctx, params)
 	})
 	if err != nil {
-		return "", wire.Response{Model: o.defaultModel, Backend: o.backend}, err
+		return "", wire.Response{Model: model, Backend: o.backend}, err
 	}
-	return strings.TrimSpace(resp.OutputText()), o.sideUsage(resp), nil
+	return strings.TrimSpace(resp.OutputText()), o.sideUsage(resp, model), nil
 }
 
 // openaiSideUsage maps a Responses API result onto the neutral usage shape for
-// side-channel metering (websearch/webfetch run on Terra). SearchCount counts the
+// side-channel metering (websearch/webfetch run on the bound model). SearchCount counts the
 // web_search_call output items — both /v1/websearch AND /v1/webfetch run the
 // native web_search tool here (the Responses API has no dedicated fetch tool), so
 // each bills the per-request search fee on top of tokens (SearchFeeUSD).
-func (o *OpenAI) sideUsage(resp *responses.Response) wire.Response {
+func (o *OpenAI) sideUsage(resp *responses.Response, model string) wire.Response {
 	searches := 0
 	for _, item := range resp.Output {
 		if item.Type == "web_search_call" {
@@ -807,7 +810,7 @@ func (o *OpenAI) sideUsage(resp *responses.Response) wire.Response {
 		}
 	}
 	return wire.Response{
-		Model:        o.defaultModel,
+		Model:        model,
 		Backend:      o.backend,
 		InputTokens:  int(resp.Usage.InputTokens),
 		OutputTokens: int(resp.Usage.OutputTokens),
@@ -818,12 +821,15 @@ func (o *OpenAI) sideUsage(resp *responses.Response) wire.Response {
 // WebFetch retrieves a URL using the web_search tool with the URL in the prompt (the
 // Responses API has no dedicated url_fetch tool; the model retrieves and summarizes the
 // URL content). Returns the readable content as text.
-func (o *OpenAI) WebFetch(ctx context.Context, url string) (string, wire.Response, error) {
+func (o *OpenAI) WebFetch(ctx context.Context, model, url string) (string, wire.Response, error) {
+	if model == "" {
+		return "", wire.Response{}, errors.New("web side channel needs the bound model")
+	}
 	if o.apiKey == "" {
 		return "", wire.Response{}, fmt.Errorf("no API key (set %s)", o.keyEnv)
 	}
 	params := responses.ResponseNewParams{
-		Model:           shared.ResponsesModel(o.defaultModel),
+		Model:           shared.ResponsesModel(model),
 		MaxOutputTokens: oai.Int(8192),
 		Input: responses.ResponseNewParamsInputUnion{
 			OfInputItemList: responses.ResponseInputParam{
@@ -846,9 +852,9 @@ func (o *OpenAI) WebFetch(ctx context.Context, url string) (string, wire.Respons
 		return cl.Responses.New(ctx, params)
 	})
 	if err != nil {
-		return "", wire.Response{Model: o.defaultModel, Backend: o.backend}, err
+		return "", wire.Response{Model: model, Backend: o.backend}, err
 	}
-	return strings.TrimSpace(resp.OutputText()), o.sideUsage(resp), nil
+	return strings.TrimSpace(resp.OutputText()), o.sideUsage(resp, model), nil
 }
 
 // Model returns the default model id (for display). The OpenAI provider serves whatever

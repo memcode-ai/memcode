@@ -81,7 +81,7 @@ func TestGrokAgentToolsSearch(t *testing.T) {
 
 	g := NewGrok("k")
 	g.baseURL = srv.URL
-	text, usage, err := g.WebSearch(context.Background(), "what is memcode")
+	text, usage, err := g.WebSearch(context.Background(), catalog.ModelGrok47, "what is memcode")
 	if err != nil {
 		t.Fatalf("WebSearch: %v", err)
 	}

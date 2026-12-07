@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -146,15 +147,70 @@ func usable(c creds, rejected string) bool {
 // a session that outlives one (or a user who re-auths Claude Code mid-session)
 // must self-heal without restarting memcode. Token is cheap on the hot path
 // (an in-memory copy until it nears expiry); Rejected is the 401 path.
+//
+// The source is pinned to the Claude ACCOUNT it started on: a refreshed or
+// re-authed token is accepted only while Claude Code still reports that
+// account. A re-auth as someone else fails instead of silently moving an
+// execution bound to this source onto another account.
 type TokenSource struct {
-	mu  sync.Mutex
-	tok string
-	exp int64 // epoch ms; 0 = no expiry known
+	mu      sync.Mutex
+	tok     string
+	exp     int64  // epoch ms; 0 = no expiry known
+	account string // Claude account the source is pinned to ("" = unknown)
 }
 
 // NewTokenSource seeds a source with an already-resolved token so the first
-// request needs no extra credential read.
-func NewTokenSource(tok string) *TokenSource { return &TokenSource{tok: tok, exp: 0} }
+// request needs no extra credential read, pinned to the current account.
+func NewTokenSource(tok string) *TokenSource {
+	return &TokenSource{tok: tok, exp: 0, account: accountIDFn()}
+}
+
+// ErrAccountChanged: the Claude login now belongs to a different account than
+// the one this source (and any execution bound to it) started on.
+var ErrAccountChanged = errors.New("the Claude Code login now belongs to a different account — this session stays bound to the original one; select again with /model")
+
+// Account is the Claude account the source is pinned to, "" when unknown.
+func (s *TokenSource) Account() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.account
+}
+
+// sameAccount refuses a token that now belongs to a different account.
+func (s *TokenSource) sameAccount() error {
+	if s.account == "" {
+		return nil
+	}
+	if now := accountIDFn(); now != "" && now != s.account {
+		return ErrAccountChanged
+	}
+	return nil
+}
+
+// accountIDFn is a test seam over AccountID.
+var accountIDFn = AccountID
+
+// AccountID reports the Claude account Claude Code is signed in as (its
+// oauthAccount.accountUuid), "" when it cannot be read. Not a secret.
+func AccountID() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".claude.json"))
+	if err != nil {
+		return ""
+	}
+	var f struct {
+		OAuthAccount struct {
+			AccountUUID string `json:"accountUuid"`
+		} `json:"oauthAccount"`
+	}
+	if json.Unmarshal(b, &f) != nil {
+		return ""
+	}
+	return strings.TrimSpace(f.OAuthAccount.AccountUUID)
+}
 
 // Token returns a usable access token, re-resolving (re-read + refresh) when
 // the cached one is near expiry. exp==0 on a seeded source means "unknown",
@@ -170,6 +226,9 @@ func (s *TokenSource) Token() (string, error) {
 		if s.tok != "" && s.exp == 0 {
 			return s.tok, nil // credential store unreadable: keep serving the seed; a 401 heals via Rejected
 		}
+		return "", err
+	}
+	if err := s.sameAccount(); err != nil {
 		return "", err
 	}
 	s.tok, s.exp = c.AccessToken, c.ExpiresAt
@@ -194,6 +253,9 @@ func (s *TokenSource) Rejected(tok string) (string, error) {
 	}
 	if c.AccessToken == tok {
 		return "", fmt.Errorf("the Claude login was rejected — sign in again with Claude Code")
+	}
+	if err := s.sameAccount(); err != nil {
+		return "", err
 	}
 	s.tok, s.exp = c.AccessToken, c.ExpiresAt
 	if s.exp == 0 {

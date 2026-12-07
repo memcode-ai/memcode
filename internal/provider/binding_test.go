@@ -7,8 +7,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
+	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -303,5 +305,73 @@ func TestBoundWebSearchNeverFallsBackToGateway(t *testing.T) {
 	_, _ = l.WebSearch(WithBinding(context.Background(), gb), "q")
 	if len(*gwPaths) != 1 || (*gwPaths)[0] != "/v1/websearch" {
 		t.Fatalf("gateway paths = %v, want one /v1/websearch", *gwPaths)
+	}
+}
+
+// A subscription's tokens rotate by design, so its credential identity is the
+// source and account: a refreshed token keeps the binding, a different account
+// (or a key swapped under an API-key source) refuses with nothing sent.
+func TestSubscriptionIdentitySurvivesRotationNotAccountChange(t *testing.T) {
+	fake := &fakeVendor{}
+	srv := fake.serve()
+	defer srv.Close()
+	sub := sourceFor(t, "anthropic", "claude-sub", "unused", srv.URL, nil)
+	sub.ep.Account = "acct-1"
+	sub.c = dialEndpoint(sub.ep)
+	l := lazyWith(nil, []credSource{sub})
+	b, err := l.NewExecutionBinding("opus", "claude-sub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Account != "acct-1" || b.Credential != "source:claude-sub" {
+		t.Fatalf("binding identity = %q / %q", b.Account, b.Credential)
+	}
+	r := req("opus")
+	r.Binding = &b
+
+	rotated := sub
+	rotated.ep.Key = "k-refreshed"
+	rotated.c = dialEndpoint(rotated.ep)
+	l.sources.Store(&[]credSource{rotated})
+	if _, err := l.Complete(context.Background(), r); err != nil {
+		t.Fatalf("token rotation broke the binding: %v", err)
+	}
+
+	other := rotated
+	other.ep.Account = "acct-2"
+	other.c = dialEndpoint(other.ep)
+	l.sources.Store(&[]credSource{other})
+	if _, err := l.Complete(context.Background(), r); err == nil {
+		t.Fatal("a different account served the binding")
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.models) != 1 {
+		t.Fatalf("outbound requests = %v, want only the rotated-token call", fake.models)
+	}
+}
+
+// End to end: a bound request whose server redirects it elsewhere is refused
+// at the transport, on the redirect hop, and the other host receives nothing.
+func TestBoundDispatchRefusesRedirectedInference(t *testing.T) {
+	var elsewhere int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { atomic.AddInt32(&elsewhere, 1) }))
+	defer other.Close()
+	bound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	defer bound.Close()
+	l := lazyWith(dialEndpoint(Endpoint{Name: "local", BaseURL: bound.URL + "/v1", Key: "k", Model: "m"}), nil)
+	b, err := l.DefaultExecutionBinding("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := req("m")
+	r.Binding = &b
+	if _, err := l.Complete(context.Background(), r); !errors.Is(err, provcore.ErrOutboundMismatch) {
+		t.Fatalf("redirected inference = %v, want ErrOutboundMismatch", err)
+	}
+	if n := atomic.LoadInt32(&elsewhere); n != 0 {
+		t.Fatalf("redirect target received %d requests", n)
 	}
 }

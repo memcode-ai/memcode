@@ -87,8 +87,21 @@ one operation and that never touches the session's.
   final connection checks the outbound request again. A swapped key, detached
   subscription or changed model is refused with zero requests sent. `/login` and
   `/logout` never move an existing binding.
-- **Side channels.** Web search/fetch ride the bound source (its own web tools, or the
-  gateway when the binding *is* the gateway) or refuse. Web fetch then falls back to a
+- **On the wire.** The binding's identity is stamped on every outbound inference
+  request; a guard in the HTTP transport (`provcore.Guard`) verifies destination,
+  account header and the model the request actually names on **every** attempt —
+  each SDK retry and each redirect hop — and refuses a mismatch before it is sent.
+  Subscription credentials are identified by source and account, so token refresh is
+  fine but a re-auth as a different account (Claude: Claude Code's account uuid; Codex:
+  its account id) is refused rather than silently serving the binding.
+- **Diagnostics (opt-in).** `MEMCODE_INFERENCE_DIAG=1` appends one JSON line per
+  outbound inference request to `~/.memcode/diagnostics/inference.jsonl` (or set it to
+  a file path): context id, scope, purpose, source, provider, selected model, wire
+  model, the model actually sent, host and path, and whether it was sent or refused.
+  Never headers, query strings, bodies or credentials.
+- **Side channels.** Web search/fetch ride the bound source (its own web tools, on the
+  bound model — never an adapter default — or the gateway when the binding *is* the
+  gateway) or refuse. Web fetch then falls back to a
   plain local HTTP fetch.
 - **Quota exhaustion stops the turn.** A subscription or key at its usage window is
   reported with its reset time; nothing reissues it on other credentials.

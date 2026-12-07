@@ -2,6 +2,7 @@ package claudesub
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -168,5 +169,49 @@ func TestResolveNoLogin(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	if _, err := Resolve(); err == nil {
 		t.Fatal("resolve must fail with no Claude login")
+	}
+}
+
+func writeAccount(t *testing.T, home, account string) {
+	t.Helper()
+	b, _ := json.Marshal(map[string]any{"oauthAccount": map[string]any{"accountUuid": account, "emailAddress": "x@example.com"}})
+	if err := os.WriteFile(filepath.Join(home, ".claude.json"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A re-auth as the SAME account heals; a re-auth as a DIFFERENT account is
+// refused, so a session bound to this source never silently changes account.
+func TestTokenSourceIsPinnedToItsAccount(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	writeAccount(t, home, "acct-1")
+	writeCredFile(t, home, map[string]any{
+		"accessToken": "cc-old", "refreshToken": "r1",
+		"expiresAt": time.Now().Add(time.Hour).UnixMilli(),
+	})
+	ts := NewTokenSource("cc-old")
+	if ts.Account() != "acct-1" {
+		t.Fatalf("Account = %q, want acct-1", ts.Account())
+	}
+	orig := refreshURL
+	refreshURL = "http://127.0.0.1:1/never-called"
+	defer func() { refreshURL = orig }()
+
+	writeCredFile(t, home, map[string]any{
+		"accessToken": "cc-same", "refreshToken": "r2",
+		"expiresAt": time.Now().Add(8 * time.Hour).UnixMilli(),
+	})
+	if tok, err := ts.Rejected("cc-old"); err != nil || tok != "cc-same" {
+		t.Fatalf("same-account re-auth = %q, %v; want cc-same", tok, err)
+	}
+
+	writeAccount(t, home, "acct-2")
+	writeCredFile(t, home, map[string]any{
+		"accessToken": "cc-other", "refreshToken": "r3",
+		"expiresAt": time.Now().Add(8 * time.Hour).UnixMilli(),
+	})
+	if tok, err := ts.Rejected("cc-same"); !errors.Is(err, ErrAccountChanged) || tok != "" {
+		t.Fatalf("other-account re-auth = %q, %v; want ErrAccountChanged", tok, err)
 	}
 }

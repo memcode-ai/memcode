@@ -32,10 +32,11 @@ func TestNativeTurnTransportSelection(t *testing.T) {
 	}
 }
 
-// The shim satisfies the turnTransport seam and refuses modelless calls with
-// the actionable error before any network leaves the machine.
+// The shim satisfies the turnTransport seam, sends exactly the bound wire
+// model, and refuses modelless calls with the actionable error before any
+// network leaves the machine — no endpoint default ever fills one in.
 func TestNativeShimModelResolution(t *testing.T) {
-	sh := &nativeShim{prov: nil, model: ""}
+	sh := &nativeShim{prov: nil}
 	sh.SetRetryNotify(func(int, error, time.Duration) {})
 	if _, err := sh.finalize(reqWithPin("")); err == nil {
 		t.Fatal("modelless native call must fail locally")
@@ -43,11 +44,6 @@ func TestNativeShimModelResolution(t *testing.T) {
 	r, err := sh.finalize(reqWithPin("gpt-5.6-terra"))
 	if err != nil || r.Model != "gpt-5.6-terra" {
 		t.Fatalf("pin must become the model: %v %q", err, r.Model)
-	}
-	sh.model = "gpt-5.6-luna"
-	r, err = sh.finalize(reqWithPin(""))
-	if err != nil || r.Model != "gpt-5.6-luna" {
-		t.Fatalf("endpoint default must fill a pinless call: %v %q", err, r.Model)
 	}
 }
 

@@ -3,6 +3,7 @@ package anthropic
 import (
 	"context"
 	"encoding/json"
+	"github.com/memcode-ai/memcode/catalog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,12 +35,12 @@ func TestSideChannelsCarryTheOAuthShape(t *testing.T) {
 
 	c := NewAnthropic("sk-ant-oat-tok")
 	c.baseURL = srv.URL
-	if _, _, err := c.WebSearch(context.Background(), "q"); err != nil {
+	if _, _, err := c.WebSearch(context.Background(), catalog.ModelSonnet, "q"); err != nil {
 		t.Fatal(err)
 	}
 	// The fake answers with text and no fetch result, like a live refusal: that
 	// text is not the page, so it must come back as an error.
-	if doc, _, err := c.WebFetch(context.Background(), "https://example.com"); err == nil {
+	if doc, _, err := c.WebFetch(context.Background(), catalog.ModelSonnet, "https://example.com"); err == nil {
 		t.Fatalf("a reply without a fetch result must fail, got %q", doc)
 	}
 	for i, sys := range systems {

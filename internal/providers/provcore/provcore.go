@@ -263,9 +263,13 @@ func LogToolInputMalformed(provider string, err error) {
 // plan synthesis) at the cap with partial usage billed. Turn lifetime is
 // bounded by the request context (client cancel, server request timeout);
 // the transport bounds only connection setup and time-to-first-byte.
+//
+// The transport is wrapped in Guard: every request stamped with its execution
+// binding (WithOutbound) is verified — destination, account, model — on every
+// attempt and every redirect, before it is sent.
 func NewTurnHTTPClient() *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{
+		Transport: Guard(&http.Transport{
 			Proxy: http.ProxyFromEnvironment,
 			DialContext: (&net.Dialer{
 				Timeout:   30 * time.Second,
@@ -280,7 +284,7 @@ func NewTurnHTTPClient() *http.Client {
 			MaxIdleConns:          100,
 			MaxIdleConnsPerHost:   20,
 			IdleConnTimeout:       90 * time.Second,
-		},
+		}),
 	}
 }
 

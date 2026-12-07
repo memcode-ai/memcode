@@ -197,6 +197,7 @@ func resolveCodex() (Endpoint, bool) {
 		BaseURL: b.BaseURL,
 		Key:     b.Token,
 		Headers: b.Headers,
+		Account: strings.TrimSpace(b.Headers["ChatGPT-Account-Id"]),
 		Model:   sourceModel(catalog.ModelTerra), // a current Codex model; /model to change
 	}, true
 }
@@ -226,6 +227,7 @@ func resolveClaudeSub() (Endpoint, bool) {
 	if err != nil {
 		return Endpoint{}, false
 	}
+	ts := claudesub.NewTokenSource(tok)
 	return Endpoint{
 		Name:    "claude-sub",
 		BaseURL: "https://api.anthropic.com",
@@ -233,8 +235,11 @@ func resolveClaudeSub() (Endpoint, bool) {
 		// Live source: the startup token expires within hours, and a Claude Code
 		// re-auth replaces it. The adapter re-resolves per request and heals a 401
 		// without restarting memcode or re-running `memcode auth claude`.
-		Tokens: claudesub.NewTokenSource(tok),
-		Model:  sourceModel(catalog.ModelSonnet), // Claude Sonnet by default; /model to change
+		Tokens: ts,
+		// The token source is pinned to this account: a re-auth as anyone
+		// else fails rather than moving bound work onto their subscription.
+		Account: ts.Account(),
+		Model:   sourceModel(catalog.ModelSonnet), // Claude Sonnet by default; /model to change
 	}, true
 }
 

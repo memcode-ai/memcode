@@ -376,7 +376,7 @@ func TestOpenAIWebSearchSideChannelCountsSearches(t *testing.T) {
 
 	c := NewOpenAI("sk-test")
 	c.baseURL = srv.URL
-	text, usage, err := c.WebSearch(context.Background(), "latest news")
+	text, usage, err := c.WebSearch(context.Background(), catalog.ModelTerra, "latest news")
 	if err != nil {
 		t.Fatalf("WebSearch: %v", err)
 	}
