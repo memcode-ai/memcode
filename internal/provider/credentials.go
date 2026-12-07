@@ -7,8 +7,8 @@ import (
 
 // EnvCredentials is the ordered CONSENT LIST of attached credential sources
 // ("claude,codex"). It replaces the single-value MEMCODE_CREDENTIAL_SOURCE:
-// with subscriptions as family lanes there is no "the" source anymore — every
-// listed source the user has consented to attaches as a lane. The old var
+// with subscriptions as credential sources there is no "the" source anymore — every
+// listed source the user has consented to attaches as a credential source. The old var
 // still reads as a one-item list and is migrated (rewritten to this var, old
 // one deleted) the next time `memcode auth` writes; consent semantics are
 // unchanged — a subscription NEVER activates from ambient state alone.
@@ -23,8 +23,8 @@ var canonicalSourceAliases = map[string]string{
 	"grok":    "grok", "grok-sub": "grok", "xai-sub": "grok",
 }
 
-// sourceVendors maps a canonical source to the catalog vendor family its lane
-// serves. Codex and Copilot are distinct lanes in the same vendor family.
+// sourceVendors maps a canonical source to the catalog vendor family it
+// serves. Codex and Copilot are distinct sources in the same vendor family.
 var sourceVendors = map[string]string{
 	"claude":  "anthropic",
 	"codex":   "openai",
@@ -59,7 +59,7 @@ func AttachedSources() []string {
 	return out
 }
 
-// resolveSource runs a canonical source's resolver, returning its lane
+// resolveSource runs a canonical source's resolver, returning its
 // endpoint. ok=false when the underlying login is absent/expired.
 func resolveSource(source string) (Endpoint, bool) {
 	switch source {
@@ -77,7 +77,7 @@ func resolveSource(source string) (Endpoint, bool) {
 
 // SelectedSourcesUnresolved lists attached sources whose login did NOT
 // resolve (expired token, signed out of the host tool). Boot warns per
-// source: serving silently missing a consented lane is the failure users
+// source: serving silently missing a consented source is the failure users
 // cannot see.
 func SelectedSourcesUnresolved() []string {
 	var out []string

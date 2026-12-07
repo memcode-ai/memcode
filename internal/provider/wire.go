@@ -81,7 +81,7 @@ func dial(url, token string) *conn {
 		}),
 		side: cloudclient.New(url, token),
 		url:  url,
-		cred: credentialID(LaneGateway, token, false),
+		cred: credentialID(SourceGateway, token, false),
 	}
 }
 
@@ -144,10 +144,10 @@ func (c *conn) sideModel(ctx context.Context, capability string) (string, error)
 	}
 	b, ok := BindingFrom(ctx)
 	if !ok {
-		return PinFrom(ctx), nil
+		return "", ErrMissingBinding
 	}
-	if b.Lane != LaneGateway || b.Destination != c.url || b.Credential != c.cred {
-		return "", &ErrSideChannelUnbound{Capability: capability, Lane: b.Lane}
+	if b.Source != SourceGateway || b.Destination != c.url || b.Credential != c.cred {
+		return "", &ErrSideChannelUnbound{Capability: capability, Source: b.Source}
 	}
 	return b.Model, nil
 }

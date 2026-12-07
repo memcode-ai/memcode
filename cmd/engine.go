@@ -63,12 +63,12 @@ func openProject(ctx context.Context) (store.Store, *config.Config, error) {
 //
 // The runner is pinned to the session model (an endpoint's configured model,
 // else the --model/workspace/user/default_model chain for cfg) and binds it
-// to one credential lane on first use; nil cfg uses the user-level pin.
+// to one credential source on first use; nil cfg uses the user-level pin.
 func newModelRunner(cfg *config.Config) (provider.ModelProvider, *llm.Runner, error) {
 	provider.LoadDotEnv()
 	// The same backend selection as the TUI: a login's gateway PLUS the
-	// attached subscription and own-key lanes, a configured endpoint, or
-	// lanes alone. One-shot runs used to dial the gateway only, so `memcode
+	// attached subscription and exported keys, a configured endpoint, or
+	// sources alone. One-shot runs used to dial the gateway only, so `memcode
 	// run` spent credits on a model the user's subscription serves.
 	prov := provider.NewFromEnvLazy()
 	if !prov.Connected() {

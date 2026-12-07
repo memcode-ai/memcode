@@ -12,7 +12,7 @@ import (
 func TestBoundRunnerUsesSelectedModelForEveryPurpose(t *testing.T) {
 	p := &scriptedProv{}
 	r := pinnedRunner(p, prodInfo(nil), "opus")
-	b := wire.ExecutionBinding{ContextID: "ctx", Model: "opus", Provider: "anthropic", Lane: "test", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
+	b := wire.ExecutionBinding{ContextID: "ctx", Model: "opus", Provider: "anthropic", Source: "test", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
 	if err := r.SetExecutionBinding(b); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestBoundRunnerUsesSelectedModelForEveryPurpose(t *testing.T) {
 
 func TestExecutionBindingForkIsCopiedAndOnlyExplicitSelectionReplacesIt(t *testing.T) {
 	r := NewRunner(&scriptedProv{})
-	b := wire.ExecutionBinding{ContextID: "ctx", Model: "sol", Provider: "openai", Lane: "codex", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
+	b := wire.ExecutionBinding{ContextID: "ctx", Model: "sol", Provider: "openai", Source: "codex", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
 	if err := r.SetExecutionBinding(b); err != nil {
 		t.Fatal(err)
 	}
@@ -76,14 +76,14 @@ type binderProv struct {
 	bindings []string
 }
 
-func (p *binderProv) NewExecutionBinding(model, lane string) (wire.ExecutionBinding, error) {
+func (p *binderProv) NewExecutionBinding(model, source string) (wire.ExecutionBinding, error) {
 	return wire.ExecutionBinding{}, fmt.Errorf("not used")
 }
 
 func (p *binderProv) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
 	p.derived++
 	return wire.ExecutionBinding{ContextID: fmt.Sprintf("ctx-%d", p.derived), Model: model, Provider: "anthropic",
-		Lane: "claude-sub", WireModel: model, Destination: "https://example.invalid"}, nil
+		Source: "claude-sub", WireModel: model, Destination: "https://example.invalid"}, nil
 }
 
 func (p *binderProv) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
@@ -126,12 +126,12 @@ func TestRunnerDerivesBindingOnceAndForksShareIt(t *testing.T) {
 }
 
 // A persisted binding that cannot be honored refuses every call until the user
-// selects again; it never continues on a re-derived lane.
+// selects again; it never continues on a re-derived source.
 func TestRefuseUntilSelected(t *testing.T) {
 	p := &binderProv{}
 	r := pinnedRunner(&p.scriptedProv, prodInfo(nil), "opus")
 	r.prov = p
-	r.RefuseUntilSelected(errors.New("saved lane gone"))
+	r.RefuseUntilSelected(errors.New("saved source gone"))
 	if _, err := r.Complete(context.Background(), MainLoop, userReq("hi")); err == nil {
 		t.Fatal("call accepted while refusing")
 	}

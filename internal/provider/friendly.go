@@ -22,13 +22,13 @@ const friendlyMax = 400
 // JSON body ("Rate limited by the provider (HTTP 429): Number of request
 // tokens has exceeded your per-minute rate limit") instead of the SDK's raw
 // `POST "https://…": 429 Too Many Requests {"type":"error",…}` dump. Errors
-// that already speak plainly (ErrNoLane, ErrLaneExhausted, sentinels) pass
+// that already speak plainly (ErrNoCredential, ErrQuotaExhausted, sentinels) pass
 // through. Nothing parseable ⇒ the raw text, whitespace-collapsed and bounded.
 func FriendlyError(err error) string {
 	if err == nil {
 		return ""
 	}
-	var exh *ErrLaneExhausted
+	var exh *ErrQuotaExhausted
 	if errors.As(err, &exh) {
 		msg := exh.Error()
 		if exh.Err != nil {
@@ -38,9 +38,9 @@ func FriendlyError(err error) string {
 		}
 		return bound(msg)
 	}
-	var noLane *ErrNoLane
-	if errors.As(err, &noLane) {
-		return noLane.Error()
+	var noCred *ErrNoCredential
+	if errors.As(err, &noCred) {
+		return noCred.Error()
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "The request timed out before the provider answered — try again"

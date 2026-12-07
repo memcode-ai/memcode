@@ -220,8 +220,8 @@ type ModelRunner interface {
 
 // Runner is the metered model-policy gateway over a provider.ModelProvider.
 // Since the all-policy-client-side migration it is also THE routing authority:
-// every call's concrete model is selected here (lane.go semantic ladder +
-// resolve.go physical resolution over the /v1/models control plane), and
+// every call's model is the pin, bound to one credential source (binding.go),
+// with capability checks over the /v1/models control plane (resolve.go), and
 // failed calls recover here (recover.go fallback walk). The backend — gateway,
 // Ollama, anything OpenAI-compatible — just serves what this picks.
 type Runner struct {
@@ -233,7 +233,7 @@ type Runner struct {
 	// mu guards the binding state below.
 	mu       sync.Mutex
 	binding  *wire.ExecutionBinding // immutable snapshot for this execution
-	explicit bool                   // binding was selected with an explicit lane
+	explicit bool                   // binding was selected with an explicit source
 	bindErr  error                  // a persisted binding could not be honored
 	// retryNotify, when set, is told before each same-model retry (attempt,
 	// cause, wait), so the user sees the model being retried.
@@ -285,7 +285,7 @@ func (r *Runner) SetExecutionBinding(b wire.ExecutionBinding) error {
 // RefuseUntilSelected makes every inference call fail with err until the user
 // selects a model again (SetPin / SetExecutionBinding). Used when a persisted
 // binding can no longer be honored: the session must not silently continue on
-// a different lane.
+// a different credential source.
 func (r *Runner) RefuseUntilSelected(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -293,9 +293,9 @@ func (r *Runner) RefuseUntilSelected(err error) {
 }
 
 // ResetDerivedBinding drops a binding that was DERIVED from the pin (not
-// explicitly selected with a lane), so the next request re-derives it against
-// credentials the user just changed (/login, /logout). Explicit lane bindings
-// are kept and fail closed if their lane no longer matches.
+// explicitly selected with a source), so the next request re-derives it
+// against credentials the user just changed (/login, /logout). Explicit
+// bindings are kept and fail closed if their source no longer matches.
 func (r *Runner) ResetDerivedBinding() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -314,8 +314,8 @@ func (r *Runner) ExecutionBinding() (wire.ExecutionBinding, bool) {
 	return *r.binding, true
 }
 
-// ExplicitBinding returns the binding only when the user selected its lane
-// explicitly (/model <model> <lane> or a restored selection) — the one kind
+// ExplicitBinding returns the binding only when the user selected its source
+// explicitly (/model <model> <source> or a restored selection) — the one kind
 // worth persisting. A binding derived from the pin is re-derived each run.
 func (r *Runner) ExplicitBinding() (wire.ExecutionBinding, bool) {
 	r.mu.Lock()
@@ -370,7 +370,7 @@ func (r *Runner) Binding() (wire.ExecutionBinding, bool, error) {
 // ForkWithModel returns a fork that serves ONE model the USER named for a
 // one-shot ("review this plan with another model"). It is not an alternate
 // model authority: callers pass only a user-named model, and the fork binds it
-// to its own lane, explicitly, for its lifetime. The session pin, binding and
+// to its own credential source, explicitly, for its lifetime. The session pin, binding and
 // stores are untouched.
 func (r *Runner) ForkWithModel(label string) *Runner {
 	f := r.Fork()
@@ -467,8 +467,8 @@ func (r *Runner) TargetModelWindow(ctx context.Context, p Purpose) (label, vendo
 		return label, vendor, window
 	}
 	info := r.sel.models(ctx)
-	if lz, ok := r.prov.(provider.Laner); ok {
-		info = applyLaneFacts(info, lz.Lanes(), lz.GatewayPresent())
+	if lz, ok := r.prov.(provider.SourceLister); ok {
+		info = applySourceFacts(info, lz.Sources(), lz.GatewayPresent())
 	}
 	res := resolveHosted(wire.Intent{Purpose: string(p), Pin: r.pin}, wire.Request{}, info)
 	if res.label == "" {
@@ -500,7 +500,7 @@ func (r *Runner) prepare(ctx context.Context, p Purpose, req *wire.Request) (res
 		pin = b.Model // the bound model, even if a selection races this call
 		req.Binding = b
 		if req.Model != "" && req.Model != b.WireModel {
-			return resolved{}, provider.ModelsInfo{}, false, fmt.Errorf("request does not match execution binding (model %s on %s)", b.Model, b.Lane)
+			return resolved{}, provider.ModelsInfo{}, false, fmt.Errorf("request does not match execution binding (model %s on %s)", b.Model, b.Source)
 		}
 	}
 	if !r.hostedPolicy() {
@@ -517,8 +517,8 @@ func (r *Runner) prepare(ctx context.Context, p Purpose, req *wire.Request) (res
 		return resolved{}, provider.ModelsInfo{}, false, nil
 	}
 	info := r.sel.models(ctx)
-	if lz, ok := r.prov.(provider.Laner); ok {
-		info = applyLaneFacts(info, lz.Lanes(), lz.GatewayPresent())
+	if lz, ok := r.prov.(provider.SourceLister); ok {
+		info = applySourceFacts(info, lz.Sources(), lz.GatewayPresent())
 	}
 	it := wire.Intent{Purpose: string(p), Mode: req.Mode, Reasoning: req.Effort, Pin: pin}
 	res := resolveHosted(it, *req, info)

@@ -12,9 +12,12 @@ type ExecutionBinding struct {
 	ContextID string `json:"context_id"`
 	Model     string `json:"model"`
 	Provider  string `json:"provider"`
-	Lane      string `json:"lane"`
-	Account   string `json:"account,omitempty"`
-	// Credential identifies which configured credential serves the lane (a
+	// Source names the credential source that serves the model: "gateway",
+	// "endpoint", or an attached subscription/key ("claude-sub", "codex",
+	// "ownkey:openai", …).
+	Source  string `json:"source"`
+	Account string `json:"account,omitempty"`
+	// Credential identifies which configured credential serves the source (a
 	// source name for refreshing tokens, else a one-way key fingerprint). It is
 	// never credential material.
 	Credential   string       `json:"credential,omitempty"`
@@ -36,10 +39,10 @@ type Capabilities struct {
 func (b ExecutionBinding) Validate() error {
 	for _, f := range []struct{ name, value string }{
 		{"context ID", b.ContextID}, {"model", b.Model}, {"provider", b.Provider},
-		{"lane", b.Lane}, {"wire model", b.WireModel}, {"destination", b.Destination},
+		{"source", b.Source}, {"wire model", b.WireModel}, {"destination", b.Destination},
 	} {
 		if strings.TrimSpace(f.value) == "" {
-			return fmt.Errorf("execution binding missing %s; select a model and credential lane", f.name)
+			return fmt.Errorf("execution binding missing %s; select a model and credential source", f.name)
 		}
 	}
 	return nil

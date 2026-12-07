@@ -2,7 +2,7 @@ package provider
 
 import "testing"
 
-// Subscription sources are user-facing labels for family lanes.
+// Subscription sources are user-facing labels for credential sources.
 func TestServingLabels(t *testing.T) {
 	cases := map[string]string{
 		"claude-sub": "claude",
@@ -59,12 +59,12 @@ func TestSelectedSourceUnresolvedWhenSignedOut(t *testing.T) {
 	}
 }
 
-func TestLazySelectedSubscriptionIsLaneNotEndpoint(t *testing.T) {
+func TestLazySelectedSubscriptionIsSourceNotEndpoint(t *testing.T) {
 	restoreResolve := resolveSourceFn
-	restoreDial := dialLane
+	restoreDial := dialSource
 	defer func() {
 		resolveSourceFn = restoreResolve
-		dialLane = restoreDial
+		dialSource = restoreDial
 	}()
 	resolveSourceFn = func(source string) (Endpoint, bool) {
 		if source != "claude" {
@@ -72,43 +72,43 @@ func TestLazySelectedSubscriptionIsLaneNotEndpoint(t *testing.T) {
 		}
 		return Endpoint{Name: "claude-sub", BaseURL: "https://api.anthropic.com", Key: "oauth", Model: "claude-sonnet-5"}, true
 	}
-	dialLane = func(ep Endpoint) *conn { return &conn{ep: &ep} }
+	dialSource = func(ep Endpoint) *conn { return &conn{ep: &ep} }
 
 	t.Setenv(EnvCredentials, "claude")
 	t.Setenv(EnvAPIToken, "memcode_x")
 	withGateway := NewFromEnvLazy()
 	if ep, ok := withGateway.Endpoint(); ok {
-		t.Fatalf("Endpoint() = %+v, true; subscription must be a lane beside the gateway", ep)
+		t.Fatalf("Endpoint() = %+v, true; subscription must be a credential source beside the gateway", ep)
 	}
-	if lanes := withGateway.Lanes(); len(lanes) != 1 || lanes[0].Name != "claude-sub" {
-		t.Fatalf("Lanes() = %+v, want claude-sub lane", lanes)
+	if sources := withGateway.Sources(); len(sources) != 1 || sources[0].Name != "claude-sub" {
+		t.Fatalf("Sources() = %+v, want claude-sub source", sources)
 	}
 	if !withGateway.GatewayPresent() {
-		t.Fatal("gateway token should remain the base while subscription is attached as a lane")
+		t.Fatal("gateway token should remain the base while subscription is attached as a credential source")
 	}
 
 	t.Setenv(EnvAPIToken, "")
-	laneOnly := NewFromEnvLazy()
-	if ep, ok := laneOnly.Endpoint(); ok {
-		t.Fatalf("lane-only Endpoint() = %+v, true; /model would open the endpoint picker again", ep)
+	sourcesOnly := NewFromEnvLazy()
+	if ep, ok := sourcesOnly.Endpoint(); ok {
+		t.Fatalf("sources-only Endpoint() = %+v, true; /model would open the endpoint picker again", ep)
 	}
-	if lanes := laneOnly.Lanes(); len(lanes) != 1 || lanes[0].Name != "claude-sub" {
-		t.Fatalf("lane-only Lanes() = %+v, want claude-sub lane", lanes)
+	if sources := sourcesOnly.Sources(); len(sources) != 1 || sources[0].Name != "claude-sub" {
+		t.Fatalf("sources-only Sources() = %+v, want claude-sub source", sources)
 	}
-	if !laneOnly.Connected() {
-		t.Fatal("lane-only session must be connected")
+	if !sourcesOnly.Connected() {
+		t.Fatal("sources-only session must be connected")
 	}
-	if laneOnly.GatewayPresent() {
-		t.Fatal("lane-only session must not report a gateway base")
+	if sourcesOnly.GatewayPresent() {
+		t.Fatal("sources-only session must not report a gateway base")
 	}
 }
 
-func TestLazyMemcodeAccountKeepsAllSubscriptionLanes(t *testing.T) {
+func TestLazyMemcodeAccountKeepsAllSubscriptionSources(t *testing.T) {
 	restoreResolve := resolveSourceFn
-	restoreDial := dialLane
+	restoreDial := dialSource
 	defer func() {
 		resolveSourceFn = restoreResolve
-		dialLane = restoreDial
+		dialSource = restoreDial
 	}()
 	resolveSourceFn = func(source string) (Endpoint, bool) {
 		switch source {
@@ -120,7 +120,7 @@ func TestLazyMemcodeAccountKeepsAllSubscriptionLanes(t *testing.T) {
 			return Endpoint{}, false
 		}
 	}
-	dialLane = func(ep Endpoint) *conn { return &conn{ep: &ep} }
+	dialSource = func(ep Endpoint) *conn { return &conn{ep: &ep} }
 
 	t.Setenv(EnvCredentials, "claude,codex")
 	t.Setenv(EnvAPIToken, "memcode_x")
@@ -131,18 +131,18 @@ func TestLazyMemcodeAccountKeepsAllSubscriptionLanes(t *testing.T) {
 	if !l.GatewayPresent() {
 		t.Fatal("memcode account must remain the base backend")
 	}
-	lanes := l.Lanes()
-	if len(lanes) != 2 {
-		t.Fatalf("Lanes() = %+v, want claude and codex lanes", lanes)
+	sources := l.Sources()
+	if len(sources) != 2 {
+		t.Fatalf("Sources() = %+v, want claude and codex sources", sources)
 	}
 	want := map[string]string{"claude-sub": "anthropic", "codex": "openai"}
-	for _, ln := range lanes {
+	for _, ln := range sources {
 		if want[ln.Name] != ln.Vendor {
-			t.Fatalf("unexpected lane %+v in %+v", ln, lanes)
+			t.Fatalf("unexpected source %+v in %+v", ln, sources)
 		}
 		delete(want, ln.Name)
 	}
 	if len(want) != 0 {
-		t.Fatalf("missing lanes: %+v from %+v", want, lanes)
+		t.Fatalf("missing sources: %+v from %+v", want, sources)
 	}
 }

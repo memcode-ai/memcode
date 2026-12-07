@@ -2,10 +2,10 @@ package provider
 
 import "testing"
 
-// LaneBackendVendor must resolve EVERY subscription endpoint name to its real
+// BackendSource must resolve EVERY subscription endpoint name to its real
 // vendor — "copilot" used to come back ("", "sub", true) because the lookup
 // went through ServingLabel ("github"), which is not an alias-map key.
-func TestLaneBackendVendor(t *testing.T) {
+func TestBackendSource(t *testing.T) {
 	cases := []struct {
 		backend string
 		vendor  string
@@ -22,9 +22,9 @@ func TestLaneBackendVendor(t *testing.T) {
 		{"cheap", "", "", false},
 	}
 	for _, c := range cases {
-		vendor, kind, ok := LaneBackendVendor(c.backend)
+		vendor, kind, ok := BackendSource(c.backend)
 		if vendor != c.vendor || kind != c.kind || ok != c.ok {
-			t.Errorf("LaneBackendVendor(%q) = (%q, %q, %v), want (%q, %q, %v)",
+			t.Errorf("BackendSource(%q) = (%q, %q, %v), want (%q, %q, %v)",
 				c.backend, vendor, kind, ok, c.vendor, c.kind, c.ok)
 		}
 	}

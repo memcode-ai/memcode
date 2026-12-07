@@ -48,11 +48,11 @@ func (s *appState) modelSlash(args string) {
 				cfg.PinnedModel, cfg.PinnedWindow = binding.Model, binding.Capabilities.ContextWindow
 			})
 		}
-		s.sysln("model → " + fields[0] + " · lane " + fields[1])
+		s.sysln("model → " + fields[0] + " · source " + fields[1])
 		return
 	}
 	if len(fields) > 2 {
-		s.sysln("usage: /model [model [lane]]")
+		s.sysln("usage: /model [model [source]]")
 		return
 	}
 	if ep, ok := s.w.sess.Endpoint(); ok {

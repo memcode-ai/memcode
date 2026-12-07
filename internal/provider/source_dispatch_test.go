@@ -40,18 +40,18 @@ func (f *fakeVendor) serve() *httptest.Server {
 	}))
 }
 
-func laneFor(t *testing.T, vendor, name, model, baseURL string, headers map[string]string) lane {
+func sourceFor(t *testing.T, vendor, name, model, baseURL string, headers map[string]string) credSource {
 	t.Helper()
 	ep := Endpoint{Name: name, BaseURL: baseURL, Key: "k", Model: model, Headers: headers}
-	return lane{vendor: vendor, kind: laneSub, ep: ep, c: dialEndpoint(ep)}
+	return credSource{vendor: vendor, kind: sourceSub, ep: ep, c: dialEndpoint(ep)}
 }
 
-func lazyWith(base *conn, lanes []lane) *Lazy {
+func lazyWith(base *conn, sources []credSource) *Lazy {
 	l := &Lazy{}
 	if base != nil {
 		l.c.Store(base)
 	}
-	l.lanes.Store(&lanes)
+	l.sources.Store(&sources)
 	return l
 }
 
@@ -59,9 +59,9 @@ func req(pin string) wire.Request {
 	return wire.Request{Pin: pin, Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}
 }
 
-// Explicit lane dispatch translates the selected label, preserves identity
-// headers and provenance, and never sends mismatches to the gateway.
-func TestLaneDispatchMatrix(t *testing.T) {
+// Bound dispatch translates the selected label, preserves the source's
+// identity headers and provenance, and never sends mismatches to the gateway.
+func TestSourceDispatchMatrix(t *testing.T) {
 	anth := &fakeVendor{}
 	anthSrv := anth.serve()
 	defer anthSrv.Close()
@@ -69,11 +69,11 @@ func TestLaneDispatchMatrix(t *testing.T) {
 	baseSrv := base.serve()
 	defer baseSrv.Close()
 
-	lanes := []lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", anthSrv.URL, map[string]string{"X-Lane-Probe": "A"})}
+	sources := []credSource{sourceFor(t, "anthropic", "claude-sub", "claude-sonnet-5", anthSrv.URL, map[string]string{"X-Source-Probe": "A"})}
 	baseEp := Endpoint{Name: "gw", BaseURL: baseSrv.URL, Key: "g"}
-	l := lazyWith(dialEndpoint(baseEp), lanes)
+	l := lazyWith(dialEndpoint(baseEp), sources)
 
-	// The explicitly selected Anthropic lane receives the translated model.
+	// The explicitly selected Anthropic source receives the translated model.
 	b, err := l.NewExecutionBinding("opus", "claude-sub")
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +82,7 @@ func TestLaneDispatchMatrix(t *testing.T) {
 	r.Binding = &b
 	resp, err := l.Complete(context.Background(), r)
 	if err != nil {
-		t.Fatalf("lane turn: %v", err)
+		t.Fatalf("bound turn: %v", err)
 	}
 	if resp.Backend != "claude-sub" {
 		t.Fatalf("Backend = %q, want claude-sub", resp.Backend)
@@ -95,13 +95,13 @@ func TestLaneDispatchMatrix(t *testing.T) {
 	}
 
 	anth.mu.Lock()
-	// claude-opus-5 is a retired alias, so the lane serves its replacement.
+	// claude-opus-5 is a retired alias, so the source serves its replacement.
 	if len(anth.models) != 1 || anth.models[0] != "claude-opus-5-5" {
-		t.Errorf("anthropic lane saw models %v, want [claude-opus-5-5]", anth.models)
+		t.Errorf("anthropic source saw models %v, want [claude-opus-5-5]", anth.models)
 	}
 	for _, h := range anth.headers {
-		if h.Get("X-Lane-Probe") != "A" {
-			t.Error("lane identity header missing on lane request")
+		if h.Get("X-Source-Probe") != "A" {
+			t.Error("source identity header missing on its request")
 		}
 	}
 	anth.mu.Unlock()
@@ -112,12 +112,12 @@ func TestLaneDispatchMatrix(t *testing.T) {
 	base.mu.Unlock()
 }
 
-// An attached lane does not make an unselected request valid.
-func TestLaneDispatchNoBase(t *testing.T) {
+// An attached source does not make an unbound request valid.
+func TestSourceDispatchNoBase(t *testing.T) {
 	anth := &fakeVendor{}
 	srv := anth.serve()
 	defer srv.Close()
-	l := lazyWith(nil, []lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
+	l := lazyWith(nil, []credSource{sourceFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
 
 	for _, model := range []string{"kimi-k3", ""} {
 		if _, err := l.Complete(context.Background(), req(model)); !errors.Is(err, ErrMissingBinding) {
@@ -127,12 +127,12 @@ func TestLaneDispatchNoBase(t *testing.T) {
 	anth.mu.Lock()
 	defer anth.mu.Unlock()
 	if len(anth.models) != 0 {
-		t.Fatalf("unselected requests reached the lane: %v", anth.models)
+		t.Fatalf("unselected requests reached the source: %v", anth.models)
 	}
 }
 
-// C5: lane 429 classifies as ErrLaneExhausted; 404 stays an ordinary error.
-func TestLaneExhaustedClassification(t *testing.T) {
+// A bound source's 429 classifies as ErrQuotaExhausted; 404 stays an ordinary error.
+func TestQuotaExhaustedClassification(t *testing.T) {
 	anth := &fakeVendor{status: 429}
 	srv := anth.serve()
 	defer srv.Close()
@@ -141,7 +141,7 @@ func TestLaneExhaustedClassification(t *testing.T) {
 	defer baseSrv.Close()
 
 	l := lazyWith(dialEndpoint(Endpoint{Name: "gw", BaseURL: baseSrv.URL, Key: "g"}),
-		[]lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
+		[]credSource{sourceFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
 
 	b, err := l.NewExecutionBinding("sonnet", "claude-sub")
 	if err != nil {
@@ -150,24 +150,24 @@ func TestLaneExhaustedClassification(t *testing.T) {
 	r := req("sonnet")
 	r.Binding = &b
 	_, err = l.Complete(context.Background(), r)
-	var exh *ErrLaneExhausted
+	var exh *ErrQuotaExhausted
 	if !errors.As(err, &exh) {
-		t.Fatalf("err = %v, want ErrLaneExhausted", err)
+		t.Fatalf("err = %v, want ErrQuotaExhausted", err)
 	}
 	base.mu.Lock()
 	if len(base.models) != 0 {
 		t.Errorf("bound exhaustion reached the base: %v", base.models)
 	}
 	base.mu.Unlock()
-	if exh.Lane.Name != "claude-sub" {
-		t.Errorf("Lane.Name = %q", exh.Lane.Name)
+	if exh.Source.Name != "claude-sub" {
+		t.Errorf("Source.Name = %q", exh.Source.Name)
 	}
 
 	anth.mu.Lock()
 	anth.status = 404
 	anth.mu.Unlock()
 	_, err = l.Complete(context.Background(), r)
-	var exhAgain *ErrLaneExhausted
+	var exhAgain *ErrQuotaExhausted
 	if errors.As(err, &exhAgain) {
 		t.Fatalf("model-404 classified as exhaustion: %v", err)
 	}
@@ -176,28 +176,28 @@ func TestLaneExhaustedClassification(t *testing.T) {
 	}
 }
 
-// Transitions: /login swaps base only; lanes persist. /logout keeps lanes.
-func TestCredentialSwapsPreserveLanes(t *testing.T) {
+// Transitions: /login swaps base only; sources persist. /logout keeps them.
+func TestCredentialSwapsPreserveSources(t *testing.T) {
 	anth := &fakeVendor{}
 	srv := anth.serve()
 	defer srv.Close()
-	l := lazyWith(nil, []lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
+	l := lazyWith(nil, []credSource{sourceFor(t, "anthropic", "claude-sub", "claude-sonnet-5", srv.URL, nil)})
 
 	l.SetCredentials("http://127.0.0.1:0", "memcode_x")
-	if got := len(l.Lanes()); got != 1 {
-		t.Fatalf("lanes after SetCredentials = %d, want 1", got)
+	if got := len(l.Sources()); got != 1 {
+		t.Fatalf("sources after SetCredentials = %d, want 1", got)
 	}
 	l.ClearCredentials()
-	if got := len(l.Lanes()); got != 1 {
-		t.Fatalf("lanes after ClearCredentials = %d, want 1", got)
+	if got := len(l.Sources()); got != 1 {
+		t.Fatalf("sources after ClearCredentials = %d, want 1", got)
 	}
 	if !l.Connected() {
-		t.Fatal("lanes-only session must report Connected")
+		t.Fatal("sources-only session must report Connected")
 	}
 }
 
 // Codex and Copilot are both available for explicit selection.
-func TestOpenAIFamilyLanesRemainDistinct(t *testing.T) {
+func TestOpenAIFamilySourcesRemainDistinct(t *testing.T) {
 	restore := resolveSourceFn
 	defer func() { resolveSourceFn = restore }()
 	resolveSourceFn = func(source string) (Endpoint, bool) {
@@ -209,42 +209,25 @@ func TestOpenAIFamilyLanesRemainDistinct(t *testing.T) {
 		}
 		return Endpoint{}, false
 	}
-	restoreDial := dialLane
-	defer func() { dialLane = restoreDial }()
-	dialLane = func(ep Endpoint) *conn { return &conn{ep: &ep} }
+	restoreDial := dialSource
+	defer func() { dialSource = restoreDial }()
+	dialSource = func(ep Endpoint) *conn { return &conn{ep: &ep} }
 
 	t.Setenv(EnvCredentials, "codex,copilot")
 	t.Setenv(EnvCredentialSource, "")
-	if lanes := buildLanes(); len(lanes) != 2 || lanes[0].ep.Name != "codex" || lanes[1].ep.Name != "copilot" {
-		t.Fatalf("codex,copilot → %+v, want both lanes", lanesNames(lanes))
+	if got := buildSources(); len(got) != 2 || got[0].ep.Name != "codex" || got[1].ep.Name != "copilot" {
+		t.Fatalf("codex,copilot → %+v, want both sources", sourceNames(got))
 	}
 	t.Setenv(EnvCredentials, "copilot,codex")
-	if lanes := buildLanes(); len(lanes) != 2 || lanes[0].ep.Name != "copilot" || lanes[1].ep.Name != "codex" {
-		t.Fatalf("copilot,codex → %+v, want both lanes", lanesNames(lanes))
+	if got := buildSources(); len(got) != 2 || got[0].ep.Name != "copilot" || got[1].ep.Name != "codex" {
+		t.Fatalf("copilot,codex → %+v, want both sources", sourceNames(got))
 	}
 }
 
-func lanesNames(ls []lane) []string {
+func sourceNames(ls []credSource) []string {
 	var out []string
 	for _, l := range ls {
 		out = append(out, l.ep.Name)
 	}
 	return out
-}
-
-// PlannedBackend predicts route's choice without dispatching: the pin's family
-// lane when one is attached, "" when the turn rides the base (gateway).
-func TestPlannedBackendMatchesRoute(t *testing.T) {
-	lanes := []lane{laneFor(t, "anthropic", "claude-sub", "claude-sonnet-5", "http://127.0.0.1:0", nil)}
-	l := lazyWith(dialEndpoint(Endpoint{Name: "gw", BaseURL: "http://127.0.0.1:0", Key: "g"}), lanes)
-	if got := l.PlannedBackend("opus"); got != "claude-sub" {
-		t.Errorf("PlannedBackend(opus) = %q, want claude-sub", got)
-	}
-	if got := l.PlannedBackend("gpt-6-sol"); got != "" {
-		t.Errorf("PlannedBackend(gpt-6-sol) = %q, want \"\" (gateway)", got)
-	}
-	signedOut := lazyWith(nil, lanes)
-	if got := signedOut.PlannedBackend("gpt-6-sol"); got != "" {
-		t.Errorf("PlannedBackend(gpt-6-sol) with no lane or base = %q, want \"\"", got)
-	}
 }

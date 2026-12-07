@@ -34,8 +34,8 @@ func TestBoundDispatchRejectsMismatchesWithoutOutboundRequests(t *testing.T) {
 	fake := &fakeVendor{}
 	srv := fake.serve()
 	defer srv.Close()
-	codex := laneFor(t, "openai", "codex", "unused", srv.URL, map[string]string{"ChatGPT-Account-Id": "acct-1"})
-	l := lazyWith(nil, []lane{codex})
+	codex := sourceFor(t, "openai", "codex", "unused", srv.URL, map[string]string{"ChatGPT-Account-Id": "acct-1"})
+	l := lazyWith(nil, []credSource{codex})
 	b, err := l.NewExecutionBinding("sol", "codex")
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestBoundDispatchRejectsMismatchesWithoutOutboundRequests(t *testing.T) {
 		{"model", func(r *wire.Request) { r.Pin = "opus" }},
 		{"wire model", func(r *wire.Request) { r.Model = "other" }},
 		{"provider", func(r *wire.Request) { r.Binding.Provider = "other" }},
-		{"lane", func(r *wire.Request) { r.Binding.Lane = "other" }},
+		{"source", func(r *wire.Request) { r.Binding.Source = "other" }},
 		{"account", func(r *wire.Request) { r.Binding.Account = "other" }},
 		{"destination", func(r *wire.Request) { r.Binding.Destination = "https://other.invalid" }},
 		{"capabilities", func(r *wire.Request) { r.Binding.Capabilities.Vision = !r.Binding.Capabilities.Vision }},
@@ -73,16 +73,16 @@ func TestBoundDispatchRejectsMismatchesWithoutOutboundRequests(t *testing.T) {
 	}
 }
 
-func TestBoundDispatchUsesSelectedLaneAfterReordering(t *testing.T) {
+func TestBoundDispatchUsesSelectedSourceAfterReordering(t *testing.T) {
 	first := &fakeVendor{}
 	firstServer := first.serve()
 	defer firstServer.Close()
 	second := &fakeVendor{}
 	secondServer := second.serve()
 	defer secondServer.Close()
-	copilot := laneFor(t, "openai", "copilot", "unused", firstServer.URL, nil)
-	codex := laneFor(t, "openai", "codex", "unused", secondServer.URL, map[string]string{"ChatGPT-Account-Id": "acct-1"})
-	l := lazyWith(nil, []lane{copilot, codex})
+	copilot := sourceFor(t, "openai", "copilot", "unused", firstServer.URL, nil)
+	codex := sourceFor(t, "openai", "codex", "unused", secondServer.URL, map[string]string{"ChatGPT-Account-Id": "acct-1"})
+	l := lazyWith(nil, []credSource{copilot, codex})
 	b, err := l.NewExecutionBinding("sol", "codex")
 	if err != nil {
 		t.Fatal(err)
@@ -104,40 +104,40 @@ func TestBoundDispatchUsesSelectedLaneAfterReordering(t *testing.T) {
 	}
 }
 
-func TestNewExecutionBindingRequiresExplicitVerifiableLane(t *testing.T) {
-	codex := laneFor(t, "openai", "codex", "unused", "https://chatgpt.com/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct-1"})
-	claude := laneFor(t, "anthropic", "claude-sub", "unused", "https://api.anthropic.com", nil)
-	l := lazyWith(nil, []lane{codex, claude})
+func TestNewExecutionBindingRequiresAnAttachedSource(t *testing.T) {
+	codex := sourceFor(t, "openai", "codex", "unused", "https://chatgpt.com/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct-1"})
+	claude := sourceFor(t, "anthropic", "claude-sub", "unused", "https://api.anthropic.com", nil)
+	l := lazyWith(nil, []credSource{codex, claude})
 	b, err := l.NewExecutionBinding("sol", "codex")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.ContextID == "" || b.Account != "acct-1" || b.Lane != "codex" || b.Provider != "openai" || b.WireModel == "" {
+	if b.ContextID == "" || b.Account != "acct-1" || b.Source != "codex" || b.Provider != "openai" || b.WireModel == "" {
 		t.Fatalf("incorrect binding: %+v", b)
 	}
 	next, err := l.NewExecutionBinding("sol", "codex")
 	if err != nil || next.ContextID == b.ContextID {
 		t.Fatalf("selections must create distinct contexts: %+v, %v", next, err)
 	}
-	for _, tc := range []struct{ model, lane string }{
+	for _, tc := range []struct{ model, source string }{
 		{"", "codex"}, {"sol", ""}, {"sol", "missing"},
 		{"opus", "codex"}, {"not-in-catalog", "codex"},
 	} {
-		if _, err := l.NewExecutionBinding(tc.model, tc.lane); err == nil {
-			t.Errorf("expected model=%q lane=%q to fail", tc.model, tc.lane)
+		if _, err := l.NewExecutionBinding(tc.model, tc.source); err == nil {
+			t.Errorf("expected model=%q source=%q to fail", tc.model, tc.source)
 		}
 	}
 	if _, err := l.NewExecutionBinding("opus", "claude-sub"); err != nil {
 		t.Fatalf("subscription source without account ID: %v", err)
 	}
 	ownEP := Endpoint{Name: "openai", BaseURL: "https://api.openai.com", Key: "sk-test"}
-	own := lane{vendor: "openai", kind: laneOwnKey, ep: ownEP, c: dialEndpoint(ownEP)}
-	l.lanes.Store(&[]lane{own})
+	own := credSource{vendor: "openai", kind: sourceOwnKey, ep: ownEP, c: dialEndpoint(ownEP)}
+	l.sources.Store(&[]credSource{own})
 	if _, err := l.NewExecutionBinding("sol", "ownkey:openai"); err != nil {
 		t.Fatalf("API key source without account ID: %v", err)
 	}
 	codex.ep.Headers = nil
-	l.lanes.Store(&[]lane{codex})
+	l.sources.Store(&[]credSource{codex})
 	if _, err := l.NewExecutionBinding("sol", "codex"); err == nil || !strings.Contains(err.Error(), "account") {
 		t.Fatalf("missing account must fail: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestEndpointBindingUsesCredentialIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if b.Lane != LaneEndpoint || b.Model != "local-model" || b.Account != "" || !strings.HasPrefix(b.Credential, "key:") {
+	if b.Source != SourceEndpoint || b.Model != "local-model" || b.Account != "" || !strings.HasPrefix(b.Credential, "key:") {
 		t.Fatalf("binding = %+v", b)
 	}
 	if strings.Contains(b.Credential, "sk-secret-one") {
@@ -202,18 +202,29 @@ func TestEndpointBindingUsesCredentialIdentity(t *testing.T) {
 	}
 }
 
-// The default lane for a model is its vendor's attached lane when one exists,
-// else the gateway — decided once, at binding time.
-func TestDefaultBindingPrefersVendorLaneThenGateway(t *testing.T) {
-	claude := laneFor(t, "anthropic", "claude-sub", "unused", "https://api.anthropic.com", nil)
+// The default source for a model is the ONE attached source of its vendor
+// (attaching it was the consent), else the gateway — decided once, at binding
+// time. Two attached sources of one vendor are ambiguous: never list order.
+func TestDefaultBindingUsesTheOneConfiguredSource(t *testing.T) {
+	claude := sourceFor(t, "anthropic", "claude-sub", "unused", "https://api.anthropic.com", nil)
 	gw := dial("https://gateway.invalid", "memcode_token")
-	l := lazyWith(gw, []lane{claude})
-	if b, err := l.DefaultExecutionBinding("opus"); err != nil || b.Lane != "claude-sub" {
+	l := lazyWith(gw, []credSource{claude})
+	if b, err := l.DefaultExecutionBinding("opus"); err != nil || b.Source != "claude-sub" {
 		t.Fatalf("opus → %+v, %v; want claude-sub", b, err)
 	}
 	b, err := l.DefaultExecutionBinding("sol")
-	if err != nil || b.Lane != LaneGateway || b.Destination != "https://gateway.invalid" || !strings.HasPrefix(b.Credential, "key:") {
+	if err != nil || b.Source != SourceGateway || b.Destination != "https://gateway.invalid" || !strings.HasPrefix(b.Credential, "key:") {
 		t.Fatalf("sol → %+v, %v; want the gateway", b, err)
+	}
+	copilot := sourceFor(t, "openai", "copilot", "unused", "https://api.githubcopilot.invalid", nil)
+	codex := sourceFor(t, "openai", "codex", "unused", "https://chatgpt.invalid/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct"})
+	both := lazyWith(gw, []credSource{codex, copilot})
+	var amb *ErrAmbiguousSource
+	if _, err := both.DefaultExecutionBinding("sol"); !errors.As(err, &amb) || len(amb.Choices) != 2 {
+		t.Fatalf("codex+copilot default = %v, want ErrAmbiguousSource naming both", err)
+	}
+	if b, err := both.NewExecutionBinding("sol", "copilot"); err != nil || b.Source != "copilot" {
+		t.Fatalf("explicit copilot = %+v, %v", b, err)
 	}
 	signedOut := lazyWith(nil, nil)
 	if _, err := signedOut.DefaultExecutionBinding("sol"); !errors.Is(err, ErrNotLoggedIn) {
@@ -252,12 +263,12 @@ func TestConnRefusesUnboundAndForeignRequests(t *testing.T) {
 	}
 }
 
-// Side channels ride the bound lane or refuse: a session bound to a lane
-// without native web search must not reach the gateway's search.
+// Side channels ride the bound source or refuse: a session bound to a source
+// without its own web search must not reach the gateway's search.
 func TestBoundWebSearchNeverFallsBackToGateway(t *testing.T) {
 	gwSrv, gwPaths := countingServer(t)
-	codex := laneFor(t, "openai", "codex", "unused", "https://chatgpt.invalid/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct-1"})
-	l := lazyWith(dial(gwSrv.URL, "memcode_token"), []lane{codex})
+	codex := sourceFor(t, "openai", "codex", "unused", "https://chatgpt.invalid/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct-1"})
+	l := lazyWith(dial(gwSrv.URL, "memcode_token"), []credSource{codex})
 	b, err := l.NewExecutionBinding("sol", "codex")
 	if err != nil {
 		t.Fatal(err)
@@ -274,7 +285,7 @@ func TestBoundWebSearchNeverFallsBackToGateway(t *testing.T) {
 		t.Fatalf("gateway received %v", *gwPaths)
 	}
 	// Bound to the gateway itself, search runs there on the bound model.
-	gb, err := l.NewExecutionBinding("sol", LaneGateway)
+	gb, err := l.NewExecutionBinding("sol", SourceGateway)
 	if err != nil {
 		t.Fatal(err)
 	}

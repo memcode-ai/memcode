@@ -39,7 +39,7 @@ var slashCommands = []slashCmd{
 	{"/extramile", "go above and beyond (edge cases + completeness)", true},
 	{"/effort", "pick thinking effort: low / medium / high / xhigh / max", true},
 	{"/goal", "set an objective", true}, // saved locally — no model call
-	{"/model", "pick the model for this session (/model <model> <lane> binds a credential lane)", false},
+	{"/model", "pick the model for this session (/model <model> <source> binds a credential source)", false},
 	{"/policy", "how you've customized memcode, and where each setting came from", false},
 
 	{"/apikeys", "bring your own provider API keys", false},

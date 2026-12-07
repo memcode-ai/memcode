@@ -44,9 +44,8 @@ func IsTerminal(err error) bool {
 	// NOT an alias for terminalForFallback. That answers "should the fallback
 	// walk stop here?", and several of its cases stop the walk precisely BECAUSE
 	// something else recovers them: a context overflow compacts and retries, an
-	// incomplete stream retries the same call, an exhausted lane raises the
-	// user's fallback-choice card. Killing the turn on those would break the
-	// recovery instead of surfacing a cause.
+	// incomplete stream retries the same call. Killing the turn on those would
+	// break the recovery instead of surfacing a cause.
 	for _, recoverable := range []error{
 		wire.ErrContextOverflow,  // compact-and-retry, inside the worker
 		wire.ErrStreamIncomplete, // same-call transport retry
@@ -54,10 +53,6 @@ func IsTerminal(err error) bool {
 		if errors.Is(err, recoverable) {
 			return false
 		}
-	}
-	var exh *provider.ErrLaneExhausted
-	if errors.As(err, &exh) {
-		return false // raises the fallback-choice card; the user decides
 	}
 	return terminalForFallback(err)
 }
@@ -78,12 +73,11 @@ func terminalForFallback(err error) bool {
 			return true
 		}
 	}
-	// Lane sentinels carry their own policy: ErrLaneExhausted raises the
-	// runtime's fallback-choice card; ErrNoLane is a user-action error. The
-	// automatic walk must never touch either.
-	var exh *provider.ErrLaneExhausted
-	var noLane *provider.ErrNoLane
-	if errors.As(err, &exh) || errors.As(err, &noLane) {
+	// Credential sentinels are user-action errors: a bound subscription/key at
+	// its usage limit, or no credential for the model. Retrying cannot help.
+	var exh *provider.ErrQuotaExhausted
+	var noCred *provider.ErrNoCredential
+	if errors.As(err, &exh) || errors.As(err, &noCred) {
 		return true
 	}
 	if errors.Is(err, provider.ErrNotLoggedIn) || errors.Is(err, provider.ErrGatewayOnly) {

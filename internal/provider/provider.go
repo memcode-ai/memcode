@@ -222,8 +222,8 @@ func ErrNotConnected() error {
 
 // resolveConfiguredEndpoint picks only an explicitly configured custom
 // endpoint: the caller's resolved one (config-aware callers pass exactly one)
-// wins, else the env-configured one. Credential sources and ambient provider
-// keys are family lanes in the TUI, not exclusive endpoints.
+// wins, else the env-configured one. Subscriptions and exported provider keys
+// are credential sources a binding can name, not exclusive endpoints.
 func resolveConfiguredEndpoint(endpoints []Endpoint) (Endpoint, bool) {
 	pick := func(ep Endpoint) (Endpoint, bool) {
 		if ep.Key == "" {
@@ -243,7 +243,7 @@ func resolveConfiguredEndpoint(endpoints []Endpoint) (Endpoint, bool) {
 }
 
 // resolveEndpoint picks the active backend endpoint for non-lazy callers that
-// cannot host family-lane dispatch. Explicit subscription sources and ambient
+// hold a single connection. Explicit subscription sources and ambient
 // own keys still resolve as endpoints here so one-shot commands keep working.
 func resolveEndpoint(endpoints []Endpoint) (Endpoint, bool) {
 	// An explicitly selected credential source is checked FIRST: the user's
@@ -282,26 +282,26 @@ var ErrNotLoggedIn = fmt.Errorf("not signed in — run /login to connect to memc
 // swap).
 type Lazy struct {
 	c           atomic.Pointer[conn]
-	lanes       atomic.Pointer[[]lane]   // family lanes (subs + own keys); nil in exclusive-endpoint mode
-	fallback    atomic.Pointer[Endpoint] // configured custom endpoint — the signed-out backend
-	retryNotify atomic.Value             // func(attempt int, err error, delay time.Duration)
+	sources     atomic.Pointer[[]credSource] // attached subscriptions + exported keys; nil in exclusive-endpoint mode
+	fallback    atomic.Pointer[Endpoint]     // configured custom endpoint — the signed-out backend
+	retryNotify atomic.Value                 // func(attempt int, err error, delay time.Duration)
 }
 
 // timeNow is a test seam for exhaustion reset-time stamping.
 var timeNow = time.Now
 
-func (l *Lazy) laneSet() []lane {
-	if p := l.lanes.Load(); p != nil {
+func (l *Lazy) sourceSet() []credSource {
+	if p := l.sources.Load(); p != nil {
 		return *p
 	}
 	return nil
 }
 
-// Laner is the policy-side seam over the lane set: selection consults it to
-// prefer $0 subscription vendors and to clamp signed-out resolution to
-// attached families.
-type Laner interface {
-	Lanes() []LaneInfo
+// SourceLister is the seam over the attached credential sources: selection
+// reads it for facts (which vendors have a $0 source, which are keyed) and the
+// UI lists them. It never routes.
+type SourceLister interface {
+	Sources() []SourceInfo
 	GatewayPresent() bool
 }
 
@@ -312,13 +312,14 @@ func (l *Lazy) GatewayPresent() bool {
 	return c != nil && c.side != nil
 }
 
-// Lanes reports the attached family lanes for UI/policy consumers (the
-// provider.Laner seam). Empty in exclusive-endpoint mode and plain hosted.
-func (l *Lazy) Lanes() []LaneInfo {
-	ls := l.laneSet()
-	out := make([]LaneInfo, 0, len(ls))
-	for _, ln := range ls {
-		out = append(out, ln.info())
+// Sources reports the attached credential sources for UI/policy consumers
+// (the provider.SourceLister seam). Empty in exclusive-endpoint mode and plain
+// hosted.
+func (l *Lazy) Sources() []SourceInfo {
+	ss := l.sourceSet()
+	out := make([]SourceInfo, 0, len(ss))
+	for _, cs := range ss {
+		out = append(out, cs.info())
 	}
 	return out
 }
@@ -327,7 +328,7 @@ func (l *Lazy) Lanes() []LaneInfo {
 // Phase C): a real login (a memcode_-prefixed org key — the local logged-in
 // signal) → the hosted gateway; else a configured endpoint (the caller's
 // resolved config endpoint, or MEMCODE_ENDPOINT_URL) → that endpoint on the
-// compat transport; else family lanes from attached subscriptions / own keys;
+// compat transport; else the attached subscriptions / exported keys alone;
 // else signed out — the TUI opens on the sign-in card. Unlike NewFromEnv it
 // never fails — signed-out is a valid state for the TUI.
 func NewFromEnvLazy(endpoints ...Endpoint) *Lazy {
@@ -339,23 +340,23 @@ func NewFromEnvLazy(endpoints ...Endpoint) *Lazy {
 	}
 	if token := os.Getenv(EnvAPIToken); strings.HasPrefix(token, TokenPrefix) {
 		l.c.Store(dial(APIURL(), token))
-		if lanes := buildLanes(); len(lanes) > 0 {
-			l.lanes.Store(&lanes)
+		if sources := buildSources(); len(sources) > 0 {
+			l.sources.Store(&sources)
 		}
 	} else if ep := l.fallback.Load(); ep != nil {
 		l.c.Store(dialEndpoint(*ep))
-	} else if lanes := buildLanes(); len(lanes) > 0 {
-		l.lanes.Store(&lanes)
+	} else if sources := buildSources(); len(sources) > 0 {
+		l.sources.Store(&sources)
 	}
 	return l
 }
 
 // Connected reports whether a usable backend is present — hosted gateway
-// credentials, a configured custom endpoint, or at least one family lane.
-func (l *Lazy) Connected() bool { return l.c.Load() != nil || len(l.laneSet()) > 0 }
+// credentials, a configured custom endpoint, or at least one attached source.
+func (l *Lazy) Connected() bool { return l.c.Load() != nil || len(l.sourceSet()) > 0 }
 
 // SignedIn reports whether the memcode gateway itself is connected: a hosted
-// client, not a custom endpoint and not an attached subscription lane. A Claude
+// client, not a custom endpoint and not an attached subscription. A Claude
 // login keeps Connected true after /logout, so /login and /whoami ask this.
 func (l *Lazy) SignedIn() bool {
 	c := l.c.Load()
@@ -414,27 +415,27 @@ func (l *Lazy) SetRetryNotify(fn func(attempt int, err error, delay time.Duratio
 }
 
 func (l *Lazy) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
-	rr, c, ln, err := l.routeInference(r)
+	rr, c, cs, err := l.routeInference(r)
 	if err != nil {
 		return wire.Response{}, err
 	}
 	resp, err := c.Complete(ctx, rr)
-	if ln != nil {
-		restamp(&resp, ln)
-		err = l.classifyLaneErr(ln, err)
+	if cs != nil {
+		restamp(&resp, cs)
+		err = classifyQuotaErr(cs, err)
 	}
 	return resp, err
 }
 
 func (l *Lazy) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler) (wire.Response, error) {
-	rr, c, ln, err := l.routeInference(r)
+	rr, c, cs, err := l.routeInference(r)
 	if err != nil {
 		return wire.Response{}, err
 	}
 	resp, err := c.Stream(ctx, rr, h)
-	if ln != nil {
-		restamp(&resp, ln)
-		err = l.classifyLaneErr(ln, err)
+	if cs != nil {
+		restamp(&resp, cs)
+		err = classifyQuotaErr(cs, err)
 	}
 	return resp, err
 }
@@ -451,15 +452,7 @@ func (l *Lazy) WebSearch(ctx context.Context, query string) (string, error) {
 		}
 		return c.side.WebSearchModel(ctx, query, model)
 	}
-	if w := l.laneWeb(ctx); w != nil {
-		ans, _, err := w.WebSearch(ctx, query)
-		return ans, err
-	}
-	c := l.c.Load()
-	if c == nil {
-		return "", ErrNotLoggedIn
-	}
-	return c.WebSearch(ctx, query)
+	return "", l.unboundSideErr()
 }
 
 func (l *Lazy) WebFetch(ctx context.Context, url string) (string, error) {
@@ -474,15 +467,19 @@ func (l *Lazy) WebFetch(ctx context.Context, url string) (string, error) {
 		}
 		return c.side.WebFetchModel(ctx, url, model)
 	}
-	if w := l.laneWeb(ctx); w != nil {
-		doc, _, err := w.WebFetch(ctx, url)
-		return doc, err
+	return "", l.unboundSideErr()
+}
+
+// unboundSideErr is why an unbound side-channel call cannot run: signed out,
+// an endpoint-only backend with no side channels at all, or no binding.
+func (l *Lazy) unboundSideErr() error {
+	if !l.Connected() {
+		return ErrNotLoggedIn
 	}
-	c := l.c.Load()
-	if c == nil {
-		return "", ErrNotLoggedIn
+	if c := l.c.Load(); c != nil && c.side == nil && len(l.sourceSet()) == 0 {
+		return ErrGatewayOnly
 	}
-	return c.WebFetch(ctx, url)
+	return ErrMissingBinding
 }
 
 func (l *Lazy) Advise(ctx context.Context, question, effort string) (string, error) {

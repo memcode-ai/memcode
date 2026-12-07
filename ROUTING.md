@@ -6,9 +6,9 @@
 > what serves, or the turn fails with a reason.
 >
 > Every model-backed call in a session — main loop, plumbing, compaction, workers,
-> scouts, web search — runs on the selected model **and** the selected credential lane,
+> scouts, web search — runs on the selected model **and** the selected credential source,
 > captured once as an **execution binding**, or fails before anything is sent. There is
-> no utility model, no cross-model fallback, and no lane or gateway fallback. Anything
+> no utility model, no cross-model fallback, and no source or gateway fallback. Anything
 > that influences *which model runs* based on *what the work looks like* is routing, and
 > routing is gone.
 >
@@ -17,7 +17,7 @@
 > `internal/provider/binding.go`, and the shared catalog `models.json`).
 
 > **History.** A semantic ladder chose a model per turn, first server-side (2026-06 to
-> 2026-08-08), then ported into the CLI. v0.29.0 deleted it: lanes, roles, tier triples,
+> 2026-08-08), then ported into the CLI. v0.29.0 deleted it: model lanes, roles, tier triples,
 > BYOK steering, the $0 fundability remap, and capability substitution all went at once.
 > The removal is recorded in tombstone comments at each site rather than here. If you
 > find `decideLane`, `ResolveModel`, `SteerResolvedModel`, `laneFor`, or a *live* claim
@@ -51,39 +51,42 @@ Saved `agent.delegated` / `agent.explore` model policies no longer redirect work
 
 The one user-directed exception is **"Review with another model"** on the plan approval
 card: the model the user names there runs that single critique on its own fork, bound
-to its own lane, and nothing else. (The `/advisor` second opinion is likewise an
+to its own credential source, and nothing else. (The `/advisor` second opinion is likewise an
 explicit user action; the gateway chooses its model.)
 
 ## The execution binding
 
-The first model call binds the pin to one credential lane
+The first model call binds the pin to one credential source
 (`wire.ExecutionBinding`, `provider.Binder`), and that snapshot is reused unchanged for
 the rest of the session and copied into every fork:
 
 | Field | Meaning |
 |---|---|
 | `model`, `wire_model` | The selected label and the exact id sent on the wire |
-| `lane` | `gateway`, `endpoint`, or an attached lane (`claude-sub`, `codex`, `copilot`, `ownkey:<vendor>`, …) |
+| `source` | `gateway`, `endpoint`, or an attached subscription/key (`claude-sub`, `codex`, `copilot`, `ownkey:<vendor>`, …) |
 | `credential` | Which configured credential serves it: `source:<name>` for a refreshing subscription token, else a one-way key fingerprint. Never credential material |
 | `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`); not required elsewhere |
-| `destination`, `capabilities` | The lane's base URL, and the model's window/vision/PDF snapshot |
+| `destination`, `capabilities` | The source's base URL, and the model's window/vision/PDF snapshot |
 
-- **Default lane.** `/model <model>` binds the model's vendor lane when one is attached,
-  else the base connection (the gateway, or the configured endpoint). API-key
-  endpoints and own-key lanes bind by credential identity; no account id is needed.
-- **Explicit lane.** `/model <model> <lane>` names the lane (e.g. `copilot` instead of
+- **Default source.** `/model <model>` binds the ONE attached subscription/key of the
+  model's vendor (attaching it was your consent that its models serve on it), else the
+  base connection (the gateway, or the configured endpoint). Two attached sources of
+  one vendor (Codex and Copilot) are ambiguous: the call is refused until you name one;
+  list order never decides. API-key endpoints and exported keys bind by credential
+  identity; no account id is needed.
+- **Explicit source.** `/model <model> <source>` names the source (e.g. `copilot` instead of
   `codex`) and is persisted as `execution_binding` in the workspace config. On the next
-  start it is restored only if the lane still matches; otherwise every model call is
+  start it is restored only if the source still matches; otherwise every model call is
   refused until you choose again with `/model`. A different `/model` pick replaces it.
-- **Enforcement.** Before dispatch, the provider re-resolves the bound lane and compares
+- **Enforcement.** Before dispatch, the provider re-resolves the bound source and compares
   its live identity (credential, account, destination, wire model) with the binding;
   the final connection checks the outbound request again. Any mismatch — a swapped key,
   a detached subscription, a changed model — is refused with zero requests sent.
   `/login` and `/logout` re-derive a default binding; an explicit one is never moved.
-- **Side channels.** Web search/fetch ride the bound lane (its native web tools, or the
+- **Side channels.** Web search/fetch ride the bound source (its own web tools, or the
   gateway when the binding *is* the gateway) or refuse; they never borrow other
   credentials. Web fetch then falls back to a plain local HTTP fetch.
-- **Lane exhaustion stops the turn.** A subscription or key that hits its usage window
+- **Quota exhaustion stops the turn.** A subscription or key that hits its usage window
   is reported with its reset time; the turn is not reissued on memcode credits.
 
 ## Capability gaps refuse, they do not substitute
@@ -97,7 +100,7 @@ different hat.
 ## Failures retry the same model only
 
 On an infrastructure-class failure (5xx, transport, timeout, 429) with nothing emitted,
-the Runner retries the **same call on the same model and lane** after a backoff
+the Runner retries the **same call on the same model and source** after a backoff
 (`internal/llm/recover.go`), and surfaces the error naming the model when the retries are
 spent. The catalog's per-model `fallback` chains are no longer walked by the CLI.
 
@@ -131,7 +134,7 @@ same one-model-per-session rule holds; it is simply the endpoint that names it.
 
 ## The rule, restated
 
-> The selected model, on the selected credential lane, serves every call — or the call
+> The selected model, on the selected credential source, serves every call — or the call
 > fails before it is sent.
 
 If a change would let memcode run a turn on a model the user did not choose, because of

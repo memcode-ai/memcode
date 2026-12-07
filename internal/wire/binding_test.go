@@ -7,7 +7,7 @@ import (
 )
 
 func TestExecutionBindingValidate(t *testing.T) {
-	valid := ExecutionBinding{ContextID: "ctx", Model: "label", Provider: "vendor", Lane: "lane", Account: "account", WireModel: "wire-id", Destination: "https://example.invalid"}
+	valid := ExecutionBinding{ContextID: "ctx", Model: "label", Provider: "vendor", Source: "source", Account: "account", WireModel: "wire-id", Destination: "https://example.invalid"}
 	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -18,7 +18,7 @@ func TestExecutionBindingValidate(t *testing.T) {
 		{"context", func(b *ExecutionBinding) { b.ContextID = "" }},
 		{"model", func(b *ExecutionBinding) { b.Model = "" }},
 		{"provider", func(b *ExecutionBinding) { b.Provider = "" }},
-		{"lane", func(b *ExecutionBinding) { b.Lane = "" }},
+		{"source", func(b *ExecutionBinding) { b.Source = "" }},
 		{"wire model", func(b *ExecutionBinding) { b.WireModel = "" }},
 		{"destination", func(b *ExecutionBinding) { b.Destination = "" }},
 	} {

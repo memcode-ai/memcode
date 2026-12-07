@@ -68,7 +68,7 @@ type AgentResult struct {
 // finishes, then acts on the result.
 func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, error) {
 	// Every worker serves the session's execution binding: the same model on
-	// the same credential lane. Saved worker-model policies are not a second
+	// the same credential source. Saved worker-model policies are not a second
 	// model authority — a worker never runs on anything the user did not select
 	// for this session.
 	runner := s.runner.Fork()

@@ -74,11 +74,11 @@ func TestFriendlyError(t *testing.T) {
 	}
 }
 
-// The lane-exhausted line keeps its plain sentence and gains the provider's
+// The quota-exhausted line keeps its plain sentence and gains the provider's
 // own message from the wrapped error.
-func TestFriendlyErrorLaneExhausted(t *testing.T) {
-	exh := &ErrLaneExhausted{
-		Lane:   LaneInfo{Vendor: "anthropic", Name: "claude-sub", Kind: "sub"},
+func TestFriendlyErrorQuotaExhausted(t *testing.T) {
+	exh := &ErrQuotaExhausted{
+		Source: SourceInfo{Vendor: "anthropic", Name: "claude-sub", Kind: "sub"},
 		Status: 429,
 		Err:    errors.New(`POST "https://api.anthropic.com/v1/messages": 429 Too Many Requests {"type":"error","error":{"message":"5-hour limit reached"}}`),
 	}

@@ -8,22 +8,21 @@ import (
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// Lane FACTS, not lane policy. Attached subscriptions and own-key vendors are
-// $0 serving paths, so this file folds them into the control-plane snapshot:
-// which vendors are servable, which are keyed, and what the default is when
-// there is no gateway.
+// Credential-source FACTS, never policy. Attached subscriptions and exported
+// keys are $0 serving paths, so this file folds them into the control-plane
+// snapshot: which vendors are servable, which are keyed, and — without a
+// gateway — which vendors exist at all.
 //
-// It does NOT choose a model. The steering that once lived alongside this
-// (Automatic preferring keyed vendors, the $0 fundability remap) went with the
-// routing removal in v0.29.0 — the pin is the only selection authority now, and
-// a lane can make a model reachable or unreachable but never preferred.
+// It does NOT choose a model or a source. The pin names the model and the
+// execution binding names the source; a source can make a model reachable or
+// unreachable but never preferred.
 
-// applyLaneFacts stamps the control-plane snapshot with the local lane
-// reality: sub vendors join SubVendors; own-key vendors merge into the BYOK
-// keyed set (same rank as gateway-held keys); without a gateway the servable
-// set clamps to lane vendors and the first lane's vendor becomes the default.
-func applyLaneFacts(info provider.ModelsInfo, lanes []provider.LaneInfo, gateway bool) provider.ModelsInfo {
-	if len(lanes) == 0 {
+// applySourceFacts stamps the control-plane snapshot with the attached
+// sources: subscription vendors join SubVendors; exported-key vendors merge
+// into the BYOK keyed set (same rank as gateway-held keys); without a gateway
+// the servable set clamps to attached vendors.
+func applySourceFacts(info provider.ModelsInfo, sources []provider.SourceInfo, gateway bool) provider.ModelsInfo {
+	if len(sources) == 0 {
 		return info
 	}
 	out := info
@@ -31,15 +30,15 @@ func applyLaneFacts(info provider.ModelsInfo, lanes []provider.LaneInfo, gateway
 	subs := map[string]bool{}
 	ownkey := map[string]bool{}
 	var order []string
-	for _, ln := range lanes {
-		if ln.Vendor == "" {
+	for _, src := range sources {
+		if src.Vendor == "" {
 			continue
 		}
-		order = append(order, ln.Vendor)
-		if ln.Kind == "sub" {
-			subs[ln.Vendor] = true
+		order = append(order, src.Vendor)
+		if src.Kind == "sub" {
+			subs[src.Vendor] = true
 		} else {
-			ownkey[ln.Vendor] = true
+			ownkey[src.Vendor] = true
 		}
 	}
 	out.SubVendors = subs
@@ -50,12 +49,12 @@ func applyLaneFacts(info provider.ModelsInfo, lanes []provider.LaneInfo, gateway
 	}
 	if !gateway {
 		var clamped []provider.ModelFact
-		laneVendor := map[string]bool{}
+		attached := map[string]bool{}
 		for _, v := range order {
-			laneVendor[v] = true
+			attached[v] = true
 		}
 		for _, f := range out.Models {
-			if laneVendor[f.Vendor] {
+			if attached[f.Vendor] {
 				clamped = append(clamped, f)
 			}
 		}
@@ -65,16 +64,13 @@ func applyLaneFacts(info provider.ModelsInfo, lanes []provider.LaneInfo, gateway
 	return out
 }
 
-// NOTE: subPreference / steerLabelWithLanes lived here and are DELETED.
-// They remapped an AUTOMATIC selection onto a vendor the user had a
-// subscription or BYOK key for — selection policy, and therefore routing.
-// With one pinned model there is nothing to steer: the user picked the vendor
-// when they picked the model. Credential lanes below still decide WHICH
-// credential pays for that vendor, which is a different question and stays.
+// NOTE: subPreference / steerLabelWithLanes lived here and are DELETED. They
+// remapped an AUTOMATIC selection onto a vendor the user had a subscription or
+// BYOK key for — selection policy, and therefore routing.
 
 // scrubForeignThinking drops thinking/redacted_thinking blocks FOREIGN to the
-// serving vendor: per-turn family switching (a lane turn after a gateway
-// Claude turn, a mid-call fallback hop) can otherwise replay one vendor's
+// serving vendor: a /model switch (or history from an older session) can
+// otherwise replay one vendor's
 // reasoning into another vendor's request — a hard 400. Per-block and
 // ID-aware, matching the adapters' own wire hygiene: OpenAI reasoning items
 // carry "rs_" ids and survive an openai serve; Anthropic thinking blocks

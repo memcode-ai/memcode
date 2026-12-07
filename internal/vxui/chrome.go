@@ -286,7 +286,7 @@ func (s *appState) footerRow() ui.Widget {
 		add(fmt.Sprintf("ctx %d%%", pct), st)
 	}
 	// The model's real name. The provider word only appears when it adds
-	// something: a subscription or own-key lane, or a custom endpoint, never a
+	// something: a subscription or exported key, or a custom endpoint, never a
 	// plain repeat of the vendor the name already implies.
 	// Lowercase like every other footer segment: "gemini 4 carbon".
 	modelText := strings.ToLower(provider.DisplayName(model))

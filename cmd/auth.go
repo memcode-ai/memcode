@@ -119,7 +119,7 @@ var authStatusCmd = &cobra.Command{
 			if !sourceAvailable(src) {
 				state = "attached, but NOT signed in — run `memcode auth " + src + "`"
 			}
-			fmt.Printf("  Lane: %s subscription → %s models (%s)\n", src, provider.SourceVendor(src), state)
+			fmt.Printf("  Source: %s subscription → %s models (%s)\n", src, provider.SourceVendor(src), state)
 		}
 		if loggedIn || len(attached) > 0 {
 			return nil

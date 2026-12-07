@@ -303,7 +303,7 @@ func (s *Session) SetModel(model string) { s.model = model }
 
 // SetPin pins a concrete model for the session (the /model picker's choice): the
 // gateway serves this model for every real request; invisible plumbing (classify/
-// compact) stays on the utility lanes. label is the gateway's sanitized short name
+// compact) stays on the pinned model. label is the gateway's sanitized short name
 // ("sonnet", "glm-5p2"); "" = Automatic. window is the pin's context window from
 // the picker list (0 = unknown → the SDK catalog sizes the meter). A pin change
 // invalidates the learned lane budget/window — the next serve re-teaches them.
@@ -316,7 +316,7 @@ func (s *Session) SetModel(model string) { s.model = model }
 // modified" (a hard 400). Text and tool blocks are provider-neutral and stay.
 //
 // Choosing a model is an explicit selection: a different model replaces the
-// execution binding (the next request binds it once, to the lane its
+// execution binding (the next request binds it once, to the source its
 // credentials serve it on); re-choosing the bound model keeps the binding.
 func (s *Session) SetPin(label string, window int) {
 	if s.runner != nil {
@@ -340,16 +340,16 @@ func (s *Session) SetPin(label string, window int) {
 	}
 }
 
-// SelectExecutionBinding explicitly chooses the model and credential lane.
+// SelectExecutionBinding explicitly chooses the model and credential source.
 // A failed selection leaves the current execution unchanged.
-func (s *Session) SelectExecutionBinding(model, lane string) error {
+func (s *Session) SelectExecutionBinding(model, source string) error {
 	selector, ok := s.prov.(interface {
 		NewExecutionBinding(string, string) (wire.ExecutionBinding, error)
 	})
 	if !ok {
 		return fmt.Errorf("this provider cannot establish an execution binding")
 	}
-	b, err := selector.NewExecutionBinding(model, lane)
+	b, err := selector.NewExecutionBinding(model, source)
 	if err != nil {
 		return err
 	}
@@ -365,7 +365,7 @@ func (s *Session) ExecutionBinding() (wire.ExecutionBinding, bool) {
 	return s.runner.ExecutionBinding()
 }
 
-// ExplicitBinding returns the explicitly selected lane binding, if any — what
+// ExplicitBinding returns the explicitly selected source binding, if any — what
 // /model persists. Bindings derived from the model alone are not persisted.
 func (s *Session) ExplicitBinding() (wire.ExecutionBinding, bool) {
 	return s.runner.ExplicitBinding()
@@ -374,14 +374,14 @@ func (s *Session) ExplicitBinding() (wire.ExecutionBinding, bool) {
 // RestoreExecutionBinding validates a persisted selection against the current
 // source before restoring its original execution context. On failure an active
 // binding is kept; with none active the session refuses inference until the
-// user selects again, so a saved lane selection never continues on another lane.
+// user selects again, so a saved source selection never continues on another source.
 func (s *Session) RestoreExecutionBinding(saved wire.ExecutionBinding) (err error) {
 	defer func() {
 		if err == nil || s.runner == nil {
 			return
 		}
 		if _, active := s.runner.ExecutionBinding(); !active {
-			s.runner.RefuseUntilSelected(fmt.Errorf("saved model/lane selection (%s on %s) is unavailable: %w", saved.Model, saved.Lane, err))
+			s.runner.RefuseUntilSelected(fmt.Errorf("saved model/source selection (%s on %s) is unavailable: %w", saved.Model, saved.Source, err))
 		}
 	}()
 	selector, ok := s.prov.(interface {
@@ -393,13 +393,13 @@ func (s *Session) RestoreExecutionBinding(saved wire.ExecutionBinding) (err erro
 	if err := saved.Validate(); err != nil {
 		return err
 	}
-	current, err := selector.NewExecutionBinding(saved.Model, saved.Lane)
+	current, err := selector.NewExecutionBinding(saved.Model, saved.Source)
 	if err != nil {
 		return err
 	}
 	current.ContextID = saved.ContextID
 	if current != saved {
-		return fmt.Errorf("saved execution binding no longer matches the selected model, lane, credential or destination; select again with /model <model> <lane>")
+		return fmt.Errorf("saved execution binding no longer matches the selected model, source, credential or destination; select again with /model <model> <source>")
 	}
 	if err := s.runner.SetExecutionBinding(saved); err != nil {
 		return err
@@ -644,27 +644,20 @@ func (s *Session) DisplayModel() string {
 	return s.ServingModel()
 }
 
-// ProviderLabel names WHO will serve the next turn — the footer's "provider ·
-// model" word before the model name. It asks the provider's router where the
-// displayed model routes NOW (Planner), not what served last: from the first
-// frame, and right after a /model switch, it names the lane the next turn
-// actually takes. A subscription lane (claude-sub/codex/copilot/grok-sub)
-// reads "claude" / "codex" / "github" / "grok" via ServingLabel; an own-key
-// lane names its vendor plain (the footer's separate "byok" segment already
-// says whose key it was). A subscription lane never sets a custom Endpoint,
-// so this has to come first. Next a custom endpoint (an exclusive endpoint
-// like ollama) is shown via ServingLabel; otherwise (the gateway) it falls
-// back to the model's catalog vendor ("anthropic", "openai", …) so the
-// hosted path still names a provider. "" only when nothing resolves (an
-// unrecognized model id with no endpoint and no lane).
+// ProviderLabel names WHO serves the session — the footer's "provider ·
+// model" word before the model name. It reads the execution binding (the one
+// source every call rides), so it is right from the first frame and right
+// after a /model switch. A subscription (claude-sub/codex/copilot/grok-sub)
+// reads "claude" / "codex" / "github" / "grok" via ServingLabel; an exported
+// key names its vendor plain (the footer's separate "byok" segment already
+// says whose key it was); a custom endpoint shows its name; the gateway shows
+// the model's catalog vendor. "" only when nothing resolves.
 func (s *Session) ProviderLabel() string {
-	if pl, ok := s.prov.(provider.Planner); ok {
-		backend := pl.PlannedBackend(s.DisplayModel())
-		if v, kind, ok := provider.LaneBackendVendor(backend); ok && v != "" {
-			if kind == "ownkey" {
-				return v
+	if s.runner != nil {
+		if b, ok, err := s.runner.Binding(); err == nil && ok {
+			if l := bindingSourceLabel(b); l != "" {
+				return l
 			}
-			return provider.ServingLabel(backend)
 		}
 	}
 	if ep, ok := s.Endpoint(); ok && ep.Name != "" {
@@ -672,6 +665,26 @@ func (s *Session) ProviderLabel() string {
 	}
 	if cm, ok := catalog.LookupModel(s.DisplayModel()); ok && cm.Vendor != "" {
 		return cm.Vendor
+	}
+	return ""
+}
+
+// bindingSourceLabel renders a binding's credential source for the footer.
+func bindingSourceLabel(b wire.ExecutionBinding) string {
+	switch b.Source {
+	case provider.SourceGateway:
+		if v := catalog.ModelVendor(b.Model); v != "" {
+			return v
+		}
+		return ""
+	case provider.SourceEndpoint:
+		return provider.ServingLabel(strings.TrimPrefix(b.Provider, "endpoint:"))
+	}
+	if v, kind, ok := provider.BackendSource(b.Source); ok && v != "" {
+		if kind == "ownkey" {
+			return v
+		}
+		return provider.ServingLabel(b.Source)
 	}
 	return ""
 }

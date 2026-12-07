@@ -51,7 +51,7 @@ var pinCache struct {
 
 // AvailablePins asks the gateway which concrete models the /model picker may
 // offer (the pinnable subset of the servable list). On gateway outage or a
-// lane-only session it falls back to CachedPins, so /model remains a real
+// sources-only session it falls back to CachedPins, so /model remains a real
 // picker instead of collapsing to free-text.
 func AvailablePins(ctx context.Context) []PinnableModel {
 	info, err := FetchModels(ctx)

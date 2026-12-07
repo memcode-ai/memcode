@@ -7,7 +7,7 @@ import (
 
 // C1: MEMCODE_CREDENTIALS is an ordered consent list; the old single-value
 // MEMCODE_CREDENTIAL_SOURCE reads as a one-item list until migrated. These
-// tests are the contract — the auth CLI and lane construction both build on
+// tests are the contract — the auth CLI and source construction both build on
 // AttachedSources.
 func TestAttachedSourcesGrammar(t *testing.T) {
 	cases := []struct {

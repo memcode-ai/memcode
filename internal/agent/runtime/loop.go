@@ -294,12 +294,12 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				s.printf("\n■ %s\n", metaStyle.Render("Your API key was rejected — fix or remove it with /apikeys"))
 				return iterations, false, nil
 			}
-			// A subscription/own-key lane hit its usage window. The turn stops:
+			// A subscription/exported key hit its usage window. The turn stops:
 			// the session is bound to that lane, and serving it on other
 			// credentials (the gateway) would break the binding.
-			var laneExh *provider.ErrLaneExhausted
-			if errors.As(err, &laneExh) {
-				s.printf("\n■ %s\n", metaStyle.Render(provider.FriendlyError(laneExh)+" — turn stopped. Pick another family with /model, or wait for the window."))
+			var quotaExh *provider.ErrQuotaExhausted
+			if errors.As(err, &quotaExh) {
+				s.printf("\n■ %s\n", metaStyle.Render(provider.FriendlyError(quotaExh)+" — turn stopped. Pick another family with /model, or wait for the window."))
 				return iterations, false, nil
 			}
 			// Token rejected (401): the SESSION is signed out (expired or revoked

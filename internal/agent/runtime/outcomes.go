@@ -226,7 +226,7 @@ func (s *Session) judgeAdherence(ctx context.Context, t outcomeSession) {
 	b.WriteString("\nSession digest:\n" + digest)
 	cctx, cancel := context.WithTimeout(ctx, adhereTimeout)
 	defer cancel()
-	// Forced tool (the judge pattern): the classify lane serves reasoning
+	// Forced tool (the judge pattern): the classifier serves reasoning
 	// models that ramble before prose JSON; a forced call can't. MaxTokens 0 =
 	// uncapped per the judges-uncapped ruling — a fixed cap truncated verdicts
 	// mid-object when the model spent tokens thinking first.

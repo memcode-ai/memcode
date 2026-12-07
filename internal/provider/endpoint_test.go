@@ -143,6 +143,18 @@ func TestEndpointSideChannelsAbsent(t *testing.T) {
 	if _, err := l.WebFetch(ctx, "https://example.com"); !errors.Is(err, ErrGatewayOnly) {
 		t.Errorf("WebFetch must fail ErrGatewayOnly, got %v", err)
 	}
+	// Bound to the endpoint, they still fail the same way.
+	b, err := l.DefaultExecutionBinding("llama3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bctx := WithBinding(ctx, b)
+	if _, err := l.WebSearch(bctx, "q"); !errors.Is(err, ErrGatewayOnly) {
+		t.Errorf("bound WebSearch must fail ErrGatewayOnly, got %v", err)
+	}
+	if _, err := l.WebFetch(bctx, "https://example.com"); !errors.Is(err, ErrGatewayOnly) {
+		t.Errorf("bound WebFetch must fail ErrGatewayOnly, got %v", err)
+	}
 	if _, err := l.Advise(ctx, "q", "high"); !errors.Is(err, ErrGatewayOnly) {
 		t.Errorf("Advise must fail ErrGatewayOnly, got %v", err)
 	}

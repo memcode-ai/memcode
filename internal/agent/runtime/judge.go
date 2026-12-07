@@ -115,7 +115,7 @@ func (s *Session) recordJudge(mode string, err error, timedOut bool) {
 }
 
 // classifyToolCall runs one forced-tool classify call end-to-end: timeout, redaction is
-// the CALLER's job (prompt arrives ready), sideComplete on the classify lane, decode into
+// the CALLER's job (prompt arrives ready), sideComplete on the classifier, decode into
 // out, and counter bookkeeping with timeout/error/no-verdict distinction. Fail-open
 // semantics stay at the call site — this returns the error and the caller decides what a
 // failure means for its pipeline.
@@ -123,7 +123,7 @@ func (s *Session) recordJudge(mode string, err error, timedOut bool) {
 // MaxTokens is deliberately 0 — UNCAPPED. The gateway translates 0 per lane: the field is
 // omitted for OpenAI-compatible/Gemini backends (the model's own max applies) and resolved
 // to the catalog's max_output for Anthropic (which requires the field). Judges must never
-// carry a fixed output cap: the cheap classify lane can serve a REASONING model
+// carry a fixed output cap: the cheap classifier can serve a REASONING model
 // (gpt-oss-120b) that spends output tokens thinking before the forced tool call, and the
 // old per-call caps (64–512) silently truncated the verdict JSON mid-object on every
 // affected call. The wall clock is bounded by timeout, and tokens by the tiny prompt —

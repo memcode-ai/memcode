@@ -121,7 +121,7 @@ type Config struct {
 	// so the ctx meter is sized right on launch before the first serve reports one.
 	PinnedWindow int `json:"pinned_window,omitempty"`
 
-	// ExecutionBinding records the explicitly selected model and lane without credentials.
+	// ExecutionBinding records the explicitly selected model and credential source without credentials.
 	ExecutionBinding *wire.ExecutionBinding `json:"execution_binding,omitempty"`
 
 	// Personality is the chosen agent voice (a built-in key like "joker"/"mirror" or a
@@ -401,7 +401,7 @@ func Load(start string) (*Config, error) {
 }
 
 // pruneSubscriptionEndpoints drops endpoint entries that are really
-// subscription lanes (persisted by the v0.25.x exclusive mode), reporting
+// subscriptions (persisted by the v0.25.x exclusive mode), reporting
 // whether anything changed.
 func (c *Config) pruneSubscriptionEndpoints() bool {
 	var kept []Endpoint

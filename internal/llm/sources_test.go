@@ -33,17 +33,17 @@ func prodInfo(byok []string) provider.ModelsInfo {
 	return info
 }
 
-func subLane(vendor string) provider.LaneInfo {
-	return provider.LaneInfo{Vendor: vendor, Name: vendor + "-lane", Kind: "sub"}
+func subLane(vendor string) provider.SourceInfo {
+	return provider.SourceInfo{Vendor: vendor, Name: vendor + "-lane", Kind: "sub"}
 }
-func keyLane(vendor string) provider.LaneInfo {
-	return provider.LaneInfo{Vendor: vendor, Name: "ownkey:" + vendor, Kind: "ownkey"}
+func keyLane(vendor string) provider.SourceInfo {
+	return provider.SourceInfo{Vendor: vendor, Name: "ownkey:" + vendor, Kind: "ownkey"}
 }
 
 // Signed-out lanes-only: the servable set clamps to attached vendors and the
 // first lane's vendor becomes the default; roles are dropped.
-func TestSignedOutLaneClamp(t *testing.T) {
-	info := applyLaneFacts(prodInfo(nil), []provider.LaneInfo{subLane("anthropic")}, false)
+func TestSignedOutSourceClamp(t *testing.T) {
+	info := applySourceFacts(prodInfo(nil), []provider.SourceInfo{subLane("anthropic")}, false)
 	for _, f := range info.Models {
 		if f.Vendor != "anthropic" {
 			t.Fatalf("clamped set contains %s (%s)", f.Label, f.Vendor)
@@ -56,8 +56,8 @@ func TestSignedOutLaneClamp(t *testing.T) {
 
 // Own-key lanes merge into the BYOK keyed set (sub > key handled at
 // transport dispatch; policy just sees the vendor as funded/keyed).
-func TestOwnKeyLaneMergesIntoKeyedSet(t *testing.T) {
-	info := applyLaneFacts(prodInfo(nil), []provider.LaneInfo{keyLane("anthropic")}, true)
+func TestOwnKeySourceMergesIntoKeyedSet(t *testing.T) {
+	info := applySourceFacts(prodInfo(nil), []provider.SourceInfo{keyLane("anthropic")}, true)
 	if !info.ByokVendorSet()["anthropic"] {
 		t.Fatal("ownkey lane vendor missing from keyed set")
 	}
@@ -73,4 +73,4 @@ func TestOwnKeyLaneMergesIntoKeyedSet(t *testing.T) {
 // AUTOMATIC selection preferred a subscription vendor's tier member. Selection
 // no longer picks vendors — the pin does — so there is nothing to prefer. Which
 // CREDENTIAL pays for the pinned model's vendor is a separate question, still
-// answered by the credential lanes exercised in the tests above.
+// answered by the credential source exercised in the tests above.

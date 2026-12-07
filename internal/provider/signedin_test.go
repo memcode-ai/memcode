@@ -4,7 +4,7 @@ import "testing"
 
 // SignedIn tracks the memcode gateway connection only: true after /login's
 // SetCredentials, false after /logout's ClearCredentials, regardless of any
-// subscription lane that keeps the provider Connected.
+// subscription that keeps the provider Connected.
 func TestLazySignedIn(t *testing.T) {
 	l := &Lazy{}
 	if l.SignedIn() {

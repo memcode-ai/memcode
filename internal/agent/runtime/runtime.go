@@ -348,7 +348,7 @@ func (s *Session) Connected() bool {
 
 // SignedIn reports whether the session is signed in to memcode itself (the
 // hosted gateway), as opposed to Connected, which is also true on an attached
-// subscription lane or a custom endpoint. Providers without the seam (test
+// subscription or a custom endpoint. Providers without the seam (test
 // fakes) answer like Connected.
 func (s *Session) SignedIn() bool {
 	if c, ok := s.prov.(interface{ SignedIn() bool }); ok {
@@ -362,11 +362,11 @@ func (s *Session) SignedIn() bool {
 // Phase C). ok=false on the hosted gateway, signed out, and providers without
 // the Endpointer capability (test fakes). The TUI keys the /model picker, cost
 // display, and login-card copy on this; the runtime keys tool gating on it.
-// Lanes reports the attached family lanes (subscriptions + own keys), empty
-// off the Laner seam (exclusive endpoint mode, test fakes).
-func (s *Session) Lanes() []provider.LaneInfo {
-	if lz, ok := s.prov.(provider.Laner); ok {
-		return lz.Lanes()
+// Sources reports the attached credential sources (subscriptions + exported
+// keys), empty off the SourceLister seam (exclusive endpoint mode, test fakes).
+func (s *Session) Sources() []provider.SourceInfo {
+	if lz, ok := s.prov.(provider.SourceLister); ok {
+		return lz.Sources()
 	}
 	return nil
 }

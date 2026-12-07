@@ -26,7 +26,7 @@ func (p *bindingProvider) NewExecutionBinding(model, lane string) (wire.Executio
 }
 
 func TestRestoreExecutionBindingChecksAccountAndPreservesSelection(t *testing.T) {
-	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Lane: "codex", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
+	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Source: "codex", Account: "account", WireModel: "wire", Destination: "https://example.invalid"}
 	p := &bindingProvider{binding: b}
 	s := New(nil, llm.NewRunner(p), t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
 	if err := s.RestoreExecutionBinding(b); err != nil {
@@ -58,7 +58,7 @@ func TestRestoreExecutionBindingChecksAccountAndPreservesSelection(t *testing.T)
 // binding to keep) instead of silently continuing on another lane; choosing a
 // model again clears it.
 func TestFailedRestoreRefusesUntilReselected(t *testing.T) {
-	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Lane: "codex", WireModel: "wire", Destination: "https://example.invalid"}
+	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Source: "codex", WireModel: "wire", Destination: "https://example.invalid"}
 	p := &bindingProvider{binding: b, err: errors.New("lane detached")}
 	runner := llm.NewRunner(p)
 	s := New(nil, runner, t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
@@ -81,7 +81,7 @@ func TestFailedRestoreRefusesUntilReselected(t *testing.T) {
 // Picking a different model in /model while bound is an explicit selection:
 // it must take effect (it used to be silently ignored).
 func TestModelPickerReplacesBinding(t *testing.T) {
-	b := wire.ExecutionBinding{ContextID: "c", Model: "sol", Provider: "openai", Lane: "codex", WireModel: "wire", Destination: "https://example.invalid"}
+	b := wire.ExecutionBinding{ContextID: "c", Model: "sol", Provider: "openai", Source: "codex", WireModel: "wire", Destination: "https://example.invalid"}
 	p := &bindingProvider{binding: b}
 	s := New(nil, llm.NewRunner(p), t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
 	if err := s.SelectExecutionBinding("sol", "codex"); err != nil {

@@ -111,7 +111,7 @@ type nativeShim struct {
 }
 
 // nativeWeb is the web side channel the shared adapters expose: a subscription
-// or own-key lane serves web search/fetch on its own credential.
+// or exported key serves web search/fetch on its own credential.
 type nativeWeb interface {
 	WebSearch(ctx context.Context, query string) (string, wire.Response, error)
 	WebFetch(ctx context.Context, url string) (string, wire.Response, error)

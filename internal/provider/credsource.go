@@ -177,7 +177,7 @@ func resolveCopilot() (Endpoint, bool) {
 		BaseURL: b.BaseURL,
 		Key:     b.Token,
 		Headers: b.Headers,
-		// Off-catalog Copilot roster id (laneWireModel passes it through
+		// Off-catalog Copilot roster id (the binding passes it through
 		// verbatim; the catalog's openai ids are api.openai.com ids, not
 		// Copilot's). Stale-looking but still on every Copilot plan; revisit
 		// when the roster is queried live. /model to change per session.

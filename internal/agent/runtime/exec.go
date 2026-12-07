@@ -1935,7 +1935,7 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 		risk = permissions.Dangerous
 	}
 	// In read-only contexts (explore / read-only chat), resolve the AMBIGUOUS middle
-	// (Medium) with a cheap classify-lane check — it can confirm read-only (→ auto-run)
+	// (Medium) with a cheap classifier check — it can confirm read-only (→ auto-run)
 	// or flag a likely mutation (→ confirm). Deterministic Safe/Dangerous are trusted as-is.
 	if !catastrophic && (s.readOnly || s.chatReadOnly) {
 		risk = s.refineRisk(ctx, in.Command, risk)

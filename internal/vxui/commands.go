@@ -248,13 +248,16 @@ func (s *appState) runSlash(line string) (quit bool) {
 		if os.Getenv("MEMCODE_TRACE") != "" {
 			trace = "on"
 		}
-		lanes := ""
-		for _, ln := range s.w.sess.Lanes() {
-			label := provider.ServingLabel(ln.Name) + " subscription"
-			if ln.Kind == "ownkey" {
-				label = "your " + ln.Vendor + " key"
+		sources := ""
+		if b, ok := s.w.sess.ExecutionBinding(); ok {
+			sources += fmt.Sprintf("\n  bound %s on %s", b.Model, b.Source)
+		}
+		for _, src := range s.w.sess.Sources() {
+			label := provider.ServingLabel(src.Name) + " subscription"
+			if src.Kind == "ownkey" {
+				label = "your " + src.Vendor + " key"
 			}
-			lanes += fmt.Sprintf("\n  lane %s → %s models", label, ln.Vendor)
+			sources += fmt.Sprintf("\n  source %s (%s) → %s models", src.Name, label, src.Vendor)
 		}
 		sleepState := "idle"
 		if s.w.sess.SleepInhibited() {
@@ -262,7 +265,7 @@ func (s *appState) runSlash(line string) (quit bool) {
 		}
 		uncachedIn, _, _, _, _ := s.w.sess.Spend()
 		s.sysln(fmt.Sprintf("session %s\n  model %s (serving %s, backend %s)\n  pin %s\n  mode %s%s\n  ↑%d ↓%d tokens · cache %d read / %d write (%.1f%% hit)\n  context %d/%d (%d%%)\n  sleep %s (%s)\n  wire trace %s",
-			s.w.sess.SessionID(), model, serving, servedBy, pin, s.w.sess.Mode(), lanes, in, out, cr, cw, cacheHitRate(uncachedIn, cr, cw), ctxTokens, win, pct, s.w.sess.PreventSleepMode(), sleepState, trace))
+			s.w.sess.SessionID(), model, serving, servedBy, pin, s.w.sess.Mode(), sources, in, out, cr, cw, cacheHitRate(uncachedIn, cr, cw), ctxTokens, win, pct, s.w.sess.PreventSleepMode(), sleepState, trace))
 	default:
 		s.sysln("unknown command " + cmd + " — try /help")
 	}
@@ -277,13 +280,13 @@ func (s *appState) costDetail(byPurpose bool) string {
 	}
 	ep, onEndpoint := s.w.sess.Endpoint()
 	showUSD := costShowsUSD(onEndpoint, s.w.sess.Pin())
-	// Money truth per serving path: lane turns bill NOTHING to memcode —
+	// Money truth per credential source: subscription/key turns bill NOTHING to memcode —
 	// sub turns are $0 (the API-value estimate stays, labeled as
 	// not-a-charge), own-key turns are the user's own provider dollars.
 	onSub := onEndpoint && provider.SubscriptionEndpointName(ep.Name)
 	var billed, subUSD, keyUSD float64
 	for _, bs := range s.w.sess.SpendByBackend() {
-		if _, kind, ok := provider.LaneBackendVendor(bs.Backend); ok {
+		if _, kind, ok := provider.BackendSource(bs.Backend); ok {
 			if kind == "sub" {
 				subUSD += bs.USD
 			} else {

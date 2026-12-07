@@ -260,11 +260,11 @@ func TestPinnedModelRetriesTheSameModelNeverSwitches(t *testing.T) {
 	}
 }
 
-// subLaner is a scriptedProv with a Claude subscription lane attached.
+// subLaner is a scriptedProv with a Claude subscription attached.
 type subLaner struct{ *scriptedProv }
 
-func (subLaner) Lanes() []provider.LaneInfo {
-	return []provider.LaneInfo{{Vendor: "anthropic", Name: "claude-sub", Kind: "sub"}}
+func (subLaner) Lanes() []provider.SourceInfo {
+	return []provider.SourceInfo{{Vendor: "anthropic", Name: "claude-sub", Kind: "sub"}}
 }
 func (subLaner) GatewayPresent() bool { return true }
 
@@ -467,9 +467,10 @@ func TestIsTerminalExcludesRecoverableCauses(t *testing.T) {
 		})
 	}
 
-	// The lane-exhausted card is the user's decision, not a turn kill.
-	if IsTerminal(&provider.ErrLaneExhausted{}) {
-		t.Error("an exhausted lane raises the fallback-choice card; it must not kill the turn")
+	// A bound subscription/key at its usage limit is terminal: there is no
+	// fallback card anymore, and retrying or delegating cannot help.
+	if !IsTerminal(&provider.ErrQuotaExhausted{}) {
+		t.Error("an exhausted bound source must be terminal; nothing else may serve it")
 	}
 }
 

@@ -373,7 +373,7 @@ func mcpConnectChrome(ctx context.Context) *mcp.Manager {
 }
 
 // autonomyRunner pins an autonomy run to the user's selected model; the runner
-// then binds it to one credential lane for the whole run.
+// then binds it to one credential source for the whole run.
 func autonomyRunner(prov provider.ModelProvider) *llm.Runner {
 	r := llm.NewRunner(prov)
 	pinRunner(prov, r, nil)

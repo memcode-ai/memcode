@@ -214,7 +214,7 @@ func grokLogin(ctx context.Context) error {
 }
 
 // selectSource ATTACHES a subscription source: sources accumulate as family
-// lanes ("claude,codex"), each serving its own vendor's models. Idempotent.
+// sources ("claude,codex"), each serving its own vendor's models. Idempotent.
 // Writing also migrates the legacy single-value var into the list and clears
 // it, so old installs converge on the new grammar.
 func selectSource(id string) error {

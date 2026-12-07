@@ -102,7 +102,7 @@ type resolved struct {
 	label  string // the concrete model label to request ("" only on err)
 	pinned bool   // the user's explicit /model choice served as-is
 	reason string // client-side absorb reason ("vision" | "document" | "context_overflow") for the ⇄ line
-	err    error  // turn-fatal capability refusal (no capable lane reachable)
+	err    error  // turn-fatal capability refusal
 }
 
 // Utility-model substitution is DELETED: classify/shrinkwrap used to run on

@@ -11,7 +11,7 @@ import (
 
 // shellJudgeTimeout bounds the risk/authorization judges: the user is actively waiting
 // on an approval decision, and until this existed both inherited the bash tool's ctx
-// UNBOUNDED — a hung classify lane hung the approval flow with it.
+// UNBOUNDED — a hung classifier hung the approval flow with it.
 const shellJudgeTimeout = 10 * time.Second
 
 // recordShellRiskTool forces the risk verdict as schema-constrained tool_use input —
@@ -111,7 +111,7 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 	return d, v.Reason
 }
 
-// llmClassifyShell asks the classify lane to judge an ambiguous command. Best-effort:
+// llmClassifyShell asks the classifier to judge an ambiguous command. Best-effort:
 // returns ("unknown", 0, "") on any error so the caller falls back to prompting.
 func (s *Session) llmClassifyShell(ctx context.Context, command string) (level string, confidence float64, reason string) {
 	var v struct {

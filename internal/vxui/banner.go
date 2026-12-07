@@ -61,13 +61,13 @@ func sessionStatusChips(sess *runtime.Session) []string {
 		// one signal that matters when there's no memcode account in the loop.
 		chips = append(chips, "endpoint "+ep.Name)
 	}
-	// Family lanes: which subscriptions/keys serve their vendors' models.
+	// Attached credential sources: which subscriptions/keys can serve.
 	var subs, keys []string
-	for _, ln := range sess.Lanes() {
-		if ln.Kind == "sub" {
-			subs = append(subs, provider.ServingLabel(ln.Name))
+	for _, src := range sess.Sources() {
+		if src.Kind == "sub" {
+			subs = append(subs, provider.ServingLabel(src.Name))
 		} else {
-			keys = append(keys, ln.Vendor)
+			keys = append(keys, src.Vendor)
 		}
 	}
 	if len(subs) > 0 {
