@@ -71,18 +71,18 @@ one operation and that never touches the session's.
 | `billing` | Gateway only: who pays — `byok_only` (your key for that vendor) or `credits`; sent as `memcode_billing` with `memcode_binding`, enforced by the gateway |
 | `scope` | `""` for the session, or the operation it authorizes |
 
-- **One selector.** `/model`, `/advisor` and "Review with another model" open the same
-  selector: one row per model **per source that can serve it**, showing the model, its
-  provider and the source. Enter selects; Escape cancels and changes nothing. Typed
-  forms: `/model <model> [source]`, `/advisor [model [source]] [question]`.
-- **No preferences.** A model selected without a source binds only when exactly one
-  connected source can serve it. A subscription plus the gateway, or Codex plus
-  Copilot, is ambiguous and refused (`ErrAmbiguousSource`) until you choose; no order or
-  priority ever decides.
+- **One selector, one list.** `/model`, `/advisor` and "Review with another model" open the
+  same selector: **one row per model**, shown with the source it binds to. Enter selects;
+  Escape cancels and changes nothing. Typed forms: `/model <model> [source]`,
+  `/advisor [model [source]] [question]` — naming a source overrides the default.
+- **Subscriptions first.** A model selected without a source binds to its preferred
+  serving source: an attached subscription for that vendor (`claude-sub`, `codex`,
+  `grok-sub`, then `copilot`), then an exported own key, then the gateway or endpoint.
+  With Claude or Codex attached, their models run on the subscription.
 - **Persistence.** The session binding is saved as `execution_binding` in the workspace
   config and restored on the next start only if the source still matches; otherwise every
   model call is refused until you choose again. A first start with no saved binding binds
-  the remembered model only if one source can serve it, and saves that.
+  the remembered model on its preferred source, and saves that.
 - **Enforcement.** Before dispatch, the provider re-resolves the bound source and compares
   its live identity (credential, account, destination, wire model) with the binding; the
   final connection checks the outbound request again. A swapped key, detached

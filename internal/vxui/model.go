@@ -102,11 +102,13 @@ func (s *appState) openModelSelector(purpose string) {
 	}()
 }
 
-// selectorEntries expands the pinnable models into selector rows, one per
-// connected source that can serve each. Signed out, the session selector still
-// lists models (pin only — the binding is made after sign-in), as it does on a
-// provider without bindings; an advisor or review needs a source now, so
-// unservable models are omitted for them.
+// selectorEntries builds the ONE model list: one row per pinnable model,
+// shown with the source it binds to (ServingSources[0], a subscription when
+// one is attached). Other sources stay reachable with /model <model> <source>.
+// Signed out, the session selector still lists models (pin only — the binding
+// is made after sign-in), as it does on a provider without bindings; an
+// advisor or review needs a source now, so unservable models are omitted for
+// them.
 func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string) []modelEntry {
 	connected, bindable := s.w.sess.Connected(), s.w.sess.CanBind()
 	entries := make([]modelEntry, 0, len(pins))
@@ -123,11 +125,8 @@ func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string
 			}
 			continue
 		}
-		for _, src := range sources {
-			e := base
-			e.source = src
-			entries = append(entries, e)
-		}
+		base.source = sources[0]
+		entries = append(entries, base)
 	}
 	return entries
 }

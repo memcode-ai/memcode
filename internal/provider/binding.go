@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
+	"sort"
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
@@ -186,56 +187,59 @@ func (l *Lazy) resolveTarget(model, sourceName string) (target, error) {
 	return target{}, fmt.Errorf("credential source %q is not attached; attach it with `memcode auth` or choose another with /model <model> <source>", sourceName)
 }
 
-// ErrAmbiguousSource: more than one connected source can serve the model and
-// the user has not chosen one. Nothing chooses on their behalf.
-type ErrAmbiguousSource struct {
-	Model   string
-	Choices []string
+// subscriptionRank orders attached subscriptions when two serve the same
+// vendor (Codex and Copilot both serve OpenAI models).
+func subscriptionRank(name string) int {
+	switch name {
+	case "claude-sub", "codex", "grok-sub":
+		return 0
+	case "copilot":
+		return 1
+	}
+	return 2
 }
 
-func (e *ErrAmbiguousSource) Error() string {
-	return fmt.Sprintf("%s can be served by %s — choose one with /model %s <source>",
-		e.Model, strings.Join(e.Choices, " or "), e.Model)
-}
-
-// ServingSources lists every connected source that can serve model: the
-// gateway (any catalog model), a configured endpoint (its own model
-// namespace), and each attached subscription/key of the model's vendor. It is
-// the single source of truth for both the model selector's rows and the
-// default binding — there is no preference among them.
+// ServingSources lists the connected sources that serve model, PREFERRED
+// FIRST: attached subscriptions (what the user connected to pay for that
+// vendor's models), then exported own keys, then the gateway or configured
+// endpoint. The first entry is the source a model selected without naming one
+// binds to, and the one the model list shows; the rest stay selectable by name
+// with /model <model> <source>.
 func (l *Lazy) ServingSources(model string) []string {
-	var out []string
-	if base := l.c.Load(); base != nil {
-		if base.ep != nil {
-			out = append(out, SourceEndpoint)
+	var subs, keys, base []string
+	if c := l.c.Load(); c != nil {
+		if c.ep != nil {
+			base = append(base, SourceEndpoint)
 		} else if _, ok := catalog.LookupModel(model); ok {
-			out = append(out, SourceGateway)
+			base = append(base, SourceGateway)
 		}
 	}
 	vendor := catalog.ModelVendor(model)
 	for _, cs := range l.sourceSet() {
-		if vendor != "" && cs.vendor == vendor {
-			out = append(out, cs.name())
+		if vendor == "" || cs.vendor != vendor {
+			continue
+		}
+		if SubscriptionEndpointName(cs.name()) {
+			subs = append(subs, cs.name())
+		} else {
+			keys = append(keys, cs.name())
 		}
 	}
-	return out
+	sort.SliceStable(subs, func(i, j int) bool { return subscriptionRank(subs[i]) < subscriptionRank(subs[j]) })
+	return append(append(subs, keys...), base...)
 }
 
-// defaultSource is the source for a model selected WITHOUT naming one: only
-// when exactly one connected source can serve it. Several is a choice the user
-// makes in the selector — never an ordering or preference rule.
+// defaultSource is the source for a model selected WITHOUT naming one: the
+// preferred serving source (ServingSources[0]).
 func (l *Lazy) defaultSource(model string) (string, error) {
-	switch c := l.ServingSources(model); len(c) {
-	case 1:
-		return c[0], nil
-	case 0:
+	c := l.ServingSources(model)
+	if len(c) == 0 {
 		if !l.Connected() {
 			return "", ErrNotLoggedIn
 		}
 		return "", &ErrNoCredential{Model: model, Vendor: catalog.ModelVendor(model), Attached: l.Sources()}
-	default:
-		return "", &ErrAmbiguousSource{Model: model, Choices: c}
 	}
+	return c[0], nil
 }
 
 func newBinding(t target, model string) (wire.ExecutionBinding, error) {
@@ -267,8 +271,8 @@ func (l *Lazy) NewExecutionBinding(model, sourceName string) (wire.ExecutionBind
 	return newBinding(t, model)
 }
 
-// DefaultExecutionBinding binds model to the one source that can serve it
-// (defaultSource); several is ErrAmbiguousSource.
+// DefaultExecutionBinding binds model to its preferred serving source
+// (defaultSource).
 func (l *Lazy) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {

@@ -46,7 +46,8 @@ func (p *bindingRecorder) DefaultExecutionBinding(model string) (wire.ExecutionB
 	return fakeBinding(model, "gateway"), nil
 }
 
-func (p *bindingRecorder) ServingSources(string) []string { return []string{"gateway", "claude-sub"} }
+// Preferred first, as the real provider orders them: the subscription, then the gateway.
+func (p *bindingRecorder) ServingSources(string) []string { return []string{"claude-sub", "gateway"} }
 
 func (p *bindingRecorder) bindings(purpose string) []wire.ExecutionBinding {
 	p.mu.Lock()
@@ -86,14 +87,17 @@ func TestAdvisorSelectorBindsTheSelectedRow(t *testing.T) {
 	before, hadBinding := st.w.sess.ExecutionBinding()
 	st.advisorSlash("")
 	pumpUntil(t, be, runner, func() bool { return st.modelPicking && len(st.modelEntries) > 1 })
-	pick := -1
+	pick, opusRows := -1, 0
 	for i, e := range st.modelEntries {
-		if e.label == "opus" && e.source == "claude-sub" {
-			pick = i
+		if e.label == "opus" {
+			opusRows++
+			if e.source == "claude-sub" {
+				pick = i
+			}
 		}
 	}
-	if pick < 0 {
-		t.Fatal("no opus · claude-sub row: every source that can serve a model must be listed")
+	if opusRows != 1 || pick < 0 {
+		t.Fatalf("opus rows = %d (claude-sub at %d): want ONE row per model, on the subscription", opusRows, pick)
 	}
 	st.SetState(func() { st.modelSel = pick })
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, time.Now())
@@ -129,19 +133,19 @@ func TestReviewSelectorBindsTheSelectedRow(t *testing.T) {
 	pumpUntil(t, be, runner, func() bool { return st.modelPicking && len(st.modelEntries) > 1 })
 	pick := -1
 	for i, e := range st.modelEntries {
-		if e.label == "sonnet" && e.source == "gateway" {
+		if e.label == "sonnet" && e.source == "claude-sub" {
 			pick = i
 		}
 	}
 	if pick < 0 {
-		t.Fatal("no sonnet · gateway row")
+		t.Fatal("no sonnet · claude-sub row")
 	}
 	st.SetState(func() { st.modelSel = pick })
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, time.Now())
 	pumpUntil(t, be, runner, func() bool { return len(prov.bindings("review")) > 0 && !st.busy() })
 	for _, b := range prov.bindings("review") {
-		if b.Model != "sonnet" || b.Source != "gateway" || b.Scope != "review" {
-			t.Fatalf("review binding = %+v, want sonnet on gateway, review scope", b)
+		if b.Model != "sonnet" || b.Source != "claude-sub" || b.Scope != "review" {
+			t.Fatalf("review binding = %+v, want sonnet on claude-sub, review scope", b)
 		}
 	}
 	if after, has := st.w.sess.ExecutionBinding(); has != hadBinding || after != before {
