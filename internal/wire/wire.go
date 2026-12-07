@@ -226,14 +226,6 @@ type Request struct {
 	// all-policy-client-side the CLI's selection policy stamps it on EVERY
 	// call (Automatic is client behavior); "" is only ever seen by test fakes.
 	Pin string `json:"-"`
-
-	// BillingLane is the requested billing lane: "" / "byok_preferred" |
-	// "byok_only" | "credits". Client-side it is set by policy (the consented
-	// credits retry after a BYOK key failure) and rides the wire as the
-	// memcode_billing extension; server-side the compat handler re-stamps it
-	// from that extension and the gateway ENFORCES it — it never silently
-	// reroutes between the user's keys and credits. NOT marshaled on this type.
-	BillingLane string `json:"-"`
 }
 
 // Response is a model completion result, plus the serving telemetry the footer/

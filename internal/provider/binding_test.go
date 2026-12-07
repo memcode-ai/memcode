@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -373,5 +374,65 @@ func TestBoundDispatchRefusesRedirectedInference(t *testing.T) {
 	}
 	if n := atomic.LoadInt32(&elsewhere); n != 0 {
 		t.Fatalf("redirect target received %d requests", n)
+	}
+}
+
+// setPins replaces the control-plane pin cache for a test.
+func setPins(t *testing.T, pins []PinnableModel) {
+	t.Helper()
+	pinCache.Lock()
+	old, oldOK := pinCache.pins, pinCache.ok
+	pinCache.pins, pinCache.ok = pins, true
+	pinCache.Unlock()
+	t.Cleanup(func() {
+		pinCache.Lock()
+		pinCache.pins, pinCache.ok = old, oldOK
+		pinCache.Unlock()
+	})
+}
+
+// A gateway binding names who pays — the user's key (byok_only) or credits —
+// and sends it with every request (memcode_binding + memcode_billing). Adding
+// or removing the key after binding refuses instead of switching payer.
+func TestGatewayBindingNamesItsPayer(t *testing.T) {
+	var bodies []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		bodies = append(bodies, string(raw))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"x","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))
+	}))
+	defer srv.Close()
+	setPins(t, []PinnableModel{{Label: "sonnet", Byok: true}})
+	l := lazyWith(dial(srv.URL, "memcode_token"), nil)
+	b, err := l.NewExecutionBinding("sonnet", SourceGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Billing != "byok_only" {
+		t.Fatalf("billing = %q, want byok_only", b.Billing)
+	}
+	r := req("sonnet")
+	r.Binding = &b
+	if _, err := l.Complete(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	sent := strings.Join(bodies, "\n")
+	mu.Unlock()
+	if !strings.Contains(sent, `"memcode_billing":"byok_only"`) || !strings.Contains(sent, `"memcode_binding":"`+b.ContextID+`"`) {
+		t.Fatalf("request did not carry its payer/binding:\n%s", sent)
+	}
+	setPins(t, []PinnableModel{{Label: "sonnet", Byok: false}}) // the key was removed
+	if _, err := l.Complete(context.Background(), r); err == nil {
+		t.Fatal("removing the key silently switched the binding to credits")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 1 {
+		t.Fatalf("requests = %d, want only the one before the key change", len(bodies))
 	}
 }

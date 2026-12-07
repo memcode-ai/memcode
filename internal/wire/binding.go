@@ -24,7 +24,12 @@ type ExecutionBinding struct {
 	// Credential identifies which configured credential serves the source (a
 	// source name for refreshing tokens, else a one-way key fingerprint). It is
 	// never credential material.
-	Credential   string       `json:"credential,omitempty"`
+	Credential string `json:"credential,omitempty"`
+	// Billing names which credential pays on the gateway source: "byok_only"
+	// (the user's own key for this vendor) or "credits" (memcode credits).
+	// Sent with every gateway request; the gateway enforces it and never
+	// chooses. Empty for every other source.
+	Billing      string       `json:"billing,omitempty"`
 	WireModel    string       `json:"wire_model"`
 	Destination  string       `json:"destination"`
 	Capabilities Capabilities `json:"capabilities"`

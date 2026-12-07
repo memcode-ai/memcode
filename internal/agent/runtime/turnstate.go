@@ -33,8 +33,7 @@ type turnState struct {
 	// worker whose model call cannot succeed on any retry. It aborts the turn
 	// after the batch, with the real cause, instead of being handed back as a
 	// tool error the model will cheerfully retry forever.
-	fatalErr       error
-	billingCredits bool // user consented to serve THIS turn on memcode credits after a BYOK key failure
+	fatalErr error
 }
 
 // newTurnState returns a fresh per-turn state (with an initialized gather tracker).

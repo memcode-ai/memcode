@@ -83,6 +83,12 @@ type ChatRequest struct {
 	// no-silent-billing invariant, now enforcement rather than policy).
 	MemcodeBilling string `json:"memcode_billing,omitempty"`
 
+	// MemcodeBinding is the execution-binding extension (memcode backend
+	// only): the binding's context id. A bound request names its credential
+	// in memcode_billing (byok_only or credits); the gateway refuses one that
+	// does not.
+	MemcodeBinding string `json:"memcode_binding,omitempty"`
+
 	// Accepted-and-ignored standard fields (the gateway owns sampling; one
 	// choice is always served). Declared so intent is documented, not enforced.
 	Temperature *float64 `json:"temperature,omitempty"`

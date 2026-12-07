@@ -57,8 +57,11 @@ func (t *Transport) encodeBody(r wire.Request, stream bool) (ChatRequest, error)
 	if r.Session != "" {
 		body.User = r.Session // wire-native session affinity; the gateway reflects it into X-Memcode-Session
 	}
-	if memcode && r.BillingLane != "" {
-		body.MemcodeBilling = r.BillingLane // the enforced billing-lane extension
+	if memcode && r.Binding != nil {
+		// The execution binding names the credential that pays; the gateway
+		// enforces it and never picks between the user's key and credits.
+		body.MemcodeBinding = r.Binding.ContextID
+		body.MemcodeBilling = r.Binding.Billing
 	}
 
 	// The two-system convention: first = stable cacheable prefix, second =

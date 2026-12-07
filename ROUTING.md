@@ -68,6 +68,7 @@ one operation and that never touches the session's.
 | `credential` | Which credential the source holds: `source:<name>` for a refreshing subscription token, else a one-way key fingerprint. Never credential material |
 | `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`) |
 | `destination`, `capabilities` | The source's base URL, and the model's window/vision/PDF snapshot |
+| `billing` | Gateway only: who pays — `byok_only` (your key for that vendor) or `credits`; sent as `memcode_billing` with `memcode_binding`, enforced by the gateway |
 | `scope` | `""` for the session, or the operation it authorizes |
 
 - **One selector.** `/model`, `/advisor` and "Review with another model" open the same
@@ -110,6 +111,12 @@ one operation and that never touches the session's.
   binding); a run resolves exactly those or is blocked — there is no preference list,
   default model, or runtime fallback (`runtime.fallback` and multi-entry
   `runtime.allowed` are refused).
+- **Gateway enforcement.** A request carrying `memcode_binding` must name its payer
+  (`byok_only` or `credits`) or the gateway refuses it; it serves exactly the requested
+  model. Gateway web search/fetch run on exactly the requested model's vendor and
+  model, or refuse (no default-vendor fallback); `/v1/advisor`, which answered on a
+  model the gateway chose, is retired (410). A BYOK key failure stops the turn — there
+  is no "retry on credits" card; switching payer is a new selection.
 - **Quota exhaustion stops the turn.** A subscription or key at its usage window is
   reported with its reset time; nothing reissues it on other credentials.
 

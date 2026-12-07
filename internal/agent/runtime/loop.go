@@ -216,7 +216,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		resp, err := s.completeManaged(ctx, s.purpose, sys.request(wire.Request{
 			Messages: *messages, Tools: s.toolDefsFor(ctx),
 			Effort: eff, MaxTokens: maxTok,
-			BillingLane: s.turnBillingLane(), // "" normally; "credits" after an explicit BYOK-failure consent
 		}), messages, committedOut, s.analysisPolicy(ctx) != nil, true) // suppress prose while gathering in analytical mode
 		if err != nil {
 			if ctx.Err() != nil { // the user cancelled this turn
@@ -281,16 +280,10 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				s.printf("\n■ %s\n", metaStyle.Render("Balance negative — hosted models paused. Settle it at https://memcode.ai/account/billing, or keep working on your own keys with /apikeys"))
 				return iterations, false, nil
 			}
-			// The turn died on the user's OWN provider key. The doctrine's real
-			// invariant is "never SILENTLY bill credits when the user's key was
-			// supposed to serve" — so the ONLY path onto credits is an explicit,
-			// consented, per-turn choice made right here. Headless/sub-agent
-			// sessions keep fail-the-turn.
+			// The turn died on the user's OWN provider key. The session is bound
+			// to that credential, so the turn stops: nothing reissues it on
+			// memcode credits. Choosing credits is a new selection (/model).
 			if errors.Is(err, wire.ErrByokKeyFailed) {
-				if s.consentCreditsRetry(ctx) {
-					s.printf("\n%s\n", metaStyle.Render("⊙ retrying this turn on memcode credits — your key stays configured (/apikeys to fix or remove it)"))
-					continue
-				}
 				s.printf("\n■ %s\n", metaStyle.Render("Your API key was rejected — fix or remove it with /apikeys"))
 				return iterations, false, nil
 			}
@@ -1410,39 +1403,4 @@ func estimateTokens(chars int) int {
 		return 0
 	}
 	return chars / 4
-}
-
-// turnBillingLane returns the billing-lane extension for this turn's model
-// calls: "credits" only after the user explicitly consented to serve this
-// turn on memcode credits (a BYOK key failure); "" otherwise (byok-preferred,
-// the default the gateway enforces).
-func (s *Session) turnBillingLane() string {
-	if s.turn.billingCredits {
-		return "credits"
-	}
-	return ""
-}
-
-// consentCreditsRetry asks the user — main interactive sessions only —
-// whether to serve the CURRENT turn on memcode credits after their own
-// provider key failed. Consent is per-turn and explicit: the gateway can
-// never reroute between the user's keys and credits on its own, and neither
-// can this loop without a yes.
-func (s *Session) consentCreditsRetry(ctx context.Context) bool {
-	if s.ask == nil || s.purpose != llm.MainLoop || s.turn.billingCredits {
-		return false // headless / sub-agent / already consented-and-failed-again
-	}
-	resp := s.callAsk(ctx, AskRequest{
-		Question: "Your API key was rejected for this turn. Retry this turn on memcode credits instead?",
-		Options: []AskOption{
-			{Label: "Retry on credits", Description: "This turn only — billed to your memcode credit balance"},
-			{Label: "Stop the turn", Description: "Fix or remove the key with /apikeys first"},
-		},
-	})
-	ans := strings.ToLower(strings.TrimSpace(resp.Answer))
-	if strings.HasPrefix(ans, "retry") || ans == "y" || ans == "yes" {
-		s.turn.billingCredits = true
-		return true
-	}
-	return false
 }

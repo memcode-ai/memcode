@@ -74,13 +74,14 @@ type target struct {
 	capabilities wire.Capabilities
 	c            *conn
 	cs           *credSource // nil for the base connection
+	billing      string      // gateway only: byok_only | credits
 }
 
 func (t target) binding(contextID, model, scope string) wire.ExecutionBinding {
 	return wire.ExecutionBinding{
 		ContextID: contextID, Scope: scope, Model: model, Provider: t.provider, Source: t.source,
 		Account: t.account, Credential: t.credential, WireModel: t.wireModel,
-		Destination: t.destination, Capabilities: t.capabilities,
+		Destination: t.destination, Capabilities: t.capabilities, Billing: t.billing,
 	}
 }
 
@@ -93,6 +94,19 @@ func validDestination(raw string) bool {
 	return err == nil && u.Scheme != "" && u.Host != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
 }
 
+// gatewayBilling is the credential that pays for model on the gateway: the
+// user's own key when the control plane reports one for its vendor, else
+// memcode credits. Decided when binding; a key added or removed afterwards
+// changes the identity, so the binding refuses instead of switching payer.
+func gatewayBilling(model string) string {
+	for _, p := range CachedPins() {
+		if p.Label == model && p.Byok {
+			return "byok_only"
+		}
+	}
+	return "credits"
+}
+
 // baseTarget resolves the base connection (gateway or exclusive endpoint).
 func baseTarget(c *conn, model, sourceName string) (target, error) {
 	if c == nil {
@@ -103,7 +117,7 @@ func baseTarget(c *conn, model, sourceName string) (target, error) {
 			return target{}, fmt.Errorf("credential source %q is unavailable; the active backend is the memcode gateway", sourceName)
 		}
 		t := target{source: SourceGateway, provider: catalog.ModelVendor(model), credential: c.cred,
-			wireModel: model, destination: c.url, c: c}
+			wireModel: model, destination: c.url, c: c, billing: gatewayBilling(model)}
 		if m, ok := catalog.LookupModel(model); ok {
 			t.capabilities = catalogCaps(m)
 		}
@@ -344,11 +358,12 @@ func (c *conn) guard(r wire.Request) error {
 	if err := b.Validate(); err != nil {
 		return err
 	}
-	dest, cred := c.url, c.cred
+	dest, cred, billing := c.url, c.cred, gatewayBilling(b.Model)
 	if c.ep != nil {
+		billing = ""
 		dest, cred = c.ep.BaseURL, endpointCredentialID(*c.ep)
 	}
-	if dest != b.Destination || cred != b.Credential || r.Pin != b.WireModel || (r.Model != "" && r.Model != b.WireModel) {
+	if dest != b.Destination || cred != b.Credential || billing != b.Billing || r.Pin != b.WireModel || (r.Model != "" && r.Model != b.WireModel) {
 		return fmt.Errorf("outbound request does not match execution binding (source %s); refused before sending", b.Source)
 	}
 	return nil
