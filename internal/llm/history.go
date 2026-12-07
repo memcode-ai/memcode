@@ -4,69 +4,8 @@ import (
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
-	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
-
-// Credential-source FACTS, never policy. Attached subscriptions and exported
-// keys are $0 serving paths, so this file folds them into the control-plane
-// snapshot: which vendors are servable, which are keyed, and — without a
-// gateway — which vendors exist at all.
-//
-// It does NOT choose a model or a source. The pin names the model and the
-// execution binding names the source; a source can make a model reachable or
-// unreachable but never preferred.
-
-// applySourceFacts stamps the control-plane snapshot with the attached
-// sources: subscription vendors join SubVendors; exported-key vendors merge
-// into the BYOK keyed set (same rank as gateway-held keys); without a gateway
-// the servable set clamps to attached vendors.
-func applySourceFacts(info provider.ModelsInfo, sources []provider.SourceInfo, gateway bool) provider.ModelsInfo {
-	if len(sources) == 0 {
-		return info
-	}
-	out := info
-	out.Models = append([]provider.ModelFact(nil), info.Models...)
-	subs := map[string]bool{}
-	ownkey := map[string]bool{}
-	var order []string
-	for _, src := range sources {
-		if src.Vendor == "" {
-			continue
-		}
-		order = append(order, src.Vendor)
-		if src.Kind == "sub" {
-			subs[src.Vendor] = true
-		} else {
-			ownkey[src.Vendor] = true
-		}
-	}
-	out.SubVendors = subs
-	for i := range out.Models {
-		if ownkey[out.Models[i].Vendor] {
-			out.Models[i].Byok = true
-		}
-	}
-	if !gateway {
-		var clamped []provider.ModelFact
-		attached := map[string]bool{}
-		for _, v := range order {
-			attached[v] = true
-		}
-		for _, f := range out.Models {
-			if attached[f.Vendor] {
-				clamped = append(clamped, f)
-			}
-		}
-		out.Models = clamped
-		out.Vendors = order
-	}
-	return out
-}
-
-// NOTE: subPreference / steerLabelWithLanes lived here and are DELETED. They
-// remapped an AUTOMATIC selection onto a vendor the user had a subscription or
-// BYOK key for — selection policy, and therefore routing.
 
 // scrubForeignThinking drops thinking/redacted_thinking blocks FOREIGN to the
 // serving vendor: a /model switch (or history from an older session) can

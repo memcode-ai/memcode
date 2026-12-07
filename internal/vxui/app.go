@@ -144,6 +144,7 @@ type appState struct {
 	// for the session (the normal case), "review" runs one plan critique on it
 	// without touching the pin or either persisted store.
 	modelPickPurpose string
+	advisorQuestion  string // the /advisor question awaiting its model selection
 	modelSel         int
 	modelOrig        string       // the pin at picker-open time
 	modelEntries     []modelEntry // picker rows: the gateway-reported pinnable models

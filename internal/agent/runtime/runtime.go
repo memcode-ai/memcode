@@ -391,9 +391,6 @@ func (s *Session) SetCredentials(url, token string) {
 	if c, ok := s.prov.(provider.Connector); ok {
 		c.SetCredentials(url, token)
 	}
-	if s.runner != nil {
-		s.runner.ResetDerivedBinding() // re-derive against the new credentials
-	}
 	s.InvalidateModels() // fresh org context → fresh control-plane snapshot
 }
 
@@ -410,9 +407,6 @@ func (s *Session) InvalidateModels() {
 func (s *Session) ClearCredentials() {
 	if c, ok := s.prov.(interface{ ClearCredentials() }); ok {
 		c.ClearCredentials()
-	}
-	if s.runner != nil {
-		s.runner.ResetDerivedBinding()
 	}
 	s.InvalidateModels()
 }

@@ -1,5 +1,5 @@
 // Package cloudclient is the CLI's HTTP client for the memcode gateway's
-// SIDE-CHANNEL surfaces: /v1/advisor, /v1/websearch, /v1/webfetch, and the
+// SIDE-CHANNEL surfaces: /v1/websearch, /v1/webfetch, and the
 // /v1/byok key-management routes. The TURN wire lives elsewhere — the shared
 // providers/memcode transport (OpenAI-compat + the memcode extensions). Every
 // call here rides requestWithRetry (Cloud Run cold-start 5xx / 429 / transient
@@ -327,7 +327,7 @@ func apiError(code int, raw []byte) error {
 	}
 	decoded := json.Unmarshal(raw, &e) == nil
 	// 402s carry a machine-readable code → sentinel, mapped HERE so every call
-	// site (Complete, stream connect, Advise/WebSearch/WebFetch) gets it free.
+	// site (Complete, stream connect, WebSearch/WebFetch) gets it free.
 	if code == http.StatusPaymentRequired && decoded {
 		switch e.Code {
 		case wire.CodeInsufficientCredit:

@@ -130,12 +130,6 @@ type WebFetcher interface {
 	WebFetch(ctx context.Context, url string) (string, error)
 }
 
-// Advisor is an optional capability: a provider that can ask a second-opinion
-// model (a different vendor) to advise the best path forward. Type-assert for it.
-type Advisor interface {
-	Advise(ctx context.Context, question, effort string) (string, error)
-}
-
 // ModelProvider performs reasoning/generation calls (Claude in v1).
 type ModelProvider interface {
 	Complete(ctx context.Context, r wire.Request) (wire.Response, error)
@@ -482,14 +476,6 @@ func (l *Lazy) unboundSideErr() error {
 	return ErrMissingBinding
 }
 
-func (l *Lazy) Advise(ctx context.Context, question, effort string) (string, error) {
-	c := l.c.Load()
-	if c == nil {
-		return "", ErrNotLoggedIn
-	}
-	return c.Advise(ctx, question, effort)
-}
-
 // Compile-time capability guarantees: the lazy provider must satisfy every
 // interface the runtime type-asserts on the raw provider, or signed-in
 // sessions would silently lose capabilities.
@@ -498,7 +484,6 @@ var (
 	_ Streamer      = (*Lazy)(nil)
 	_ WebSearcher   = (*Lazy)(nil)
 	_ WebFetcher    = (*Lazy)(nil)
-	_ Advisor       = (*Lazy)(nil)
 	_ retryNotifier = (*Lazy)(nil)
 	_ Endpointer    = (*Lazy)(nil)
 )

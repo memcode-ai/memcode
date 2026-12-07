@@ -5,25 +5,21 @@ import (
 	"testing"
 )
 
-// TestModelPickerRowsByokColumn locks the /model picker's four-column layout:
-// name, description, context window, then a trailing byok tag ONLY on models
-// served by a vendor the user brought a key for — aligned as a straight column
-// across rows, absent entirely when no entry is keyed.
+// TestModelPickerRowsByokColumn locks the selector's byok tag: a trailing tag
+// ONLY on models served by a vendor the user brought a key for — aligned as a
+// straight column across rows, absent entirely when no entry is keyed.
 func TestModelPickerRowsByokColumn(t *testing.T) {
 	entries := []modelEntry{
-		{}, // Automatic
+		{label: "haiku", name: "Haiku 5", window: 1_000_000},
 		{label: "sonnet", name: "Sonnet 5", desc: "Everyday Claude", window: 1_000_000, byok: true},
 		{label: "terra", name: "GPT-5.6 Terra", desc: "Everyday OpenAI", window: 400_000},
 		{label: "kimi-k3", name: "Kimi K3", desc: "Moonshot flagship", window: 1_000_000, byok: true},
 	}
-	rows := modelPickerRows(entries, "")
+	rows := modelPickerRows(entries, "", "")
 	if len(rows) != len(entries) {
 		t.Fatalf("rows = %d, want %d", len(rows), len(entries))
 	}
-	if strings.Contains(rows[0], "byok") || !strings.Contains(rows[0], "Automatic (recommended) ✔") {
-		t.Fatalf("Automatic row must carry the ✔ and no byok tag: %q", rows[0])
-	}
-	for i, wantTag := range map[int]bool{1: true, 2: false, 3: true} {
+	for i, wantTag := range map[int]bool{0: false, 1: true, 2: false, 3: true} {
 		if got := strings.HasSuffix(rows[i], "byok"); got != wantTag {
 			t.Errorf("row %d byok tag = %v, want %v: %q", i, got, wantTag, rows[i])
 		}
@@ -37,7 +33,7 @@ func TestModelPickerRowsByokColumn(t *testing.T) {
 	for i := range entries {
 		entries[i].byok = false
 	}
-	for _, row := range modelPickerRows(entries, "") {
+	for _, row := range modelPickerRows(entries, "", "") {
 		if strings.Contains(row, "byok") {
 			t.Errorf("unkeyed picker must not render a byok tag: %q", row)
 		}
@@ -54,7 +50,7 @@ func TestEndpointPickerRows(t *testing.T) {
 		{label: "sonnet", name: "sonnet", window: 1_000_000},
 		{freeText: true},
 	}
-	rows := modelPickerRows(entries, "mistral:latest")
+	rows := modelPickerRows(entries, "mistral:latest", "")
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d, want 3", len(rows))
 	}
@@ -107,17 +103,16 @@ func TestCostShowsUSD(t *testing.T) {
 // ASCII and non-ASCII rows alike.
 func TestModelPickerRowsNonASCIIAlignment(t *testing.T) {
 	entries := []modelEntry{
-		{}, // row 0: Automatic
-		{label: "sonnet", name: "plain-model-xxxxxxxxxxxxxx", desc: "ascii row", window: 1_000_000},
-		{label: "sonnet", name: "übermodel-αβγ-xxxxxxxxxxxxx", desc: "unicode row", window: 500_000},
+		{label: "sonnet", name: "plain-model-xxxxxxxxxxxxxx", desc: "ascii row", window: 1_000_000, source: "gateway"},
+		{label: "sonnet", name: "übermodel-αβγ-xxxxxxxxxxxxx", desc: "unicode row", window: 500_000, source: "claude-sub"},
 	}
-	rows := modelPickerRows(entries, "")
-	if len([]rune(rows[1])) != len([]rune(rows[2])) {
+	rows := modelPickerRows(entries, "", "")
+	if len([]rune(rows[0])) != len([]rune(rows[1])) {
 		t.Fatalf("window column sheared across ASCII vs non-ASCII rows:\n%s (%d runes)\n%s (%d runes)",
-			rows[1], len([]rune(rows[1])), rows[2], len([]rune(rows[2])))
+			rows[0], len([]rune(rows[0])), rows[1], len([]rune(rows[1])))
 	}
-	if strings.Contains(rows[1], "ascii row") || strings.Contains(rows[2], "unicode row") {
-		t.Fatalf("generic marketing descriptions must be replaced by price columns:\n%s\n%s", rows[1], rows[2])
+	if strings.Contains(rows[0], "ascii row") || strings.Contains(rows[1], "unicode row") {
+		t.Fatalf("generic marketing descriptions must be replaced by price columns:\n%s\n%s", rows[0], rows[1])
 	}
 }
 
@@ -149,13 +144,46 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 		}
 	}
 
-	rows := modelPickerRows(sorted, "sonnet")
+	rows := modelPickerRows(sorted, "sonnet", "")
 	if !strings.Contains(rows[1], "Sonnet 5.5 ✔") {
 		t.Errorf("current selection indicator missing on sonnet row: %q", rows[1])
 	}
 	for _, r := range rows[:6] {
 		if !strings.Contains(r, "$") || strings.Contains(r, "Marketing blurb") {
 			t.Errorf("expected $ pricing and no marketing description in row: %q", r)
+		}
+	}
+}
+
+// One model several sources can serve is one row per source, each naming the
+// model's provider and the source it binds to; the ✔ marks only the session's
+// bound source.
+func TestSelectorRowsShowProviderAndSource(t *testing.T) {
+	entries := []modelEntry{
+		{label: "opus", name: "Opus 5.5", window: 1_000_000, source: "gateway"},
+		{label: "opus", name: "Opus 5.5", window: 1_000_000, source: "claude-sub"},
+		{label: "terra", name: "GPT-6.1 Terra", window: 1_050_000, source: "codex"},
+	}
+	hdr := modelPickerHeader(entries)
+	for _, col := range []string{"Model", "Provider", "Source"} {
+		if !strings.Contains(hdr, col) {
+			t.Errorf("header %q missing %q", hdr, col)
+		}
+	}
+	rows := modelPickerRows(entries, "opus", "claude-sub")
+	if !strings.Contains(rows[0], "anthropic") || !strings.Contains(rows[0], "gateway") || strings.Contains(rows[0], "✔") {
+		t.Errorf("gateway opus row = %q, want provider+source and no ✔", rows[0])
+	}
+	if !strings.Contains(rows[1], "claude-sub") || !strings.Contains(rows[1], "✔") {
+		t.Errorf("bound opus row = %q, want claude-sub ✔", rows[1])
+	}
+	if !strings.Contains(rows[2], "openai") || !strings.Contains(rows[2], "codex") {
+		t.Errorf("terra row = %q", rows[2])
+	}
+	// Signed out (no sources): no provider/source columns at all.
+	for _, r := range modelPickerRows([]modelEntry{{label: "opus", name: "Opus 5.5"}}, "", "") {
+		if strings.Contains(r, "gateway") {
+			t.Errorf("sourceless row grew a source: %q", r)
 		}
 	}
 }

@@ -356,7 +356,7 @@ func (r Response) CacheUtilization() float64 {
 // from streamed text between Usage calls and reconcile when Usage fires).
 //
 // This is a data type (a struct of callbacks), part of the wire contract's shape.
-// The capability INTERFACES (ModelProvider, Streamer, WebSearcher, WebFetcher, Advisor)
+// The capability INTERFACES (ModelProvider, Streamer, WebSearcher, WebFetcher)
 // are intentionally NOT declared here — each consumer declares the structural interface
 // it needs, referencing these common types; an implementation merely satisfies it.
 type StreamHandler struct {

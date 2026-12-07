@@ -16,6 +16,12 @@ type bindingProvider struct {
 	err     error
 }
 
+func (p *bindingProvider) ServingSources(string) []string { return []string{p.binding.Source} }
+
+func (p *bindingProvider) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
+	return p.NewExecutionBinding(model, p.binding.Source)
+}
+
 func (p *bindingProvider) NewExecutionBinding(model, lane string) (wire.ExecutionBinding, error) {
 	if p.err != nil {
 		return wire.ExecutionBinding{}, p.err
@@ -59,12 +65,12 @@ func TestRestoreExecutionBindingChecksAccountAndPreservesSelection(t *testing.T)
 // model again clears it.
 func TestFailedRestoreRefusesUntilReselected(t *testing.T) {
 	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Source: "codex", WireModel: "wire", Destination: "https://example.invalid"}
-	p := &bindingProvider{binding: b, err: errors.New("lane detached")}
+	p := &bindingProvider{binding: b, err: errors.New("source detached")}
 	runner := llm.NewRunner(p)
 	s := New(nil, runner, t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
 	s.SetPin("sol", 0)
 	if err := s.RestoreExecutionBinding(b); err == nil {
-		t.Fatal("restore against a detached lane must fail")
+		t.Fatal("restore against a detached source must fail")
 	}
 	if _, err := runner.Complete(t.Context(), llm.MainLoop, wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}); err == nil {
 		t.Fatal("turn accepted after a failed restore")
@@ -72,6 +78,8 @@ func TestFailedRestoreRefusesUntilReselected(t *testing.T) {
 	if len(p.models) != 0 {
 		t.Fatalf("refused turn reached the provider: %v", p.models)
 	}
+	// The source is attached again and the user selects the model again.
+	p.err = nil
 	s.SetPin("sol", 0)
 	if _, err := runner.Complete(t.Context(), llm.MainLoop, wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}); err != nil {
 		t.Fatalf("after reselecting: %v", err)

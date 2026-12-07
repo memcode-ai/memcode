@@ -30,10 +30,8 @@ package policy
 type Target string
 
 const (
-	// AgentDelegated is the model for delegated work: agent-tool workers,
-	// scouts, plan research. Unset inherits the session's primary pin.
-	AgentDelegated Target = "agent.delegated"
-	// AgentExplore narrows AgentDelegated for read-only explore/scout agents.
+	// AgentExplore governs read-only explore/scout agents (they always serve
+	// the session's own model and source; only their concurrency is policy).
 	AgentExplore Target = "agent.explore"
 	// PlanReview governs the second-model plan critique.
 	PlanReview Target = "plan.review"
@@ -71,22 +69,11 @@ type Field struct {
 	Doc  string   // shown in `/policy` and in the tool description
 }
 
-// Schema declares a target's fields and where it inherits from.
+// Schema declares a target's fields.
 type Schema struct {
 	Target Target
 	Doc    string
 	Fields []Field
-
-	// Parent is the target an unset field falls through to. Inheritance is
-	// DECLARED here, never special-cased in the resolver: agent.explore names
-	// agent.delegated as its parent, and a future agent.research or plan.scout
-	// does the same and needs no resolution code of its own.
-	Parent Target
-
-	// InheritsPrimaryModel ends a model chain at the session's primary pin.
-	// This is how "unset delegated means run everything on the user's own
-	// model" is expressed as schema rather than as a hand-written chain.
-	InheritsPrimaryModel bool
 }
 
 // Field returns a field by name.
@@ -110,51 +97,32 @@ const (
 	ModeAlways = "always"
 )
 
-// modelFields are the two fields every model-bearing target shares. fallback is
-// OPERATIONAL: it is consulted when the chosen model cannot be REACHED, under
-// the same provider/transport semantics the catalog's declared chain already
-// uses. Nothing may consult it because output looked poor or a task looked
-// hard — there is no path from a quality judgment to a model change.
-func modelFields(doc string) []Field {
-	return []Field{
-		{Name: "model", Kind: KindModel, Doc: doc},
-		{Name: "fallback_models", Kind: KindModelList,
-			Doc: "models to try when the chosen one cannot be reached (provider errors only, never because a result looked weak); the catalog's declared chain continues after these"},
-	}
-}
-
 var schemas = map[Target]Schema{
-	AgentDelegated: {
-		Target:               AgentDelegated,
-		Doc:                  "delegated work: sub-agents, scouts, plan research",
-		InheritsPrimaryModel: true,
-		Fields:               modelFields("the model delegated work runs on; unset means your own model"),
-	},
 	AgentExplore: {
 		Target: AgentExplore,
 		Doc:    "read-only explore/scout agents",
-		Parent: AgentDelegated,
-		Fields: append(modelFields("the model explore agents run on; unset inherits delegated work's model"),
-			Field{Name: "concurrency", Kind: KindInt, Min: 1, Max: 32, Def: 6,
-				Doc: "how many explorers may read at once"}),
+		Fields: []Field{
+			{Name: "concurrency", Kind: KindInt, Min: 1, Max: 32, Def: 6,
+				Doc: "how many explorers may read at once"},
+		},
 	},
 	PlanReview: {
 		Target: PlanReview,
 		Doc:    "the second-model plan critique",
-		Parent: AgentDelegated,
-		Fields: append([]Field{
+		Fields: []Field{
 			{Name: "mode", Kind: KindEnum, Enum: []string{ModeOff, ModeOffer, ModeAlways}, Def: ModeOffer,
 				Doc: "off = never review; offer = show it on the approval card; always = review every plan"},
-		}, modelFields("the model that critiques plans")...),
+			{Name: "model", Kind: KindModel, Doc: "the model that critiques plans; unset = choose per plan"},
+		},
 	},
 	PlanAdvisor: {
 		Target: PlanAdvisor,
 		Doc:    "the plan-mode advisor's second opinion",
-		Parent: AgentDelegated,
-		Fields: append([]Field{
+		Fields: []Field{
 			{Name: "mode", Kind: KindEnum, Enum: []string{ModeOff, ModeOffer, ModeAlways}, Def: ModeOffer,
 				Doc: "off = never; offer = show it on the approval card; always = advise on every plan"},
-		}, modelFields("the model that advises on plans")...),
+			{Name: "model", Kind: KindModel, Doc: "the model that advises on plans; unset = choose per plan"},
+		},
 	},
 	StartupModel: {
 		Target: StartupModel,

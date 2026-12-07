@@ -105,8 +105,7 @@ func TestPinServesEveryPurposeIncludingUtility(t *testing.T) {
 // model, not onto an attached subscription's helper, not onto the catalog
 // utility_model. (They used to substitute the vendor's small model.)
 func TestHelperCallsServeThePinnedModel(t *testing.T) {
-	sub := prodInfo(nil)
-	sub.SubVendors = map[string]bool{"anthropic": true}
+	sub := prodInfo([]string{"anthropic"})
 	for _, tc := range []struct {
 		name string
 		pin  string

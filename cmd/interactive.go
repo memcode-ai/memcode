@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
@@ -99,11 +100,24 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 			fmt.Fprintf(os.Stderr, "warning: %v\n", warn)
 		}
 		sess.SetPin(pin, win)
-		sess.SetPolicy(sessionPolicy(cfg.Root, pin))
+		sess.SetPolicy(sessionPolicy(cfg.Root))
 	}
 	if cfg.ExecutionBinding != nil {
 		if err := sess.RestoreExecutionBinding(*cfg.ExecutionBinding); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: saved execution binding is unavailable: %v\n", err)
+			fmt.Fprintf(os.Stderr, "warning: saved model selection is unavailable: %v\n", err)
+		}
+	} else if pin := sess.Pin(); pin != "" {
+		// No saved binding yet: the remembered model binds only when exactly one
+		// connected source can serve it, and that binding is saved so a later
+		// change in connected sources can never silently move it. Several
+		// sources is a choice for /model; signed out binds after /login.
+		if err := sess.SelectExecutionBinding(pin, ""); err == nil {
+			if b, ok := sess.ExecutionBinding(); ok {
+				cfg.ExecutionBinding = &b
+				_ = cfg.Save()
+			}
+		} else if !errors.Is(err, provider.ErrNotLoggedIn) {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 		}
 	}
 	sess.SetServingDefault(cfg.ServingDefault) // cached cheap-lane model → banner/footer show it at once (refreshed by the /models fetch)
@@ -149,13 +163,12 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 }
 
 // sessionPolicy loads the user's behavior policy for this session: the two
-// persisted layers plus the primary pin a model chain ends at. One call at the
-// cmd boundary; every decision point then resolves its own target.
-func sessionPolicy(root, primary string) *policy.Resolver {
+// persisted layers. One call at the cmd boundary; every decision point then
+// resolves its own target.
+func sessionPolicy(root string) *policy.Resolver {
 	return &policy.Resolver{
 		Session:   policy.Set{},
 		Workspace: policy.Load(policy.WorkspacePath(root)),
 		User:      policy.Load(policy.UserPath()),
-		Primary:   primary,
 	}
 }

@@ -2,6 +2,7 @@ package vxui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/memcode-ai/vaxis/ui"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/provider"
 )
@@ -24,74 +26,74 @@ type modelEntry struct {
 	desc     string // one-line description ("1M context · Efficient for routine tasks")
 	group    string // model family/provider group ("Claude", "OpenAI", "Gemini", …)
 	window   int
-	byok     bool // served by a vendor the user brought their own API key for
-	freeText bool // the "type a model id" row (endpoint mode's fallback entry)
+	byok     bool   // served by a vendor the user brought their own API key for
+	source   string // the connected source this row binds to ("" = signed out: pin only)
+	freeText bool   // the "type a model id" row (endpoint mode's fallback entry)
 }
 
-// modelSlash handles the /model command. Endpoint mode routes to the endpoint
-// picker (the endpoint serves exactly the model you name). Hosted: with no arg
-// it opens the flat model picker (every model the gateway offers); with an arg
-// it pins that label directly.
-//
-// There is no Automatic row and no vendor switch. Both were ways of NOT
-// choosing a model, and the pin is the only model concept left.
+// Selector purposes: what a selection in the ONE model selector means. Every
+// purpose produces an execution binding (model + source); only its scope
+// differs — the session's own, or one advisor question / plan review.
+const (
+	pickSession     = ""
+	pickAdvisor     = "advisor"
+	pickPlanAdvisor = "plan-advisor"
+	pickReview      = "review"
+)
+
+// modelSlash handles /model. No arg opens the selector; /model <model>
+// [source] selects directly (the source may be omitted only when one
+// connected source can serve the model).
 func (s *appState) modelSlash(args string) {
 	fields := strings.Fields(args)
-	if len(fields) == 2 {
-		if err := s.w.sess.SelectExecutionBinding(fields[0], fields[1]); err != nil {
-			s.sysln("model selection failed: " + err.Error())
-			return
-		}
-		if binding, ok := s.w.sess.ExplicitBinding(); ok {
-			s.persistModel(func(cfg *config.Config) {
-				cfg.ExecutionBinding = &binding
-				cfg.PinnedModel, cfg.PinnedWindow = binding.Model, binding.Capabilities.ContextWindow
-			})
-		}
-		s.sysln("model → " + fields[0] + " · source " + fields[1])
-		return
-	}
-	if len(fields) > 2 {
+	switch {
+	case len(fields) == 0:
+		s.openModelSelector(pickSession)
+	case len(fields) > 2:
 		s.sysln("usage: /model [model [source]]")
-		return
+	default:
+		source := ""
+		if len(fields) == 2 {
+			source = fields[1]
+		}
+		model := fields[0]
+		if _, onEndpoint := s.w.sess.Endpoint(); !onEndpoint {
+			model = strings.ToLower(model) // hosted labels; endpoint ids are case-significant
+		}
+		s.selectSessionModel(model, source, "", 0)
 	}
-	if ep, ok := s.w.sess.Endpoint(); ok {
-		s.endpointModelSlash(ep, strings.TrimSpace(args))
-		return
-	}
-	arg := strings.ToLower(strings.TrimSpace(args))
-	if arg != "" {
-		s.applyModelChoice(arg, "", 0)
-		return
-	}
-	s.openPinPicker("")
 }
 
-// openPinPicker opens the hosted model picker at once from the cached list
-// (the boot fetch fills it; the embedded catalog stands in before that), then
-// refreshes from the gateway behind the open picker. Opening a menu is not a
-// network round trip, and it never shows the busy "Thinking…" line.
-func (s *appState) openPinPicker(purpose string) {
+// openModelSelector opens the shared selector for purpose at once from the
+// cached model list (the boot fetch fills it; the embedded catalog stands in
+// before that), then refreshes behind the open selector. Each row is one
+// model on one connected source; a model several sources can serve appears
+// once per source.
+func (s *appState) openModelSelector(purpose string) {
 	cur := s.w.sess.Pin()
 	s.SetState(func() { s.modelPickPurpose = purpose })
-	s.openModelPicker(pinEntries(provider.CachedPins()), cur)
+	if ep, ok := s.w.sess.Endpoint(); ok {
+		s.openEndpointSelector(ep, cur, purpose)
+		return
+	}
+	s.openModelPicker(s.selectorEntries(provider.CachedPins(), purpose), cur)
 	go func() {
 		ctx, cancel := context.WithTimeout(s.w.ctx, 10*time.Second)
 		defer cancel()
-		fresh := pinEntries(provider.AvailablePins(ctx))
+		fresh := sortModelEntries(s.selectorEntries(provider.AvailablePins(ctx), purpose))
 		s.rt.Dispatch(func() {
 			if !s.modelPicking || s.modelTyping || s.modelPickPurpose != purpose || sameEntries(fresh, s.modelEntries) {
 				return
 			}
 			s.SetState(func() {
-				// Keep the highlighted row on the same model when the list changes.
-				label := ""
+				// Keep the highlighted row on the same model+source when the list changes.
+				var keep modelEntry
 				if s.modelSel < len(s.modelEntries) {
-					label = s.modelEntries[s.modelSel].label
+					keep = s.modelEntries[s.modelSel]
 				}
 				s.modelEntries, s.modelSel = fresh, 0
 				for i, e := range fresh {
-					if e.label == label {
+					if e.label == keep.label && e.source == keep.source {
 						s.modelSel = i
 					}
 				}
@@ -100,19 +102,34 @@ func (s *appState) openPinPicker(purpose string) {
 	}()
 }
 
-// pinEntries turns the gateway's pinnable models into picker rows, sorted from
-// cheapest to most expensive by uncached input price then output price, with
-// unknown-pricing models placed at the bottom.
-func pinEntries(pins []provider.PinnableModel) []modelEntry {
+// selectorEntries expands the pinnable models into selector rows, one per
+// connected source that can serve each. Signed out, the session selector still
+// lists models (pin only — the binding is made after sign-in), as it does on a
+// provider without bindings; an advisor or review needs a source now, so
+// unservable models are omitted for them.
+func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string) []modelEntry {
+	connected, bindable := s.w.sess.Connected(), s.w.sess.CanBind()
 	entries := make([]modelEntry, 0, len(pins))
 	for _, p := range pins {
 		name := p.Name
 		if name == "" {
 			name = p.Label
 		}
-		entries = append(entries, modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok})
+		base := modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok}
+		sources := s.w.sess.ServingSources(p.Label)
+		if len(sources) == 0 {
+			if purpose == pickSession && (!connected || !bindable) {
+				entries = append(entries, base)
+			}
+			continue
+		}
+		for _, src := range sources {
+			e := base
+			e.source = src
+			entries = append(entries, e)
+		}
 	}
-	return sortModelEntries(entries)
+	return entries
 }
 
 func entryFamily(e modelEntry) string {
@@ -192,23 +209,11 @@ func sameEntries(a, b []modelEntry) bool {
 	return true
 }
 
-// endpointModelSlash is /model against a custom endpoint. There is no
-// vendor switch — the endpoint is the serving authority and
-// the CLI names one concrete model per session. A typed arg pins it verbatim
-// (ids are case-significant); no arg opens the picker on the endpoint's model
-// list — the config-curated allowlist when one is set, else GET {base}/models
-// — plus the free-text row for endpoints that list nothing.
-func (s *appState) endpointModelSlash(ep provider.Endpoint, arg string) {
-	switch strings.ToLower(arg) {
-	case "":
-	case "auto", "automatic":
-		s.sysln("a custom endpoint serves exactly the model you name (/model <id>, or /model to pick)")
-		return
-	default:
-		s.applyEndpointModel(ep, arg)
-		return
-	}
-	cur := s.w.sess.Pin()
+// openEndpointSelector is the selector against a custom endpoint: its model
+// list (the config-curated allowlist when set, else GET {base}/models), every
+// row on the endpoint source, plus the free-text row for endpoints that list
+// nothing.
+func (s *appState) openEndpointSelector(ep provider.Endpoint, cur, purpose string) {
 	s.runAsyncAs("loading models", func(ctx context.Context) string {
 		ids := ep.Models // the user's curated list is authoritative when present
 		if len(ids) == 0 {
@@ -219,9 +224,9 @@ func (s *appState) endpointModelSlash(ep provider.Endpoint, arg string) {
 			// Window as declared for the endpoint, else from the embedded
 			// catalog when the id is known, blank otherwise — never a made-up
 			// number for a local model.
-			entries = append(entries, modelEntry{label: id, name: id, window: ep.LimitsFor(id).ContextWindow})
+			entries = append(entries, modelEntry{label: id, name: id, window: ep.LimitsFor(id).ContextWindow, source: provider.SourceEndpoint})
 		}
-		entries = append(entries, modelEntry{freeText: true})
+		entries = append(entries, modelEntry{freeText: true, source: provider.SourceEndpoint})
 		s.openModelPicker(entries, cur)
 		return ""
 	})
@@ -246,28 +251,6 @@ func (s *appState) openModelPicker(entries []modelEntry, cur string) {
 			s.modelPicking = true
 		})
 	})
-}
-
-// applyEndpointModel pins a concrete endpoint model for the whole session and
-// remembers it per-endpoint in config (endpoints never touch the hosted
-// pinned_model — the two namespaces must not mix). Window as declared for the
-// endpoint or from the embedded catalog when known; the serve teaches it otherwise.
-func (s *appState) applyEndpointModel(ep provider.Endpoint, model string) {
-	win := ep.LimitsFor(model).ContextWindow
-	s.w.sess.SetPin(model, win)
-	binding, explicit := s.w.sess.ExplicitBinding() // kept only when re-picking its model
-	s.persistModel(func(cfg *config.Config) {
-		cfg.ExecutionBinding = nil
-		if explicit {
-			cfg.ExecutionBinding = &binding
-		}
-		cfg.RememberEndpointModel(ep, model)
-	})
-	msg := "model → " + model
-	if w := fmtWindow(win); w != "" {
-		msg += " · " + w + " context"
-	}
-	s.sysln(msg + " · endpoint " + ep.Name)
 }
 
 // resolveEndpointModel is the endpoint-mode boot resolver: when no model is
@@ -296,54 +279,67 @@ func (s *appState) resolveEndpointModel() {
 		if s.w.sess.Pin() != "" {
 			return
 		}
-		s.w.sess.SetPin(model, ep.LimitsFor(model).ContextWindow)
-		s.persistModel(func(cfg *config.Config) {
-			cfg.ExecutionBinding = nil
-			cfg.RememberEndpointModel(ep, model)
-		})
-		s.SetState(func() {})
-		s.sysln("model → " + model + " (first listed by endpoint " + ep.Name + " — change with /model)")
+		s.selectSessionModel(model, provider.SourceEndpoint, "", ep.LimitsFor(model).ContextWindow)
 	})
 }
 
-// applyModelChoice applies a /model selection: any label pins that model for the
-// session, and is persisted so the next session starts on it. window is the pin's
-// context window when known (picker rows carry it; typed args pass 0). display is
-// the picker's friendly name ("Sonnet 5") when the choice came from the picker —
-// empty for a typed arg, so the confirmation echoes back exactly what was typed.
-func (s *appState) applyModelChoice(choice, display string, window int) {
-	if choice == "" || choice == "auto" || choice == "automatic" {
+// selectSessionModel applies a session model selection — from the selector or
+// typed — as the session's execution binding (model + source), and persists
+// it so the next session restores exactly that. Signed out (nothing can bind
+// yet), the model is remembered and binds after /login. window/display come
+// from a selector row; typed args pass 0/"".
+func (s *appState) selectSessionModel(model, source, display string, window int) {
+	if model == "" || model == "auto" || model == "automatic" {
 		// Automatic is gone. Say so plainly rather than silently doing nothing,
 		// because muscle memory and old docs will keep sending people here.
 		s.sysln("Automatic routing was removed — /model picks one model for the session")
 		return
 	}
-	// A concrete model label. A typed pin works even when the picker list
-	// couldn't be fetched; selection validates it for real.
-	s.w.sess.SetPin(choice, window)
-	// Persist to BOTH stores: the workspace remembers what this repo runs on,
-	// and the user level seeds the next NEW repo — "I use Opus" shouldn't have
-	// to be re-said per checkout.
-	binding, bound := s.w.sess.ExplicitBinding() // kept only when re-picking its model
+	ep, onEndpoint := s.w.sess.Endpoint()
+	err := s.w.sess.SelectExecutionBinding(model, source)
+	switch {
+	case err == nil:
+	case (errors.Is(err, provider.ErrNotLoggedIn) || errors.Is(err, runtime.ErrCannotBind)) && source == "" && !onEndpoint,
+		errors.Is(err, runtime.ErrCannotBind) && onEndpoint:
+		s.w.sess.SetPin(model, window) // binds once a source is connected
+	default:
+		s.sysln("model selection failed: " + err.Error())
+		return
+	}
+	b, bound := s.w.sess.ExecutionBinding()
+	if bound && window <= 0 {
+		window = b.Capabilities.ContextWindow
+	}
 	s.persistModel(func(cfg *config.Config) {
+		cfg.ExecutionBinding = nil
 		if bound {
-			cfg.ExecutionBinding = &binding
-		} else {
-			cfg.ExecutionBinding = nil
+			cfg.ExecutionBinding = &b
 		}
-		cfg.PinnedModel, cfg.PinnedWindow = choice, window
+		if onEndpoint {
+			// Endpoint ids never touch the hosted pinned_model — the two
+			// namespaces must not mix.
+			cfg.RememberEndpointModel(ep, model)
+		} else {
+			cfg.PinnedModel, cfg.PinnedWindow = model, window
+		}
 	})
-	config.SaveUserPin(choice, window)
-	// Picker selections carry a friendly name + context window — echo THAT (what the
-	// user actually picked), not the bare gateway label, so the confirmation reads as
-	// well as the picker row did. A typed arg has no display name; echo it verbatim.
+	if !onEndpoint {
+		// The user level seeds the next NEW repo — "I use Opus" shouldn't
+		// have to be re-said per checkout.
+		config.SaveUserPin(model, window)
+	}
 	label := display
 	if label == "" {
-		label = choice
+		label = model
 	}
 	msg := "model → " + label
 	if w := fmtWindow(window); w != "" {
 		msg += " · " + w + " context"
+	}
+	if bound {
+		msg += " · " + b.Source
+	} else {
+		msg += " · binds after sign-in"
 	}
 	s.sysln(msg)
 }
@@ -384,7 +380,7 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 				s.modelPicking = id == "" // empty submit stays in the picker
 			})
 			if id != "" {
-				s.applyPickedModel(id, id, provider.CatalogWindow(id))
+				s.applyPickedModel(modelEntry{label: id, name: id, window: provider.CatalogWindow(id), source: provider.SourceEndpoint})
 			}
 			return ui.EventHandled
 		case "Escape":
@@ -428,46 +424,32 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 				return ui.EventHandled
 			}
 			s.SetState(func() { s.modelPicking = false })
-			if e.label == "" {
-				s.applyModelChoice("auto", "", 0)
-			} else {
-				s.applyPickedModel(e.label, e.name, e.window)
-			}
+			s.applyPickedModel(e)
 		}
 		return ui.EventHandled
 	case "Escape":
-		s.SetState(func() { s.modelPicking = false })
+		// Cancel: nothing is selected and nothing is changed, for any purpose.
+		s.SetState(func() { s.modelPicking = false; s.modelPickPurpose = "" })
 		return ui.EventHandled
 	}
 	return ui.EventIgnored
 }
 
-// applyPickedModel applies a picker selection on the ACTIVE backend: endpoint
-// mode pins + remembers per-endpoint; hosted keeps the existing pin flow.
-func (s *appState) applyPickedModel(label, display string, window int) {
-	// A picker opened FOR a review is answering a different question ("which
-	// model should critique this plan?"), so the selection must not become the
-	// session's model. Consume the purpose either way so a later /model can
-	// never inherit it.
-	if purpose := s.modelPickPurpose; purpose != "" {
-		s.SetState(func() { s.modelPickPurpose = "" })
-		if purpose == "review" {
-			s.planReviewWithModel(label, display)
-			return
-		}
+// applyPickedModel applies a selector row for the purpose it was opened for.
+// The purpose is consumed either way so a later /model never inherits it.
+func (s *appState) applyPickedModel(e modelEntry) {
+	purpose := s.modelPickPurpose
+	s.SetState(func() { s.modelPickPurpose = "" })
+	switch purpose {
+	case pickAdvisor:
+		s.adviseWith(e.label, e.source, s.advisorQuestion)
+	case pickPlanAdvisor:
+		s.planAdviseWith(e.label, e.source)
+	case pickReview:
+		s.planReviewWithModel(e.label, e.source, e.name)
+	default:
+		s.selectSessionModel(e.label, e.source, e.name, e.window)
 	}
-	if ep, ok := s.w.sess.Endpoint(); ok {
-		s.applyEndpointModel(ep, label)
-		return
-	}
-	s.applyModelChoice(label, display, window)
-}
-
-// openModelPickerFor opens the normal model picker for a purpose other than
-// pinning — currently only "review". The rows are identical; only what the
-// selection means differs.
-func (s *appState) openModelPickerFor(purpose string) {
-	s.openPinPicker(purpose)
 }
 
 // modelPickerView renders the flat model picker sorted by price, with aligned
@@ -475,6 +457,12 @@ func (s *appState) openModelPickerFor(purpose string) {
 // the card with the endpoint and swaps to the id-entry stage while typing.
 func (s *appState) modelPickerView() ui.Widget {
 	title := "Select a model"
+	switch s.modelPickPurpose {
+	case pickAdvisor, pickPlanAdvisor:
+		title = "Select the advisor's model"
+	case pickReview:
+		title = "Select the reviewer's model"
+	}
 	if ep, ok := s.w.sess.Endpoint(); ok {
 		title += " — endpoint " + ep.Name
 	}
@@ -505,7 +493,11 @@ func (s *appState) modelPickerView() ui.Widget {
 		ui.RichText{Spans: []ui.TextSpan{{Text: hdr, Style: s.sty.muted}}},
 	)
 	opts := make([]choice, 0, len(s.modelEntries))
-	for _, row := range modelPickerRows(s.modelEntries, s.modelOrig) {
+	origSource := ""
+	if b, ok := s.w.sess.ExecutionBinding(); ok {
+		origSource = b.Source
+	}
+	for _, row := range modelPickerRows(s.modelEntries, s.modelOrig, origSource) {
 		opts = append(opts, choice{label: row})
 	}
 	rows = append(rows, s.optionList(opts, s.modelSel, false)...)
@@ -527,9 +519,33 @@ func fmtPrice(v float64) string {
 	return "$" + s
 }
 
-func modelPickerCols(entries []modelEntry) (nameW, inW, cacheW, outW, winW int) {
+// entryProvider names the provider a row's model belongs to.
+func entryProvider(e modelEntry) string {
+	if e.source == provider.SourceEndpoint {
+		return "endpoint"
+	}
+	if v := catalog.ModelVendor(e.label); v != "" {
+		return v
+	}
+	return e.group
+}
+
+// showsSources reports whether the rows carry sources (always, once any
+// source is connected): the selector then shows Provider and Source columns.
+func showsSources(entries []modelEntry) bool {
+	for _, e := range entries {
+		if e.source != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func modelPickerCols(entries []modelEntry) (nameW, provW, srcW, inW, cacheW, outW, winW int) {
 	rlen := utf8.RuneCountInString
 	nameW = rlen("Model")
+	provW = rlen("Provider")
+	srcW = rlen("Source")
 	inW = rlen("Input")
 	cacheW = rlen("Cache")
 	outW = rlen("Output")
@@ -538,11 +554,15 @@ func modelPickerCols(entries []modelEntry) (nameW, inW, cacheW, outW, winW int) 
 		n := e.name
 		if e.freeText {
 			n = "Type a model id…"
-		} else if e.label == "" {
-			n = "Automatic (recommended)"
 		}
 		if w := rlen(n); w > nameW {
 			nameW = w
+		}
+		if w := rlen(entryProvider(e)); w > provW {
+			provW = w
+		}
+		if w := rlen(e.source); w > srcW {
+			srcW = w
 		}
 		if p, ok := catalog.LookupModelPricing(e.label); ok {
 			if w := rlen(fmtPrice(p.Input)); w > inW {
@@ -560,11 +580,11 @@ func modelPickerCols(entries []modelEntry) (nameW, inW, cacheW, outW, winW int) 
 		}
 	}
 	nameW += 2 // room for " ✔"
-	return nameW, inW, cacheW, outW, winW
+	return nameW, provW, srcW, inW, cacheW, outW, winW
 }
 
 func modelPickerNameWidth(entries []modelEntry) int {
-	nameW, _, _, _, _ := modelPickerCols(entries)
+	nameW, _, _, _, _, _, _ := modelPickerCols(entries)
 	return nameW
 }
 
@@ -583,41 +603,41 @@ func padRightRunes(s string, w int) string {
 }
 
 func modelPickerHeader(entries []modelEntry) string {
-	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
+	nameW, provW, srcW, inW, cacheW, outW, winW := modelPickerCols(entries)
 	// optionList prefixes every row with 2 columns ("  " or "❯ "), so "Model" spans 2+nameW.
-	return padRightRunes("Model", 2+nameW) +
+	h := padRightRunes("Model", 2+nameW)
+	if showsSources(entries) {
+		h += "   " + padRightRunes("Provider", provW) + "   " + padRightRunes("Source", srcW)
+	}
+	return h +
 		"   " + padLeftRunes("Input", inW) +
 		"   " + padLeftRunes("Cache", cacheW) +
 		"   " + padLeftRunes("Output", outW) +
 		"   " + padLeftRunes("Context", winW)
 }
 
-// modelPickerRows lays out the picker rows in aligned columns: friendly name
-// (✔ marks the active choice), Input / Cache / Output prices per MTok, Context
-// window, and a trailing byok tag when served on the user's own API key.
-func modelPickerRows(entries []modelEntry, orig string) []string {
-	const autoName = "Automatic (recommended)"
+// modelPickerRows lays out the selector rows in aligned columns: friendly name
+// (✔ marks the session's model on its bound source), provider and source,
+// Input / Cache / Output prices per MTok, Context window, and a trailing byok
+// tag when served on the user's own API key.
+func modelPickerRows(entries []modelEntry, orig, origSource string) []string {
 	const freeTextName = "Type a model id…"
-	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
+	nameW, provW, srcW, inW, cacheW, outW, winW := modelPickerCols(entries)
+	withSources := showsSources(entries)
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if e.freeText {
 			out = append(out, freeTextName)
 			continue
 		}
-		if e.label == "" {
-			name := autoName
-			if orig == "" {
-				name += " ✔"
-			}
-			out = append(out, name)
-			continue
-		}
 		name := e.name
-		if e.label == orig {
+		if e.label == orig && (origSource == "" || e.source == "" || e.source == origSource) {
 			name += " ✔"
 		}
-		name = padRightRunes(name, nameW)
+		row := padRightRunes(name, nameW)
+		if withSources {
+			row += "   " + padRightRunes(entryProvider(e), provW) + "   " + padRightRunes(e.source, srcW)
+		}
 		inStr, cacheStr, outStr := "-", "-", "-"
 		if p, ok := catalog.LookupModelPricing(e.label); ok {
 			inStr = fmtPrice(p.Input)
@@ -629,8 +649,7 @@ func modelPickerRows(entries []modelEntry, orig string) []string {
 		if w != "" || e.byok {
 			winCell = padLeftRunes(w, winW)
 		}
-		row := name +
-			"   " + padLeftRunes(inStr, inW) +
+		row += "   " + padLeftRunes(inStr, inW) +
 			"   " + padLeftRunes(cacheStr, cacheW) +
 			"   " + padLeftRunes(outStr, outW)
 		if winCell != "" {

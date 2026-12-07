@@ -334,11 +334,17 @@ var roomGuidance = map[string]string{
 	"execute": "The user wants execution, not explanation. Minimize narration, run the direct check, and report only the deltas.",
 }
 
+// advisorDoctrine frames a second opinion the user asked for, on the model
+// and credential source they selected for it.
+const advisorDoctrine = `You are a senior staff engineer acting as a second-opinion advisor on a software project.
+
+Given the situation or plan below, give concise, decisive advice on the single best path forward. Lead with your recommendation in one line. Then: the highest-leverage next step, the biggest risk, and anything the plan is missing or over-building. Be direct and specific; skip preamble and flattery. Prefer a few strong points over an exhaustive list.`
+
 // codeModes is the /v1/code surface: every mode the gateway can compose.
 var codeModes = map[string]bool{"chat": true, "exec": true, "plan": true, "research": true, "cold": true, "scout": true, "reflect": true,
 	"research_reflect": true, "next": true, "recap": true, "extract": true, "overview": true, "synthesize": true, "classify": true, "authorize": true,
 	"compact": true, "plan_intent": true, "followup_intent": true, "plan_followup_intent": true, "turn_intent": true, "apply": true, "review": true,
-	"plan_review": true, "shrinkwrap": true, "distill": true, "adhere": true, "facts": true}
+	"plan_review": true, "shrinkwrap": true, "distill": true, "adhere": true, "facts": true, "advisor": true}
 
 // personalityModes are the human-facing, conversational modes where a chosen personality
 // (a TONE/VOICE preference) applies. Structured or machine-parsed modes — classify,
@@ -513,6 +519,8 @@ nothing relevant, say so in one line.`,
 		base = fmt.Sprintf(planReviewDoctrine, f("root"), f("platform"))
 	case "review":
 		base = reviewDoctrine
+	case "advisor":
+		base = advisorDoctrine
 	case "next":
 		base = nextDoctrine
 	case "recap":

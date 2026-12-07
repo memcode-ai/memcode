@@ -75,6 +75,5 @@ func TestLoopPurposeFlows(t *testing.T) {
 }
 
 // TestScoutModelDefaultsLuna: read-only scouts default to the cheap model (Luna), and
-// TestScoutModelDefaultsLuna is DELETED. Which model a scout runs on is POLICY
-// now (agent.explore, inheriting agent.delegated, inheriting the primary pin),
-// covered by internal/policy's resolution tests and by TestExploreNarrowsDelegated.
+// TestScoutModelDefaultsLuna is DELETED. Scouts serve the session's own
+// execution binding (TestSavedWorkerModelPoliciesDoNotRedirectWorkers).

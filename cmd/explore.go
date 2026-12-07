@@ -40,7 +40,7 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 		if pin, _ := config.ResolvePin(cfg, ""); pin != "" {
 			model = pin
 		}
-		pol := sessionPolicy(cfg.Root, model).Resolve(policy.AgentExplore)
+		pol := sessionPolicy(cfg.Root).Resolve(policy.AgentExplore)
 		return explore.Run(ctx, st, runner, cfg.Root, model, question, pol.Int("concurrency"), userOut())
 	},
 }

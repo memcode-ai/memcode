@@ -17,7 +17,7 @@ var slashCommands = []slashCmd{
 	{"/logout", "sign out of this machine", true},
 	{"/whoami", "show the signed-in memcode account", true},
 	{"/web", "open memcode.ai in your browser", true},
-	{"/advisor", "outside second opinion (Claude Opus)", false},
+	{"/advisor", "second opinion on a model you choose: /advisor [model [source]] [question]", false},
 	{"/next", "highest-value next move", false},
 	{"/recap", "recap this session", false},
 	{"/overview", "what this project is", false},

@@ -5,17 +5,17 @@ import (
 	"testing"
 )
 
-// The ephemeral review override is the ONE remaining way a model other than the
-// session's pin can serve a turn, which makes it the seam through which
-// per-request model switching could grow back. These tests are load-bearing,
-// not ceremony.
+// An operation-scoped binding (an advisor or review the user selected) is the
+// ONE way a model other than the session's can serve a call, which makes it
+// the seam through which per-request model switching could grow back. These
+// tests are load-bearing, not ceremony.
 
-// ForkWithModel serves the named model and leaves the parent's pin alone.
-func TestForkWithModelIsEphemeral(t *testing.T) {
+// ForkWithBinding serves the selected binding and leaves the parent alone.
+func TestForkWithBindingIsEphemeral(t *testing.T) {
 	p := &scriptedProv{}
 	parent := pinnedRunner(p, prodInfo(nil), "sonnet")
 
-	review := parent.ForkWithModel("opus")
+	review := forkBound(t, parent, "opus", "review")
 	if _, err := review.Complete(context.Background(), Review, userReq("critique this")); err != nil {
 		t.Fatal(err)
 	}
@@ -32,6 +32,9 @@ func TestForkWithModelIsEphemeral(t *testing.T) {
 	}
 	if parent.pin != "sonnet" {
 		t.Fatalf("the parent's pin is now %q — an ephemeral override must not persist", parent.pin)
+	}
+	if _, ok := parent.ExecutionBinding(); ok {
+		t.Fatal("the operation binding leaked into the parent")
 	}
 }
 

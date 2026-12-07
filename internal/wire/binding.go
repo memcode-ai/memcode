@@ -10,8 +10,12 @@ import (
 // than modified after selection.
 type ExecutionBinding struct {
 	ContextID string `json:"context_id"`
-	Model     string `json:"model"`
-	Provider  string `json:"provider"`
+	// Scope names what the binding authorizes: "" for the primary session,
+	// or an operation ("advisor", "review") whose binding the user selected
+	// separately for that one operation.
+	Scope    string `json:"scope,omitempty"`
+	Model    string `json:"model"`
+	Provider string `json:"provider"`
 	// Source names the credential source that serves the model: "gateway",
 	// "endpoint", or an attached subscription/key ("claude-sub", "codex",
 	// "ownkey:openai", …).

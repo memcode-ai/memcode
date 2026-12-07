@@ -174,7 +174,7 @@ for local gateway development. Never store keys in .memcode.`,
 				fmt.Fprintf(os.Stderr, "warning: %v\n", warn)
 			}
 			sess.SetPin(pin, win)
-			sess.SetPolicy(sessionPolicy(cfg.Root, pin))
+			sess.SetPolicy(sessionPolicy(cfg.Root))
 			// The header must name the model that will actually serve. It used
 			// to print a config/provider default, which under Automatic was a
 			// guess and is now simply wrong.

@@ -92,13 +92,7 @@ type ModelsInfo struct {
 	Backend          string      // gateway provider mode ("hybrid" in prod)
 	Vendors          []string    // configured strong vendors; [0] is the deployment default
 	Models           []ModelFact // every servable label, catalog order
-	CreditsExhausted bool        // empty wallet → selection must prefer keyed lanes
-
-	// SubVendors is CLIENT-STAMPED (never decoded from the wire): vendors
-	// served by attached subscription lanes, i.e. $0 serving paths that
-	// selection should prefer. Empty on every wire-decoded snapshot, so all
-	// gateway-parity behavior is byte-identical when no subs are attached.
-	SubVendors map[string]bool `json:"-"`
+	CreditsExhausted bool        // empty wallet (reported by doctor)
 }
 
 // Fact returns the servable entry for a label.

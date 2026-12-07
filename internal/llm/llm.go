@@ -37,6 +37,7 @@ const (
 	Learn      Purpose = "learn"      // claim/knowledge extraction
 	Compact    Purpose = "compact"    // context compaction
 	Shrinkwrap Purpose = "shrinkwrap" // one-time MEMCODE.md instruction compression (own concern, not compaction)
+	Advisor    Purpose = "advisor"    // a user-requested second opinion on its own operation-scoped binding
 	Other      Purpose = "other"      // unlabelled — still counted
 )
 
@@ -231,10 +232,9 @@ type Runner struct {
 	session string     // this Session's id — stamped onto every request (the wire `user` field)
 	pin     string     // the session's model (the pin resolver settles it at start)
 	// mu guards the binding state below.
-	mu       sync.Mutex
-	binding  *wire.ExecutionBinding // immutable snapshot for this execution
-	explicit bool                   // binding was selected with an explicit source
-	bindErr  error                  // a persisted binding could not be honored
+	mu      sync.Mutex
+	binding *wire.ExecutionBinding // immutable snapshot for this execution
+	bindErr error                  // a persisted binding could not be honored
 	// retryNotify, when set, is told before each same-model retry (attempt,
 	// cause, wait), so the user sees the model being retried.
 	retryNotify func(attempt int, err error, delay time.Duration)
@@ -263,7 +263,7 @@ func (r *Runner) SetPin(label string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.binding != nil && r.binding.Model != label {
-		r.binding, r.explicit = nil, false
+		r.binding = nil
 	}
 	r.bindErr = nil
 	r.pin = label
@@ -277,7 +277,7 @@ func (r *Runner) SetExecutionBinding(b wire.ExecutionBinding) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	copy := b
-	r.binding, r.explicit, r.bindErr = &copy, true, nil
+	r.binding, r.bindErr = &copy, nil
 	r.pin = b.Model
 	return nil
 }
@@ -289,19 +289,7 @@ func (r *Runner) SetExecutionBinding(b wire.ExecutionBinding) error {
 func (r *Runner) RefuseUntilSelected(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.binding, r.explicit, r.bindErr = nil, false, err
-}
-
-// ResetDerivedBinding drops a binding that was DERIVED from the pin (not
-// explicitly selected with a source), so the next request re-derives it
-// against credentials the user just changed (/login, /logout). Explicit
-// bindings are kept and fail closed if their source no longer matches.
-func (r *Runner) ResetDerivedBinding() {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if !r.explicit {
-		r.binding = nil
-	}
+	r.binding, r.bindErr = nil, err
 }
 
 // ExecutionBinding returns a copy, so callers cannot mutate the runner's binding.
@@ -309,18 +297,6 @@ func (r *Runner) ExecutionBinding() (wire.ExecutionBinding, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.binding == nil {
-		return wire.ExecutionBinding{}, false
-	}
-	return *r.binding, true
-}
-
-// ExplicitBinding returns the binding only when the user selected its source
-// explicitly (/model <model> <source> or a restored selection) — the one kind
-// worth persisting. A binding derived from the pin is re-derived each run.
-func (r *Runner) ExplicitBinding() (wire.ExecutionBinding, bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if r.binding == nil || !r.explicit {
 		return wire.ExecutionBinding{}, false
 	}
 	return *r.binding, true
@@ -367,18 +343,22 @@ func (r *Runner) Binding() (wire.ExecutionBinding, bool, error) {
 	return *b, true, nil
 }
 
-// ForkWithModel returns a fork that serves ONE model the USER named for a
-// one-shot ("review this plan with another model"). It is not an alternate
-// model authority: callers pass only a user-named model, and the fork binds it
-// to its own credential source, explicitly, for its lifetime. The session pin, binding and
-// stores are untouched.
-func (r *Runner) ForkWithModel(label string) *Runner {
-	f := r.Fork()
-	if label != "" && label != f.pin {
-		f.binding, f.explicit, f.bindErr = nil, false, nil
-		f.pin = label
+// ForkWithBinding returns a fork bound to an operation-scoped binding the USER
+// selected for one operation (an advisor question, "review with another
+// model"). It is not a model authority: the binding was chosen explicitly,
+// model AND credential source, and the fork serves exactly it for its
+// lifetime. The parent's pin, binding and stores are untouched.
+func (r *Runner) ForkWithBinding(b wire.ExecutionBinding) (*Runner, error) {
+	if err := b.Validate(); err != nil {
+		return nil, err
 	}
-	return f
+	f := r.Fork()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	copy := b
+	f.binding, f.bindErr = &copy, nil
+	f.pin = b.Model
+	return f, nil
 }
 
 // NewRunner wraps a provider with a fresh ledger. Construct ONE at the top level
@@ -405,7 +385,7 @@ func (r *Runner) Fork() *Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	f := &Runner{prov: r.prov, ledger: r.ledger, sel: r.sel, pin: r.pin, retryNotify: r.retryNotify,
-		explicit: r.explicit, bindErr: r.bindErr}
+		bindErr: r.bindErr}
 	if r.binding != nil {
 		copy := *r.binding // the child serves the parent's exact binding
 		f.binding = &copy
@@ -467,9 +447,6 @@ func (r *Runner) TargetModelWindow(ctx context.Context, p Purpose) (label, vendo
 		return label, vendor, window
 	}
 	info := r.sel.models(ctx)
-	if lz, ok := r.prov.(provider.SourceLister); ok {
-		info = applySourceFacts(info, lz.Sources(), lz.GatewayPresent())
-	}
 	res := resolveHosted(wire.Intent{Purpose: string(p), Pin: r.pin}, wire.Request{}, info)
 	if res.label == "" {
 		res.label = r.pin
@@ -517,9 +494,6 @@ func (r *Runner) prepare(ctx context.Context, p Purpose, req *wire.Request) (res
 		return resolved{}, provider.ModelsInfo{}, false, nil
 	}
 	info := r.sel.models(ctx)
-	if lz, ok := r.prov.(provider.SourceLister); ok {
-		info = applySourceFacts(info, lz.Sources(), lz.GatewayPresent())
-	}
 	it := wire.Intent{Purpose: string(p), Mode: req.Mode, Reasoning: req.Effort, Pin: pin}
 	res := resolveHosted(it, *req, info)
 	if res.err != nil {

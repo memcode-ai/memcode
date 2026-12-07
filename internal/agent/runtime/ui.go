@@ -340,16 +340,11 @@ func (s *Session) SetPin(label string, window int) {
 	}
 }
 
-// SelectExecutionBinding explicitly chooses the model and credential source.
-// A failed selection leaves the current execution unchanged.
+// SelectExecutionBinding is the session's model selection: the model on the
+// named source ("" = the only source that can serve it; several is an error
+// naming them). A failed selection leaves the current execution unchanged.
 func (s *Session) SelectExecutionBinding(model, source string) error {
-	selector, ok := s.prov.(interface {
-		NewExecutionBinding(string, string) (wire.ExecutionBinding, error)
-	})
-	if !ok {
-		return fmt.Errorf("this provider cannot establish an execution binding")
-	}
-	b, err := selector.NewExecutionBinding(model, source)
+	b, err := s.OperationBinding(model, source, "")
 	if err != nil {
 		return err
 	}
@@ -360,15 +355,18 @@ func (s *Session) SelectExecutionBinding(model, source string) error {
 	return nil
 }
 
-// ExecutionBinding returns the current binding snapshot, if one was selected.
+// ExecutionBinding returns the session's binding snapshot, if established.
 func (s *Session) ExecutionBinding() (wire.ExecutionBinding, bool) {
 	return s.runner.ExecutionBinding()
 }
 
-// ExplicitBinding returns the explicitly selected source binding, if any — what
-// /model persists. Bindings derived from the model alone are not persisted.
-func (s *Session) ExplicitBinding() (wire.ExecutionBinding, bool) {
-	return s.runner.ExplicitBinding()
+// ServingSources lists the connected sources that can serve model — the
+// selector's rows. Empty for providers that cannot bind (test fakes).
+func (s *Session) ServingSources(model string) []string {
+	if b, ok := s.prov.(provider.Binder); ok {
+		return b.ServingSources(model)
+	}
+	return nil
 }
 
 // RestoreExecutionBinding validates a persisted selection against the current

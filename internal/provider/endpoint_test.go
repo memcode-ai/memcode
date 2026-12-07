@@ -131,7 +131,7 @@ func TestBackendSelectionMatrix(t *testing.T) {
 
 // TestEndpointSideChannelsAbsent: the gateway-only capabilities fail cleanly
 // (never panic on the missing side client) so callers degrade — webfetch falls
-// back to the local fetch, the advisor prints its unavailable line.
+// back to the local fetch.
 func TestEndpointSideChannelsAbsent(t *testing.T) {
 	clearBackendEnv(t)
 	t.Setenv(EnvEndpointURL, "http://localhost:11434/v1")
@@ -154,9 +154,6 @@ func TestEndpointSideChannelsAbsent(t *testing.T) {
 	}
 	if _, err := l.WebFetch(bctx, "https://example.com"); !errors.Is(err, ErrGatewayOnly) {
 		t.Errorf("bound WebFetch must fail ErrGatewayOnly, got %v", err)
-	}
-	if _, err := l.Advise(ctx, "q", "high"); !errors.Is(err, ErrGatewayOnly) {
-		t.Errorf("Advise must fail ErrGatewayOnly, got %v", err)
 	}
 	// The retry-notify seam must tolerate the missing side client too.
 	l.SetRetryNotify(func(int, error, time.Duration) {})

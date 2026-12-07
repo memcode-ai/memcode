@@ -213,13 +213,7 @@ func (s *appState) runSlash(line string) (quit bool) {
 	case "/compact":
 		s.runAsync(func(ctx context.Context) string { return s.w.sess.Compact(ctx, s.chat) })
 	case "/advisor":
-		// /advisor is a deliberate user action — async like /next /recap /overview /doctor.
-		// The args ARE the question; empty args get the default "advise the best path forward"
-		// prompt (handled inside AskAdvisor). Effort "high" — a second opinion should think hard.
-		s.runAsync(func(ctx context.Context) string {
-			advice, _ := s.w.sess.AskAdvisor(ctx, args, "high")
-			return advice
-		})
+		s.advisorSlash(args)
 	case "/sync":
 		s.openSync()
 	case "/todos": // /todo is a pure alias (slashAliases → /todos), resolved above
@@ -586,9 +580,9 @@ func (s *appState) planOptions() (opts []choice, acts []func()) {
 			// A configured reviewer runs on the model the user named; without
 			// one, they pick per plan.
 			if m := s.planPolicyModel(policy.PlanReview); m != "" {
-				add("Review with "+m, func() { s.planReviewWithModel(m, m) })
+				add("Review with "+m, func() { s.planReviewWithModel(m, "", m) })
 			} else {
-				add("Review with another model", func() { s.openModelPickerFor("review") })
+				add("Review with another model", func() { s.openModelSelector(pickReview) })
 			}
 		}
 		if advisorMode != policy.ModeOff {
@@ -597,48 +591,6 @@ func (s *appState) planOptions() (opts []choice, acts []func()) {
 	}
 	add("Cancel", s.planCancel)
 	return opts, acts
-}
-
-// planAskAdvisor sends the live plan to the external advisor for a second opinion, then
-// re-raises the selector at the "advised" stage. The advice is PROSE — it never enters the turn
-// loop, so the live plan (lastText) is untouched and "Execute plan as is" runs the original.
-func (s *appState) planAskAdvisor() {
-	if s.busy() {
-		s.sysln("busy — wait for the current task to finish")
-		return
-	}
-	plan := strings.TrimSpace(s.w.sess.LastText())
-	if plan == "" {
-		s.sysln("no plan to review yet — propose one first.")
-		return
-	}
-	q := "Review this implementation PLAN (it states its own task under \"Goal\"). Advise whether to " +
-		"proceed, the single biggest risk, and anything missing or over-built. Be decisive.\n\n" +
-		"=== PLAN ===\n" + plan
-	actx := s.beginPlanSideCall()
-	s.sysln("◆ advisor  reviewing the plan…")
-	s.startSpinner()
-	go func() {
-		advice, ok := s.w.sess.AskAdvisor(actx, q, "medium")
-		commitAsk := s.w.sess.CommitGateNeeded(s.w.ctx) // recheck off the UI thread — the tree may have changed
-		s.rt.Dispatch(func() {
-			if s.endPlanSideCall(actx, commitAsk) {
-				return
-			}
-			if !ok {
-				// An error or "unavailable" string is a status, not advice: show it,
-				// and keep the card at its current stage so "Revise plan with the
-				// review" never folds an error message into the plan.
-				s.sysln(strings.TrimSpace(advice))
-				return
-			}
-			s.printBlock(advice)
-			s.SetState(func() {
-				s.planAdvice = advice
-				s.planStage = 1
-			})
-		})
-	}()
 }
 
 // beginPlanSideCall marks the plan card's advisor/review call as a cancellable async op:
@@ -691,9 +643,8 @@ func (s *appState) planPolicyMode(target policy.Target) string {
 // has not named one and should be asked per plan.
 func (s *appState) planPolicyModel(target policy.Target) string {
 	r := s.planPolicyResolved(target)
-	// Only report a model the user actually chose. Inheriting the primary here
-	// would silently turn "review my plan" into "the plan reviews itself".
-	if src := r.Source("model"); src == policy.ScopeInherited || src == policy.ScopeDefault {
+	// Only a model the user actually set; there is no default reviewer.
+	if r.Source("model") == policy.ScopeDefault {
 		return ""
 	}
 	return r.Model("model")
@@ -708,62 +659,6 @@ func (s *appState) planPolicyResolved(target policy.Target) policy.Resolved {
 		return pol.Resolve(target, policy.Override(target, over))
 	}
 	return pol.Resolve(target)
-}
-
-// planReviewWithModel runs ONE critique of the live plan on a model the user
-// named, then re-raises the selector at the "advised" stage so the same
-// "Revise plan with advice" row can fold it in.
-//
-// This replaces the AUTOMATIC cross-model review that used to run on every
-// drafted plan. That existed because Automatic could put planning on a cheap
-// model, making an independent stronger check worth its cost; with the user's
-// own model drafting, the honest replacement is asking, not assuming.
-//
-// The review model is EPHEMERAL: it critiques and disappears. The session pin,
-// the workspace store, and the user store are untouched, the footer keeps
-// showing the session model, and the revision itself runs back on the pin.
-func (s *appState) planReviewWithModel(label, display string) {
-	if s.busy() {
-		s.sysln("busy — wait for the current task to finish")
-		return
-	}
-	plan := strings.TrimSpace(s.w.sess.LastText())
-	if plan == "" {
-		s.sysln("no plan to review yet — propose one first.")
-		return
-	}
-	shown := display
-	if shown == "" {
-		shown = label
-	}
-	pinBefore := s.w.sess.Pin()
-	actx := s.beginPlanSideCall()
-	s.sysln("◆ review  " + shown + " is reading the plan…")
-	s.startSpinner()
-	go func() {
-		review, servedBy := s.w.sess.ReviewPlanWith(actx, plan, label)
-		commitAsk := s.w.sess.CommitGateNeeded(s.w.ctx) // recheck off the UI thread
-		s.rt.Dispatch(func() {
-			interrupted := s.endPlanSideCall(actx, commitAsk)
-			// Belt and braces: an ephemeral override that leaked into the session
-			// pin would be a per-request model switch reappearing by the back
-			// door, so say so loudly rather than let it pass.
-			if now := s.w.sess.Pin(); now != pinBefore {
-				s.sysln("internal: the review changed the session model (" + pinBefore + " → " + now + ") — it must not; please report this")
-			}
-			if interrupted {
-				return // a cancelled review reads as "No issues raised." — never present it
-			}
-			if servedBy != "" && servedBy != shown {
-				s.sysln("  ⎿ reviewed by " + servedBy)
-			}
-			s.printBlock(review)
-			s.SetState(func() {
-				s.planAdvice = review
-				s.planStage = 1
-			})
-		})
-	}()
 }
 
 // planReviseWithAdvice spends a planning turn folding the advisor's review into the plan (the
@@ -825,12 +720,12 @@ func (s *appState) runAlwaysStep(step string) {
 	switch step {
 	case "review":
 		if m := s.planPolicyModel(policy.PlanReview); m != "" {
-			s.planReviewWithModel(m, m)
+			s.planReviewWithModel(m, "", m)
 			return
 		}
 		// always with no model named: fall back to asking, rather than
 		// picking one on the user's behalf.
-		s.openModelPickerFor("review")
+		s.openModelSelector(pickReview)
 	case "advisor":
 		s.planAskAdvisor()
 	}

@@ -202,24 +202,35 @@ func TestEndpointBindingUsesCredentialIdentity(t *testing.T) {
 	}
 }
 
-// The default source for a model is the ONE attached source of its vendor
-// (attaching it was the consent), else the gateway — decided once, at binding
-// time. Two attached sources of one vendor are ambiguous: never list order.
-func TestDefaultBindingUsesTheOneConfiguredSource(t *testing.T) {
+// A model selected without a source binds only when exactly ONE connected
+// source can serve it. Several — a subscription and the gateway, or Codex and
+// Copilot — is a choice the user makes; there is no preference or order.
+func TestDefaultBindingRequiresASingleServingSource(t *testing.T) {
 	claude := sourceFor(t, "anthropic", "claude-sub", "unused", "https://api.anthropic.com", nil)
 	gw := dial("https://gateway.invalid", "memcode_token")
-	l := lazyWith(gw, []credSource{claude})
-	if b, err := l.DefaultExecutionBinding("opus"); err != nil || b.Source != "claude-sub" {
-		t.Fatalf("opus → %+v, %v; want claude-sub", b, err)
+
+	subOnly := lazyWith(nil, []credSource{claude})
+	if b, err := subOnly.DefaultExecutionBinding("opus"); err != nil || b.Source != "claude-sub" {
+		t.Fatalf("opus with only claude-sub → %+v, %v", b, err)
 	}
+	l := lazyWith(gw, []credSource{claude})
 	b, err := l.DefaultExecutionBinding("sol")
 	if err != nil || b.Source != SourceGateway || b.Destination != "https://gateway.invalid" || !strings.HasPrefix(b.Credential, "key:") {
-		t.Fatalf("sol → %+v, %v; want the gateway", b, err)
+		t.Fatalf("sol (gateway only) → %+v, %v; want the gateway", b, err)
+	}
+	var amb *ErrAmbiguousSource
+	if _, err := l.DefaultExecutionBinding("opus"); !errors.As(err, &amb) || len(amb.Choices) != 2 {
+		t.Fatalf("opus on gateway+claude-sub = %v, want ErrAmbiguousSource naming both", err)
+	}
+	if got := l.ServingSources("opus"); len(got) != 2 || got[0] != SourceGateway || got[1] != "claude-sub" {
+		t.Fatalf("ServingSources(opus) = %v", got)
+	}
+	if b, err := l.NewExecutionBinding("opus", "claude-sub"); err != nil || b.Source != "claude-sub" {
+		t.Fatalf("explicit claude-sub = %+v, %v", b, err)
 	}
 	copilot := sourceFor(t, "openai", "copilot", "unused", "https://api.githubcopilot.invalid", nil)
 	codex := sourceFor(t, "openai", "codex", "unused", "https://chatgpt.invalid/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct"})
-	both := lazyWith(gw, []credSource{codex, copilot})
-	var amb *ErrAmbiguousSource
+	both := lazyWith(nil, []credSource{codex, copilot})
 	if _, err := both.DefaultExecutionBinding("sol"); !errors.As(err, &amb) || len(amb.Choices) != 2 {
 		t.Fatalf("codex+copilot default = %v, want ErrAmbiguousSource naming both", err)
 	}

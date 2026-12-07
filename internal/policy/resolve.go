@@ -22,7 +22,6 @@ const (
 	ScopeSession   Scope = "session"   // this session
 	ScopeWorkspace Scope = "workspace" // this repo
 	ScopeUser      Scope = "user"      // everywhere
-	ScopeInherited Scope = "inherited" // a parent target, or the primary pin
 	ScopeDefault   Scope = "default"   // the schema's declared default
 )
 
@@ -137,10 +136,6 @@ type Resolver struct {
 	Session   Set
 	Workspace Set
 	User      Set
-
-	// Primary is the session's primary model pin — where a model chain ends
-	// for a schema that declares InheritsPrimaryModel.
-	Primary string
 }
 
 // Option customises one Resolve call.
@@ -165,10 +160,9 @@ func Override(t Target, fields map[string]any) Option {
 
 // Resolve computes a target's effective policy, field by field.
 //
-// Per field: override -> session -> workspace -> user -> parent target ->
-// primary pin (if the schema ends there) -> the schema default. Per-field
-// rather than per-target means a user-level model and a workspace-level
-// fallback list compose instead of one silently replacing the other.
+// Per field: override -> session -> workspace -> user -> the schema default.
+// Per-field rather than per-target means values set at different layers
+// compose instead of one silently replacing the other.
 func (r *Resolver) Resolve(t Target, opts ...Option) Resolved {
 	var o resolveOpts
 	for _, fn := range opts {
@@ -180,17 +174,12 @@ func (r *Resolver) Resolve(t Target, opts ...Option) Resolved {
 		return out
 	}
 	for _, f := range schema.Fields {
-		out.Values[f.Name] = r.resolveField(t, f, o.override, map[Target]bool{})
+		out.Values[f.Name] = r.resolveField(t, f, o.override)
 	}
 	return out
 }
 
-func (r *Resolver) resolveField(t Target, f Field, override Set, seen map[Target]bool) Value {
-	if seen[t] { // a Parent cycle would otherwise hang; treat it as unset
-		return Value{Raw: f.Def, Source: ScopeDefault}
-	}
-	seen[t] = true
-
+func (r *Resolver) resolveField(t Target, f Field, override Set) Value {
 	for _, layer := range []struct {
 		set   Set
 		scope Scope
@@ -204,25 +193,8 @@ func (r *Resolver) resolveField(t Target, f Field, override Set, seen map[Target
 			return Value{Raw: v, Source: layer.scope}
 		}
 	}
-
-	schema, _ := Lookup(t)
-	// Declared inheritance: fall through to the parent target's same-named
-	// field. This is why a new sub-target needs no resolution code.
-	if schema.Parent != "" {
-		if pf, ok := mustSchema(schema.Parent).Field(f.Name); ok {
-			if v := r.resolveField(schema.Parent, pf, override, seen); !isEmpty(v.Raw) {
-				return Value{Raw: v.Raw, Source: ScopeInherited}
-			}
-		}
-	}
-	// A model chain can end at the session's own model.
-	if schema.InheritsPrimaryModel && f.Kind == KindModel && r.Primary != "" {
-		return Value{Raw: r.Primary, Source: ScopeInherited}
-	}
 	return Value{Raw: f.Def, Source: ScopeDefault}
 }
-
-func mustSchema(t Target) Schema { s, _ := Lookup(t); return s }
 
 func isEmpty(v any) bool {
 	switch x := v.(type) {

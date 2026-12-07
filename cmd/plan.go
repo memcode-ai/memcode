@@ -28,15 +28,14 @@ Requires MEMCODE_API_TOKEN (from the environment or a gitignored .env at the rep
 		}
 		defer st.Close()
 		// The session's model comes from the pin chain like everywhere else;
-		// delegated work (the read-only research loop's explorers) rides the
-		// delegated pin when one is configured.
+		// the read-only research loop's explorers serve the same binding.
 		pin, win := config.ResolvePin(cfg, "")
 		sess := runtime.New(st, runner, cfg.Root, pin, permissions.ModeAsk, userOut())
 		defer sess.CloseSleepInhibitor()
 		sleepMode, _, _ := config.PreventSleep(cfg)
 		sess.SetPreventSleepMode(sleepMode)
 		sess.SetPin(pin, win)
-		sess.SetPolicy(sessionPolicy(cfg.Root, pin))
+		sess.SetPolicy(sessionPolicy(cfg.Root))
 
 		_, err = sess.RunPlan(ctx, strings.Join(args, " "))
 		return err

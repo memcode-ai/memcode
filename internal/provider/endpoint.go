@@ -5,7 +5,7 @@ package provider
 // instead of the memcode gateway. The endpoint serves TURNS on the same compat
 // transport the gateway path uses (sdk providers/compat — no
 // memcode extensions, no routing headers, no auth header unless a key is set);
-// the gateway-only side channels (websearch/webfetch/advisor), BYOK, artifacts
+// the gateway-only side channels (websearch/webfetch), BYOK, artifacts
 // and websites are simply absent. Backend selection lives in NewFromEnv /
 // NewFromEnvLazy: memcode token → hosted; else configured endpoint → local;
 // else signed out.
@@ -186,7 +186,7 @@ func EndpointName(base string) string {
 var ErrNoEndpointModel = errors.New("no model selected for this endpoint — pick one with /model, or set MEMCODE_ENDPOINT_MODEL")
 
 // ErrGatewayOnly is returned by the side-channel capabilities (websearch /
-// webfetch / advisor) in endpoint mode: they are memcode gateway services with
+// webfetch) in endpoint mode: they are memcode gateway services with
 // no compat equivalent. Callers already degrade on error (webfetch falls back
 // to the local fetch; the web_search tool def isn't advertised off-gateway).
 var ErrGatewayOnly = errors.New("not available on a custom endpoint — this needs the memcode gateway (run /login)")

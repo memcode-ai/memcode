@@ -152,13 +152,6 @@ func (c *conn) sideModel(ctx context.Context, capability string) (string, error)
 	return b.Model, nil
 }
 
-func (c *conn) Advise(ctx context.Context, question, effort string) (string, error) {
-	if c.side == nil {
-		return "", ErrGatewayOnly
-	}
-	return c.side.Advise(ctx, question, effort)
-}
-
 // Endpoint reports the arbitrary endpoint this conn dials, ok=false for the
 // hosted gateway.
 func (c *conn) Endpoint() (Endpoint, bool) {
@@ -184,7 +177,6 @@ var (
 	_ Streamer      = (*conn)(nil)
 	_ WebSearcher   = (*conn)(nil)
 	_ WebFetcher    = (*conn)(nil)
-	_ Advisor       = (*conn)(nil)
 	_ retryNotifier = (*conn)(nil)
 	_ Endpointer    = (*conn)(nil)
 

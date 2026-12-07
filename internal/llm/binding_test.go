@@ -44,11 +44,17 @@ func TestExecutionBindingForkIsCopiedAndOnlyExplicitSelectionReplacesIt(t *testi
 	if original, _ := r.ExecutionBinding(); original.Account != "account" {
 		t.Fatal("binding was mutable through returned value")
 	}
-	// A user-named one-shot model (plan review) is its own explicit selection:
-	// the fork drops the inherited binding and binds its model on first use.
-	modelFork := r.ForkWithModel("other")
-	if _, ok := modelFork.ExecutionBinding(); ok || modelFork.pin != "other" {
-		t.Fatal("user-named fork model must not ride the parent's binding")
+	// An operation the user bound separately (plan review) rides its own
+	// binding, never the parent's — and the parent keeps its own.
+	opFork, err := r.ForkWithBinding(wire.ExecutionBinding{ContextID: "op", Scope: "review", Model: "other", Provider: "p", Source: "gateway", WireModel: "other", Destination: "https://example.invalid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := opFork.ExecutionBinding(); !ok || got.Model != "other" || got.Scope != "review" || opFork.pin != "other" {
+		t.Fatalf("operation fork binding = %+v", got)
+	}
+	if _, err := r.ForkWithBinding(wire.ExecutionBinding{Model: "incomplete"}); err == nil {
+		t.Fatal("an incomplete operation binding was accepted")
 	}
 	// Re-selecting the bound model keeps the binding; selecting another model
 	// is explicit and replaces it — on the fork only.
@@ -79,6 +85,8 @@ type binderProv struct {
 func (p *binderProv) NewExecutionBinding(model, source string) (wire.ExecutionBinding, error) {
 	return wire.ExecutionBinding{}, fmt.Errorf("not used")
 }
+
+func (p *binderProv) ServingSources(string) []string { return []string{"claude-sub"} }
 
 func (p *binderProv) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
 	p.derived++

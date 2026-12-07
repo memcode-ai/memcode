@@ -27,10 +27,11 @@ const (
 type Binder interface {
 	// NewExecutionBinding binds a model to an explicitly named credential source.
 	NewExecutionBinding(model, source string) (wire.ExecutionBinding, error)
-	// DefaultExecutionBinding binds a model to the ONE credential source
-	// configured to serve it, and fails when that is ambiguous. The result is
-	// then immutable for the execution.
+	// DefaultExecutionBinding binds a model selected without a source, which
+	// is only possible when exactly one connected source can serve it.
 	DefaultExecutionBinding(model string) (wire.ExecutionBinding, error)
+	// ServingSources lists the sources that can serve model (selector rows).
+	ServingSources(model string) []string
 }
 
 // ErrMissingBinding distinguishes a connected but unbound inference request
@@ -67,9 +68,9 @@ type target struct {
 	cs           *credSource // nil for the base connection
 }
 
-func (t target) binding(contextID, model string) wire.ExecutionBinding {
+func (t target) binding(contextID, model, scope string) wire.ExecutionBinding {
 	return wire.ExecutionBinding{
-		ContextID: contextID, Model: model, Provider: t.provider, Source: t.source,
+		ContextID: contextID, Scope: scope, Model: model, Provider: t.provider, Source: t.source,
 		Account: t.account, Credential: t.credential, WireModel: t.wireModel,
 		Destination: t.destination, Capabilities: t.capabilities,
 	}
@@ -154,8 +155,8 @@ func (l *Lazy) resolveTarget(model, sourceName string) (target, error) {
 	return target{}, fmt.Errorf("credential source %q is not attached; attach it with `memcode auth` or choose another with /model <model> <source>", sourceName)
 }
 
-// ErrAmbiguousSource: more than one attached credential serves the model, and
-// nothing explicit says which. The binding is never chosen by list order.
+// ErrAmbiguousSource: more than one connected source can serve the model and
+// the user has not chosen one. Nothing chooses on their behalf.
 type ErrAmbiguousSource struct {
 	Model   string
 	Choices []string
@@ -166,33 +167,44 @@ func (e *ErrAmbiguousSource) Error() string {
 		e.Model, strings.Join(e.Choices, " or "), e.Model)
 }
 
-// defaultSource names the ONE credential source configured to serve model.
-// Attaching a subscription or exporting a key is the user's explicit consent
-// that its vendor's models serve on it ("its models now serve on it"), so a
-// single attached source of the model's vendor is the answer; several are
-// ambiguous and refused. With none, the base connection (the gateway or the
-// configured endpoint) serves.
-func (l *Lazy) defaultSource(model string) (string, error) {
-	vendor := catalog.ModelVendor(model)
-	var matches []string
-	for _, cs := range l.sourceSet() {
-		if vendor != "" && cs.vendor == vendor {
-			matches = append(matches, cs.name())
+// ServingSources lists every connected source that can serve model: the
+// gateway (any catalog model), a configured endpoint (its own model
+// namespace), and each attached subscription/key of the model's vendor. It is
+// the single source of truth for both the model selector's rows and the
+// default binding — there is no preference among them.
+func (l *Lazy) ServingSources(model string) []string {
+	var out []string
+	if base := l.c.Load(); base != nil {
+		if base.ep != nil {
+			out = append(out, SourceEndpoint)
+		} else if _, ok := catalog.LookupModel(model); ok {
+			out = append(out, SourceGateway)
 		}
 	}
-	switch {
-	case len(matches) == 1:
-		return matches[0], nil
-	case len(matches) > 1:
-		return "", &ErrAmbiguousSource{Model: model, Choices: matches}
+	vendor := catalog.ModelVendor(model)
+	for _, cs := range l.sourceSet() {
+		if vendor != "" && cs.vendor == vendor {
+			out = append(out, cs.name())
+		}
 	}
-	if base := l.c.Load(); base != nil {
-		return base.sourceName(), nil
+	return out
+}
+
+// defaultSource is the source for a model selected WITHOUT naming one: only
+// when exactly one connected source can serve it. Several is a choice the user
+// makes in the selector — never an ordering or preference rule.
+func (l *Lazy) defaultSource(model string) (string, error) {
+	switch c := l.ServingSources(model); len(c) {
+	case 1:
+		return c[0], nil
+	case 0:
+		if !l.Connected() {
+			return "", ErrNotLoggedIn
+		}
+		return "", &ErrNoCredential{Model: model, Vendor: catalog.ModelVendor(model), Attached: l.Sources()}
+	default:
+		return "", &ErrAmbiguousSource{Model: model, Choices: c}
 	}
-	if len(l.sourceSet()) == 0 {
-		return "", ErrNotLoggedIn
-	}
-	return "", &ErrNoCredential{Model: model, Vendor: vendor, Attached: l.Sources()}
 }
 
 func newBinding(t target, model string) (wire.ExecutionBinding, error) {
@@ -206,7 +218,7 @@ func newBinding(t target, model string) (wire.ExecutionBinding, error) {
 	if _, err := rand.Read(id[:]); err != nil {
 		return wire.ExecutionBinding{}, fmt.Errorf("creating execution context: %w", err)
 	}
-	b := t.binding(hex.EncodeToString(id[:]), model)
+	b := t.binding(hex.EncodeToString(id[:]), model, "")
 	return b, b.Validate()
 }
 
@@ -224,8 +236,8 @@ func (l *Lazy) NewExecutionBinding(model, sourceName string) (wire.ExecutionBind
 	return newBinding(t, model)
 }
 
-// DefaultExecutionBinding binds model to the one credential source configured
-// to serve it (defaultSource).
+// DefaultExecutionBinding binds model to the one source that can serve it
+// (defaultSource); several is ErrAmbiguousSource.
 func (l *Lazy) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
@@ -250,7 +262,7 @@ func checkBound(r wire.Request, t target) (wire.Request, error) {
 	if r.Pin != b.Model || (r.Model != "" && r.Model != b.WireModel) {
 		return r, fmt.Errorf("request does not match execution binding (model %s on %s); select again with /model", b.Model, b.Source)
 	}
-	if now := t.binding(b.ContextID, b.Model); now != b {
+	if now := t.binding(b.ContextID, b.Model, b.Scope); now != b {
 		return r, fmt.Errorf("credential source %q no longer matches the execution binding (credential, account, destination or model changed); select again with /model", b.Source)
 	}
 	r.Pin = b.WireModel
@@ -296,6 +308,9 @@ func (c *conn) NewExecutionBinding(model, sourceName string) (wire.ExecutionBind
 	}
 	return newBinding(t, model)
 }
+
+// ServingSources is the single source of a plain connection.
+func (c *conn) ServingSources(string) []string { return []string{c.sourceName()} }
 
 // DefaultExecutionBinding binds a model to this connection.
 func (c *conn) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
@@ -369,7 +384,7 @@ func (l *Lazy) boundSide(b wire.ExecutionBinding, capability string) (nativeWeb,
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("bound credential source unavailable: %w", err)
 	}
-	if now := t.binding(b.ContextID, b.Model); now != b {
+	if now := t.binding(b.ContextID, b.Model, b.Scope); now != b {
 		return nil, nil, "", fmt.Errorf("credential source %q no longer matches the execution binding; select again with /model", b.Source)
 	}
 	if t.cs != nil {

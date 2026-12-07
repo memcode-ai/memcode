@@ -41,7 +41,7 @@ func policySession(t *testing.T, prov *recordingProv) *Session {
 	root := t.TempDir()
 	s := newSess(st, prov, root, "opus", permissions.ModeAuto, io.Discard)
 	s.SetPin("opus", 1_000_000)
-	s.SetPolicy(&policy.Resolver{Session: policy.Set{}, Workspace: policy.Set{}, User: policy.Set{}, Primary: "opus"})
+	s.SetPolicy(&policy.Resolver{Session: policy.Set{}, Workspace: policy.Set{}, User: policy.Set{}})
 	return s
 }
 
@@ -67,7 +67,7 @@ func TestWorkersInheritPrimaryByDefault(t *testing.T) {
 func TestSavedWorkerModelPoliciesDoNotRedirectWorkers(t *testing.T) {
 	prov := &recordingProv{}
 	s := policySession(t, prov)
-	s.policy.Workspace.Put(policy.AgentDelegated, "model", "sonnet")
+	s.policy.Workspace.Put(policy.Target("agent.delegated"), "model", "sonnet") // retired settings left in an old file
 	s.policy.Workspace.Put(policy.AgentExplore, "model", "haiku")
 
 	for _, spec := range []AgentSpec{
@@ -101,7 +101,7 @@ func TestExploreUsesCodexPinDespiteSavedWorkerPolicy(t *testing.T) {
 	prov := &codexRecordingProv{}
 	s := newSess(nil, prov, t.TempDir(), "gpt-6.2-sol", permissions.ModeAuto, io.Discard)
 	s.SetPin("gpt-6.2-sol", 1_000_000)
-	s.SetPolicy(&policy.Resolver{Workspace: policy.Set{}, Primary: "gpt-6.2-sol"})
+	s.SetPolicy(&policy.Resolver{Workspace: policy.Set{}})
 	s.policy.Workspace.Put(policy.AgentExplore, "model", "gemini-pro")
 	if _, err := s.spawnAgent(context.Background(), AgentSpec{Task: "scout", ReadOnly: true, Purpose: llm.Explore}); err != nil {
 		t.Fatal(err)
@@ -141,15 +141,15 @@ func TestPolicyToolSetsAndPersists(t *testing.T) {
 	s := policySession(t, prov)
 
 	res := s.policyTool(context.Background(), json.RawMessage(
-		`{"action":"set","target":"agent.explore","fields":{"model":"haiku"},"scope":"workspace"}`))
+		`{"action":"set","target":"plan.review","fields":{"model":"haiku"},"scope":"workspace"}`))
 	if res.isError {
 		t.Fatalf("set failed: %s", resText(res))
 	}
-	if got := s.policy.Resolve(policy.AgentExplore).Model("model"); got != "haiku" {
-		t.Fatalf("resolved explore model = %q, want haiku", got)
+	if got := s.policy.Resolve(policy.PlanReview).Model("model"); got != "haiku" {
+		t.Fatalf("resolved review model = %q, want haiku", got)
 	}
 	// It reached the workspace file, so the next session sees it.
-	if got := policy.Load(policy.WorkspacePath(s.root))[policy.AgentExplore]["model"]; got != "haiku" {
+	if got := policy.Load(policy.WorkspacePath(s.root))[policy.PlanReview]["model"]; got != "haiku" {
 		t.Fatalf("workspace file = %v, want haiku", got)
 	}
 	// The user's own model is untouched.
@@ -157,14 +157,14 @@ func TestPolicyToolSetsAndPersists(t *testing.T) {
 		t.Fatalf("primary pin = %q — policy must never change the model the user talks to", s.Pin())
 	}
 
-	// Unset restores the inherited default.
+	// Unset restores the default: no reviewer model (chosen per plan).
 	res = s.policyTool(context.Background(), json.RawMessage(
-		`{"action":"unset","target":"agent.explore","scope":"workspace"}`))
+		`{"action":"unset","target":"plan.review","scope":"workspace"}`))
 	if res.isError {
 		t.Fatalf("unset failed: %s", resText(res))
 	}
-	if got := s.policy.Resolve(policy.AgentExplore).Model("model"); got != "opus" {
-		t.Fatalf("after unset explore = %q, want the inherited primary opus", got)
+	if got := s.policy.Resolve(policy.PlanReview).Model("model"); got != "" {
+		t.Fatalf("after unset review model = %q, want none", got)
 	}
 }
 
@@ -174,24 +174,25 @@ func TestPolicyToolRefusesBadInput(t *testing.T) {
 	prov := &recordingProv{}
 	s := policySession(t, prov)
 	for _, in := range []string{
-		`{"action":"set","target":"agent.explore","fields":{"model":"not-a-model"}}`,
+		`{"action":"set","target":"plan.review","fields":{"model":"not-a-model"}}`,
+		`{"action":"set","target":"agent.explore","fields":{"model":"haiku"}}`, // retired: workers serve the session binding
 		`{"action":"set","target":"nope.nope","fields":{"model":"haiku"}}`,
 		`{"action":"set","target":"plan.review","fields":{"mode":"sometimes"}}`,
 		`{"action":"set","target":"agent.explore","fields":{}}`,
-		`{"action":"set","target":"agent.explore","fields":{"model":"haiku"},"scope":"galaxy"}`,
+		`{"action":"set","target":"plan.review","fields":{"model":"haiku"},"scope":"galaxy"}`,
 		`{"action":"frobnicate"}`,
 	} {
 		if res := s.policyTool(context.Background(), json.RawMessage(in)); !res.isError {
 			t.Errorf("%s should be refused, got %q", in, resText(res))
 		}
 	}
-	if got := s.policy.Resolve(policy.AgentExplore).Model("model"); got != "opus" {
+	if got := s.policy.Resolve(policy.PlanReview).Model("model"); got != "" {
 		t.Fatalf("a refused call changed policy to %q", got)
 	}
 	// A partially-valid set applies nothing.
 	s.policyTool(context.Background(), json.RawMessage(
-		`{"action":"set","target":"agent.explore","fields":{"model":"haiku","concurrency":999}}`))
-	if got := s.policy.Resolve(policy.AgentExplore).Model("model"); got != "opus" {
+		`{"action":"set","target":"plan.review","fields":{"model":"haiku","mode":"sometimes"}}`))
+	if got := s.policy.Resolve(policy.PlanReview).Model("model"); got != "" {
 		t.Fatalf("a partially-invalid set applied %q — it must apply nothing", got)
 	}
 }

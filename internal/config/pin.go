@@ -177,7 +177,6 @@ func ResolvePinSeeded(cfg *Config, override string) (label string, window int, w
 	return seed, w, warn
 }
 
-// The DELEGATED pin lived here briefly and moved to internal/policy as the
-// target agent.delegated. It was never released, so there is no compatibility
-// layer: a model chain that ends at the primary pin is now expressed as schema
-// (Schema.InheritsPrimaryModel) rather than as a second hand-written chain.
+// The DELEGATED pin lived here briefly, then as the policy target
+// agent.delegated. Both are gone: every worker serves the session's own
+// execution binding.

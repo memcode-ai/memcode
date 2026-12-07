@@ -82,6 +82,8 @@ func (p *boundProvider) NewExecutionBinding(model, source string) (wire.Executio
 		WireModel: model, Destination: "https://example.invalid"}, nil
 }
 
+func (p *boundProvider) ServingSources(string) []string { return []string{p.source} }
+
 func (p *boundProvider) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
 	src := p.source
 	if src == "" {

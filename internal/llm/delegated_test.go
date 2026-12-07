@@ -8,17 +8,13 @@ import (
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// (2) An explicit delegated preference is used by EVERY delegated worker, and
-// (6) nothing can vary the model per invocation.
-//
-// spawnAgent lives in the runtime package, so what is provable here is the seam
-// it uses: a fork carrying the delegated pin serves that model for every call,
-// and the parent keeps serving the primary. The runtime test asserts that
-// spawnAgent actually reaches for this seam.
-func TestDelegatedForkServesEveryCallAndLeavesPrimaryAlone(t *testing.T) {
+// A fork on an operation-scoped binding serves that binding for EVERY call,
+// and nothing can vary the model per invocation; the parent keeps serving the
+// session's model.
+func TestBoundForkServesEveryCallAndLeavesPrimaryAlone(t *testing.T) {
 	p := &scriptedProv{}
 	parent := pinnedRunner(p, prodInfo(nil), "opus")
-	delegated := parent.ForkWithModel("haiku")
+	delegated := forkBound(t, parent, "haiku", "advisor")
 
 	// Several delegated calls, of different purposes: all one model.
 	for _, purpose := range []Purpose{Agent, Explore, MainLoop} {
@@ -44,16 +40,15 @@ func TestDelegatedForkServesEveryCallAndLeavesPrimaryAlone(t *testing.T) {
 	}
 }
 
-// (7) A delegated worker's capability gaps and provider failures follow exactly
-// the same rules as anyone else's: refuse on a capability gap, and retry the
-// same model on a provider error. A delegated pin is a pin — it buys no special
-// routing.
-func TestDelegatedWorkerKeepsNormalFailureSemantics(t *testing.T) {
+// A bound fork's capability gaps and provider failures follow exactly the same
+// rules as anyone else's: refuse on a capability gap, and retry the same model
+// on a provider error. It buys no special routing.
+func TestBoundForkKeepsNormalFailureSemantics(t *testing.T) {
 	// Capability gap: refuse, touch no provider, name the fix.
 	p := &scriptedProv{}
 	req := userReq("look")
 	req.Messages[0].Blocks = append(req.Messages[0].Blocks, wire.ImageBlock("image/png", []byte{1}))
-	worker := pinnedRunner(p, prodInfo(nil), "opus").ForkWithModel("glm-5p2")
+	worker := forkBound(t, pinnedRunner(p, prodInfo(nil), "opus"), "glm-5p2", "review")
 	_, err := worker.Complete(context.Background(), Agent, req)
 	if err == nil {
 		t.Fatal("a vision-less delegated pin must refuse an image turn")
@@ -63,8 +58,8 @@ func TestDelegatedWorkerKeepsNormalFailureSemantics(t *testing.T) {
 	}
 
 	// Provider failure: the same model is retried, and nothing else is tried.
-	p2 := &scriptedProv{failOnce: map[string]error{"glm-5p2": errors.New("lane http 500: boom")}}
-	worker2 := pinnedRunner(p2, prodInfo(nil), "opus").ForkWithModel("glm-5p2")
+	p2 := &scriptedProv{failOnce: map[string]error{"glm-5p2": errors.New("http 500: boom")}}
+	worker2 := forkBound(t, pinnedRunner(p2, prodInfo(nil), "opus"), "glm-5p2", "review")
 	if _, err := worker2.Complete(context.Background(), Agent, userReq("work")); err != nil {
 		t.Fatalf("a retry of the same model must rescue a delegated worker too: %v", err)
 	}

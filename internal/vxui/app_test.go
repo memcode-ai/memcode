@@ -473,17 +473,31 @@ func TestMultipleImagesCollapse(t *testing.T) {
 	}
 }
 
-// fakeProvider returns a fixed turn so a session can be constructed without a gateway.
+// fakeProvider returns a fixed turn so a session can be constructed without a
+// gateway. It binds any model to one fake "gateway" source, and answers an
+// advisor call (purpose "advisor") with a fixed advice string.
 type fakeProvider struct{}
 
-func (fakeProvider) Complete(_ context.Context, _ wire.Request) (wire.Response, error) {
+func (fakeProvider) Complete(_ context.Context, r wire.Request) (wire.Response, error) {
+	if r.Purpose == "advisor" {
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "ADVISORTOKEN"}}}, nil
+	}
 	return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "ACKTOKEN"}}}, nil
 }
 
-// Advise satisfies provider.Advisor so /advisor dispatches through AskAdvisor in tests
-// (production uses the real gateway client). Returns a fixed advice string.
-func (fakeProvider) Advise(_ context.Context, _ string, _ string) (string, error) {
-	return "ADVISORTOKEN", nil
+func (fakeProvider) NewExecutionBinding(model, source string) (wire.ExecutionBinding, error) {
+	return fakeBinding(model, source), nil
+}
+
+func (fakeProvider) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
+	return fakeBinding(model, "gateway"), nil
+}
+
+func (fakeProvider) ServingSources(string) []string { return []string{"gateway"} }
+
+func fakeBinding(model, source string) wire.ExecutionBinding {
+	return wire.ExecutionBinding{ContextID: "fake-" + model + "-" + source, Model: model, Provider: "fake",
+		Source: source, WireModel: model, Destination: "https://fake.invalid"}
 }
 
 func newTestSession(t *testing.T) *runtime.Session {
@@ -574,14 +588,14 @@ func typeSlash(runner *ui.Runner, cmd string, now time.Time) {
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, now)
 }
 
-// TestSlashAdvisorDispatches: /advisor runs AskAdvisor through the (fake) provider and the
-// advice reaches scrollback. Locks the async dispatch wiring — the old stub printed "isn't
-// ported yet".
+// TestSlashAdvisorDispatches: /advisor <model> runs AskAdvisor on that model's own
+// binding through the (fake) provider and the advice reaches scrollback. Locks
+// the async dispatch wiring — the old stub printed "isn't ported yet".
 func TestSlashAdvisorDispatches(t *testing.T) {
 	sess, be, runner := newRecRunner(t)
 	_ = sess
 	now := time.Now()
-	typeSlash(runner, "/advisor how should I test this?", now)
+	typeSlash(runner, "/advisor sonnet how should I test this?", now)
 
 	// /advisor is async (runAsync) — drain dispatched closures until the advice lands.
 	for i := 0; i < 80 && !strings.Contains(be.recorded(), "ADVISORTOKEN"); i++ {

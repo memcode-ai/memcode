@@ -16,32 +16,43 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/llm"
+	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/theme"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// advisorProvider answers turns with a plan and serves Advise per mode: "block" waits
-// for ctx (a hung gateway), "fail" returns an error.
+// advisorProvider answers turns with a plan and serves the advisor (purpose
+// "advisor") per mode: "block" waits for ctx (a hung provider), "fail"
+// returns an error.
 type advisorProvider struct {
 	mode   string
 	advise atomic.Int32
 }
 
-func (p *advisorProvider) Complete(_ context.Context, _ wire.Request) (wire.Response, error) {
+func (p *advisorProvider) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
+	if r.Purpose == "advisor" {
+		p.advise.Add(1)
+		if p.mode == "block" {
+			<-ctx.Done()
+			return wire.Response{}, ctx.Err()
+		}
+		return wire.Response{}, errors.New("provider exploded")
+	}
 	return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "PLANTEXT step one"}}}, nil
 }
 
-func (p *advisorProvider) Advise(ctx context.Context, _, _ string) (string, error) {
-	p.advise.Add(1)
-	if p.mode == "block" {
-		<-ctx.Done()
-		return "", ctx.Err()
-	}
-	return "", errors.New("gateway exploded")
+func (p *advisorProvider) NewExecutionBinding(model, source string) (wire.ExecutionBinding, error) {
+	return fakeBinding(model, source), nil
 }
 
-func newPlanRunner(t *testing.T, prov *advisorProvider) (*appState, *recBackend, *ui.Runner) {
+func (p *advisorProvider) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
+	return fakeBinding(model, "gateway"), nil
+}
+
+func (p *advisorProvider) ServingSources(string) []string { return []string{"gateway"} }
+
+func newPlanRunner(t *testing.T, prov provider.ModelProvider) (*appState, *recBackend, *ui.Runner) {
 	t.Helper()
 	theme.Set("aurora")
 	db, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))
@@ -83,7 +94,7 @@ func pumpUntil(t *testing.T, be *recBackend, runner *ui.Runner, cond func() bool
 func TestPlanAdvisorCtrlCInterrupts(t *testing.T) {
 	prov := &advisorProvider{mode: "block"}
 	st, be, runner := newPlanRunner(t, prov)
-	st.planAskAdvisor()
+	st.planAdviseWith("fake-model", "")
 	if st.asyncCancel == nil || !st.busy() {
 		t.Fatal("advisor call must be a cancellable async op")
 	}
@@ -102,9 +113,9 @@ func TestPlanAdvisorCtrlCInterrupts(t *testing.T) {
 func TestPlanAdvisorErrorIsNotAdvice(t *testing.T) {
 	prov := &advisorProvider{mode: "fail"}
 	st, be, runner := newPlanRunner(t, prov)
-	st.planAskAdvisor()
+	st.planAdviseWith("fake-model", "")
 	pumpUntil(t, be, runner, func() bool { return !st.busy() })
-	if !strings.Contains(be.recorded(), "gateway exploded") {
+	if !strings.Contains(be.recorded(), "provider exploded") {
 		t.Fatalf("advisor error not shown.\nrecorded=%q", be.recorded())
 	}
 	if st.planAdvice != "" || st.planStage != 0 {
@@ -117,7 +128,7 @@ func TestPlanAdvisorErrorIsNotAdvice(t *testing.T) {
 func TestStartSpinnerSingleInstance(t *testing.T) {
 	prov := &advisorProvider{mode: "block"}
 	st, be, runner := newPlanRunner(t, prov)
-	st.planAskAdvisor() // busy + startSpinner
+	st.planAdviseWith("fake-model", "") // busy + startSpinner
 	if !spinnerRunning(st) {
 		t.Fatal("spinner not running while busy")
 	}

@@ -15,7 +15,7 @@ import (
 func TestModelPickerOpensWithoutBusy(t *testing.T) {
 	st, _, be, runner := newRecRunnerCapture(t)
 	now := time.Now()
-	st.openPinPicker("")
+	st.openModelSelector(pickSession)
 	be.drain()
 	_ = runner.HandleFrame(now)
 	if !st.modelPicking {

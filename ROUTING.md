@@ -46,48 +46,52 @@ resolved at call time.
 
 Everything: the main loop, plan drafting, classifiers, shrinkwrap, compaction, delegated
 workers, scouts, and model-backed web search/fetch. `/model` changes it mid-session.
-Saved `agent.delegated` / `agent.explore` model policies no longer redirect workers;
-`agent.explore` still sets scout concurrency.
+There are no worker-model or fallback-model policies (`agent.delegated`,
+`fallback_models` are retired); `agent.explore` only sets scout concurrency.
 
-The one user-directed exception is **"Review with another model"** on the plan approval
-card: the model the user names there runs that single critique on its own fork, bound
-to its own credential source, and nothing else. (The `/advisor` second opinion is likewise an
-explicit user action; the gateway chooses its model.)
+## Sources and execution bindings
 
-## The execution binding
+A **source** is one authenticated provider connection: the memcode gateway, a configured
+endpoint, or an attached subscription/key (`claude-sub`, `codex`, `copilot`,
+`grok-sub`, `ownkey:<vendor>`). Credentials live inside the source.
 
-The first model call binds the pin to one credential source
-(`wire.ExecutionBinding`, `provider.Binder`), and that snapshot is reused unchanged for
-the rest of the session and copied into every fork:
+An **execution binding** (`wire.ExecutionBinding`) associates one explicitly selected
+model with one source, and every inference call carries one. The session has its own;
+an advisor question or an alternate-model plan review gets a separate,
+operation-scoped binding (`scope: advisor | review`) that the user selects for that
+one operation and that never touches the session's.
 
 | Field | Meaning |
 |---|---|
 | `model`, `wire_model` | The selected label and the exact id sent on the wire |
-| `source` | `gateway`, `endpoint`, or an attached subscription/key (`claude-sub`, `codex`, `copilot`, `ownkey:<vendor>`, …) |
-| `credential` | Which configured credential serves it: `source:<name>` for a refreshing subscription token, else a one-way key fingerprint. Never credential material |
-| `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`); not required elsewhere |
+| `source` | `gateway`, `endpoint`, or an attached subscription/key |
+| `credential` | Which credential the source holds: `source:<name>` for a refreshing subscription token, else a one-way key fingerprint. Never credential material |
+| `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`) |
 | `destination`, `capabilities` | The source's base URL, and the model's window/vision/PDF snapshot |
+| `scope` | `""` for the session, or the operation it authorizes |
 
-- **Default source.** `/model <model>` binds the ONE attached subscription/key of the
-  model's vendor (attaching it was your consent that its models serve on it), else the
-  base connection (the gateway, or the configured endpoint). Two attached sources of
-  one vendor (Codex and Copilot) are ambiguous: the call is refused until you name one;
-  list order never decides. API-key endpoints and exported keys bind by credential
-  identity; no account id is needed.
-- **Explicit source.** `/model <model> <source>` names the source (e.g. `copilot` instead of
-  `codex`) and is persisted as `execution_binding` in the workspace config. On the next
-  start it is restored only if the source still matches; otherwise every model call is
-  refused until you choose again with `/model`. A different `/model` pick replaces it.
+- **One selector.** `/model`, `/advisor` and "Review with another model" open the same
+  selector: one row per model **per source that can serve it**, showing the model, its
+  provider and the source. Enter selects; Escape cancels and changes nothing. Typed
+  forms: `/model <model> [source]`, `/advisor [model [source]] [question]`.
+- **No preferences.** A model selected without a source binds only when exactly one
+  connected source can serve it. A subscription plus the gateway, or Codex plus
+  Copilot, is ambiguous and refused (`ErrAmbiguousSource`) until you choose; no order or
+  priority ever decides.
+- **Persistence.** The session binding is saved as `execution_binding` in the workspace
+  config and restored on the next start only if the source still matches; otherwise every
+  model call is refused until you choose again. A first start with no saved binding binds
+  the remembered model only if one source can serve it, and saves that.
 - **Enforcement.** Before dispatch, the provider re-resolves the bound source and compares
-  its live identity (credential, account, destination, wire model) with the binding;
-  the final connection checks the outbound request again. Any mismatch — a swapped key,
-  a detached subscription, a changed model — is refused with zero requests sent.
-  `/login` and `/logout` re-derive a default binding; an explicit one is never moved.
+  its live identity (credential, account, destination, wire model) with the binding; the
+  final connection checks the outbound request again. A swapped key, detached
+  subscription or changed model is refused with zero requests sent. `/login` and
+  `/logout` never move an existing binding.
 - **Side channels.** Web search/fetch ride the bound source (its own web tools, or the
-  gateway when the binding *is* the gateway) or refuse; they never borrow other
-  credentials. Web fetch then falls back to a plain local HTTP fetch.
-- **Quota exhaustion stops the turn.** A subscription or key that hits its usage window
-  is reported with its reset time; the turn is not reissued on memcode credits.
+  gateway when the binding *is* the gateway) or refuse. Web fetch then falls back to a
+  plain local HTTP fetch.
+- **Quota exhaustion stops the turn.** A subscription or key at its usage window is
+  reported with its reset time; nothing reissues it on other credentials.
 
 ## Capability gaps refuse, they do not substitute
 
