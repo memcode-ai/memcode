@@ -220,8 +220,14 @@ func TestMonitorActiveTurnDeliveryCompactionNoDuplicateAndUntrustedSafety(t *tes
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for idle MonitorWake")
 	}
-	time.Sleep(40 * time.Millisecond)
-	reports := s.DrainMonitorReports()
+	// The wake can be a leftover signal from Turn 1's events, arriving before the
+	// new line is read: poll for the report (same 3s budget) instead of trusting
+	// one fixed 40ms sleep, which made this test flaky (≈1 in 3 runs).
+	var reports []MonitorReport
+	for deadline := time.Now().Add(3 * time.Second); len(reports) == 0 && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+		reports = s.DrainMonitorReports()
+	}
 	if len(reports) == 0 {
 		t.Fatal("expected idle wakeup report")
 	}
