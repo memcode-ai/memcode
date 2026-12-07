@@ -29,6 +29,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/mcp"
 	"github.com/memcode-ai/memcode/internal/provider"
+	"github.com/memcode-ai/memcode/internal/sandbox"
 )
 
 // agentStore opens the autonomy store for a configured agent. The store is
@@ -347,11 +348,22 @@ func shortHash(h string) string {
 	return h
 }
 
+// sandboxNote reports the OS sandbox an agent's commands actually run under:
+// the shared probe (sandbox.Probe), whose containment the sandbox package's
+// enforcement tests verify on every backend.
 func sandboxNote() string {
-	if autonomy.SandboxAvailable() {
-		return "hardened (bwrap)"
+	return describeSandbox(sandbox.Probe())
+}
+
+func describeSandbox(a sandbox.Availability) string {
+	switch {
+	case a.OK:
+		return "agent commands run contained (" + a.Backend + ")"
+	case a.Nested:
+		return "agent commands are refused unless approved outside the sandbox: " + a.Reason
+	default:
+		return "no OS sandbox on this host (" + a.Reason + ") — agent commands run without memcode's shield"
 	}
-	return "no bwrap — generated code runs fail-closed unless explicitly approved"
 }
 
 func orElse(s, fallback string) string {

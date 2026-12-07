@@ -139,10 +139,13 @@ readable mirror of the policies and grants held in the database), `policies/`,
 `pause` stops future unattended wakes without deleting anything. Removing an
 agent from config keeps its home; deleting the home is a separate, explicit act.
 
-Generated code is untrusted: it runs with staged inputs, a scrubbed
-environment, an executable allowlist, and bounded time/output, and fails closed
-where a hardened sandbox (Linux `bwrap`) is unavailable. `gw_doctor` reports
-sandbox availability.
+Generated code is untrusted. An agent runs it only through memcode's ordinary
+tools (`bash`, `mcp_code_exec`), so the same permission gate and the same OS
+sandbox (Seatbelt on macOS, bubblewrap on Linux; see `internal/sandbox`) apply
+as in an interactive session. Where memcode is nested inside another sandbox,
+those commands are refused unless an outside-sandbox run is approved. Where the
+host has no sandbox at all, `mcp_code_exec` is gated as unsandboxed (Dangerous).
+`gw_doctor` reports which of these applies.
 
 ## Current scope
 

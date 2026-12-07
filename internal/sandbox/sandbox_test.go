@@ -60,15 +60,13 @@ func TestWrapOffAndUnsupported(t *testing.T) {
 	}
 }
 
-// TestSeatbeltEnforces actually runs wrapped commands on macOS. The probe
-// target lives under $HOME (writable normally, NOT in the sandbox allow set —
-// t.TempDir sits under /var/folders, which IS allowed as TMPDIR, so it can't
-// discriminate): ReadOnly must deny it, Workspace with Root pointed at it must
-// allow it, and tmp stays writable throughout.
-func TestSeatbeltEnforces(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		t.Skip("seatbelt is macOS-only")
-	}
+// TestSandboxEnforces actually runs wrapped commands on whichever backend
+// this host has (Seatbelt on macOS, bubblewrap on Linux) — containment, not
+// availability. The probe target lives under $HOME (writable normally, NOT in
+// the sandbox allow set — t.TempDir sits under the temp dir, which IS allowed,
+// so it can't discriminate): ReadOnly must deny it, Workspace with Root
+// pointed at it must allow it, and tmp stays writable throughout.
+func TestSandboxEnforces(t *testing.T) {
 	requireSandbox(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
