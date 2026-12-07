@@ -48,11 +48,11 @@ type Runtime struct {
 	// CredentialSource is the value MEMCODE_CREDENTIAL_SOURCE takes to select
 	// this backend, empty for the hosted gateway.
 	CredentialSource string
+	// Source is the execution-binding source name this runtime binds to.
+	Source string
 	// Vendor is whose models it serves, for the capability check. Empty means
 	// "any" — the hosted gateway serves the whole catalog.
 	Vendor string
-	// DefaultModel serves a task that asked for `auto`.
-	DefaultModel string
 	// ZeroMarginalCost is true when a run adds nothing to a bill. This is what
 	// "prefer a subscription" actually means, and it is deliberately NOT called
 	// "cheapest": cheapest implies a cost comparison across latency, quality,
@@ -71,33 +71,33 @@ const Hosted = "memcode-hosted"
 var registry = []Runtime{
 	{
 		ID: "claude-code", Display: "Claude Code subscription", Kind: KindSubscription,
-		CredentialSource: "claude-sub", Vendor: "anthropic",
-		DefaultModel: catalog.ModelSonnet, ZeroMarginalCost: true,
-		Available: claudesub.Available,
+		CredentialSource: "claude-sub", Source: "claude-sub", Vendor: "anthropic",
+		ZeroMarginalCost: true,
+		Available:        claudesub.Available,
 	},
 	{
 		ID: "codex", Display: "Codex / ChatGPT subscription", Kind: KindSubscription,
-		CredentialSource: "codex", Vendor: "openai",
-		DefaultModel: catalog.ModelTerra, ZeroMarginalCost: true,
-		Available: codex.Available,
+		CredentialSource: "codex", Source: "codex", Vendor: "openai",
+		ZeroMarginalCost: true,
+		Available:        codex.Available,
 	},
 	{
 		ID: "copilot", Display: "GitHub Copilot subscription", Kind: KindSubscription,
-		CredentialSource: "copilot", Vendor: "openai",
-		DefaultModel: "gpt-4o", ZeroMarginalCost: true,
-		Available: copilot.Available,
+		CredentialSource: "copilot", Source: "copilot", Vendor: "openai",
+		ZeroMarginalCost: true,
+		Available:        copilot.Available,
 	},
 	{
 		ID: "grok", Display: "SuperGrok / X Premium+ subscription", Kind: KindSubscription,
-		CredentialSource: "grok", Vendor: "grok",
-		DefaultModel: catalog.ModelGrok47, ZeroMarginalCost: true,
-		Available: grok.Available,
+		CredentialSource: "grok", Source: "grok-sub", Vendor: "grok",
+		ZeroMarginalCost: true,
+		Available:        grok.Available,
 	},
 	{
 		ID: Hosted, Display: "memcode (hosted, metered)", Kind: KindHosted,
-		CredentialSource: "", Vendor: "",
-		DefaultModel: "", ZeroMarginalCost: false,
-		Available: func() bool { return true },
+		CredentialSource: "", Source: "gateway", Vendor: "",
+		ZeroMarginalCost: false,
+		Available:        func() bool { return true },
 	},
 }
 
@@ -108,6 +108,17 @@ func All() []Runtime { return append([]Runtime(nil), registry...) }
 func Get(id string) (Runtime, bool) {
 	for _, r := range registry {
 		if r.ID == id {
+			return r, true
+		}
+	}
+	return Runtime{}, false
+}
+
+// ForSource returns the runtime an execution-binding source runs on, for
+// turning a session's binding into a task's runtime.
+func ForSource(source string) (Runtime, bool) {
+	for _, r := range registry {
+		if r.Source == source {
 			return r, true
 		}
 	}
@@ -141,11 +152,12 @@ func Detect() []string {
 
 // Need is what a task requires of whatever runs it.
 type Need struct {
-	// Model is a pinned catalog model, or "" / "auto" for no constraint.
+	// Model is the task's catalog model.
 	Model string
 }
 
-// ModelAuto means the task expressed no preference.
+// ModelAuto is how older task files said "no preference". It no longer
+// resolves to anything: a task must name its model.
 const ModelAuto = "auto"
 
 // CanServe reports whether this runtime satisfies a task's needs.
@@ -168,12 +180,4 @@ func (r Runtime) CanServe(n Need) bool {
 		return false
 	}
 	return m.Vendor == r.Vendor
-}
-
-// ResolveModel picks the model this runtime will actually serve.
-func (r Runtime) ResolveModel(n Need) string {
-	if n.Model != "" && n.Model != ModelAuto {
-		return n.Model
-	}
-	return r.DefaultModel // "" for hosted: the catalog's own default applies
 }

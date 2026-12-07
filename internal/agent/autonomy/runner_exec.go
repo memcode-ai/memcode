@@ -13,6 +13,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/browser/broker"
 	"github.com/memcode-ai/memcode/internal/jobs"
 	"github.com/memcode-ai/memcode/internal/llm"
+	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -516,7 +517,21 @@ func (e *Executive) execTool(ctx context.Context, runID string, p DelegationPoli
 			_ = e.Store.CompleteAction(ctx, actID, ActionFailed, json.RawMessage(fmt.Sprintf(`{%q:%q}`, "error", err.Error())), nil)
 			return toolResult{}, nil, err
 		}
+		// The delegate runs on the executive's own execution binding: the same
+		// model on the same source, or it does not start.
+		var childEnv []string
+		if e.Runner != nil {
+			b, bound, berr := e.Runner.Binding()
+			if berr != nil {
+				_ = e.Store.CompleteAction(ctx, actID, ActionFailed, json.RawMessage(fmt.Sprintf(`{%q:%q}`, "error", berr.Error())), nil)
+				return toolResult{}, nil, berr
+			}
+			if bound {
+				childEnv = provider.BindingEnv(b.Model, b.Source)
+			}
+		}
 		job, err := jobs.SpawnWithSpec(jobs.SpawnSpec{
+			Env:        childEnv,
 			Root:       workDir,
 			Task:       fmt.Sprintf("%s\n\nExpected output: %s\nDone when: %s", in.Task, in.ExpectedOutput, in.CompletionCondition),
 			Mode:       delegateMode(consequences),

@@ -25,8 +25,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-
-	"github.com/memcode-ai/memcode/internal/runtimes"
 )
 
 // Version is the schema version every task file must declare. An explicit
@@ -264,10 +262,13 @@ type Runtime struct {
 	Strategy string   `yaml:"strategy,omitempty" json:"strategy,omitempty"`
 	Allowed  []string `yaml:"allowed,omitempty" json:"allowed,omitempty"`
 	Model    string   `yaml:"model,omitempty" json:"model,omitempty"`
+	// Fallback is RETIRED and ignored: a task runs on its one runtime or is
+	// blocked. Kept so older task files still parse.
 	Fallback []string `yaml:"fallback,omitempty" json:"fallback,omitempty"`
 }
 
-// ModelAuto means the task expressed no model preference.
+// ModelAuto is how older task files said "no model preference"; it no longer
+// resolves (a task names its model).
 const ModelAuto = "auto"
 
 // Autonomy is the task's authority CEILING. Level is a friendly preset that
@@ -431,29 +432,10 @@ func (t *Task) ApplyDefaults() {
 	if t.Ownership.Coordination == "" && len(t.Ownership.Projects) > 0 {
 		t.Ownership.Coordination = CoordIndependent
 	}
-	if t.Runtime.Strategy == "" {
-		t.Runtime.Strategy = string(runtimes.StrategyPreferAuthorized)
-	}
-	if len(t.Runtime.Allowed) == 0 && t.Runtime.Strategy != string(runtimes.StrategyExplicit) {
-		// Default preference: every subscription runtime, in registry order, then
-		// the hosted gateway. Nothing here is usable without an explicit
-		// authorization, so a default that NAMES subscriptions does not grant
-		// any — it only says which ones the user would be asked about.
-		//
-		// NOT filled for the explicit strategy. Defaulting there would make
-		// "require exactly this runtime" silently mean "require whatever happens
-		// to be first in the registry", which is the opposite of pinning one.
-		// Validation refuses the empty list instead.
-		for _, r := range runtimes.All() {
-			t.Runtime.Allowed = append(t.Runtime.Allowed, r.ID)
-		}
-	}
-	if t.Runtime.Model == "" {
-		t.Runtime.Model = ModelAuto
-	}
-	if len(t.Runtime.Fallback) == 0 {
-		t.Runtime.Fallback = []string{runtimes.Hosted}
-	}
+	// A task's runtime and model are what its author named (the creating
+	// session's own model and source, by default — see the task tool). Nothing
+	// is filled in here: an unnamed runtime or model blocks the run with the
+	// fix instead of choosing one.
 	if t.Autonomy.Level == "" {
 		t.Autonomy.Level = LevelBranch
 	}

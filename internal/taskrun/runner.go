@@ -293,7 +293,6 @@ func (r *Runner) resolveRuntime(t task.Task, runID string) (runtimes.Resolution,
 		Strategy: runtimes.Strategy(t.Runtime.Strategy),
 		Allowed:  t.Runtime.Allowed,
 		Model:    t.Runtime.Model,
-		Fallback: t.Runtime.Fallback,
 	}, runtimes.Env{
 		Available:      avail,
 		Authorizations: auth,
@@ -462,20 +461,11 @@ func (r *Runner) workIn(runCtx, storeCtx context.Context, run Run, t task.Task, 
 	// agent starts, because that is the only moment a substitution is honest.
 	// Once a runtime has run the task, any later failure belongs to the task.
 	if why, ok := runtimeUsable(run); !ok {
-		next := r.nextRuntime(t, run, why)
-		if next == "" {
-			res.Summary = "no usable runtime"
-			res.Detail = appendLine(res.Detail, fmt.Sprintf(
-				"Runtime %q could not be used (%s) and no authorized fallback remains.", run.RuntimeResolved, why))
-			res.ExecStatus, res.Outcome = ExecBlocked, OutcomeBlocked
-			return res, wt
-		}
-		res.Detail = appendLine(res.Detail, fmt.Sprintf(
-			"Runtime %q was unusable (%s); fell back to %q.", run.RuntimeResolved, why, next))
-		run.RuntimeResolved = next
-		if rt, ok2 := runtimes.Get(next); ok2 {
-			run.CredSource = rt.CredentialSource
-		}
+		// The task runs on its one runtime or not at all: nothing substitutes.
+		res.Summary = "runtime unusable"
+		res.Detail = appendLine(res.Detail, fmt.Sprintf("Runtime %q could not be used (%s); the task runs only on its own runtime and model.", run.RuntimeResolved, why))
+		res.ExecStatus, res.Outcome = ExecBlocked, OutcomeBlocked
+		return res, wt
 	}
 
 	// THE MECHANICAL PART FIRST, if the task has one. Determined when the task
@@ -695,13 +685,8 @@ func clip(s string, n int) string {
 	return s[:n] + "…"
 }
 
-// runtimeUsable checks that the chosen backend can actually be reached, before
-// any work starts. This is the ONLY place a runtime substitution may happen.
-//
-// After the agent has run, a failure belongs to the task, not the runtime.
-// Handing the same codebase to a different model because the tests failed is
-// not fallback — it is rerolling until something agrees, which converts one
-// honest failure into a search for a favourable opinion.
+// runtimeUsable checks that the task's runtime can actually be reached,
+// before any work starts. A failure blocks the run; there is no substitute.
 func runtimeUsable(run Run) (string, bool) {
 	if run.CredSource == "" {
 		return "", true // the hosted gateway: reachability is the run's problem, not a selection one
@@ -710,29 +695,6 @@ func runtimeUsable(run Run) (string, bool) {
 		return "the credential could not be resolved (signed out of the host tool, or the token expired)", false
 	}
 	return "", true
-}
-
-// nextRuntime returns the first authorized, capable fallback, or "".
-func (r *Runner) nextRuntime(t task.Task, run Run, _ string) string {
-	auth := runtimes.Authorizations(nil)
-	if r.Auth != nil {
-		auth = r.Auth()
-	}
-	avail := runtimes.Detect()
-	if r.Available != nil {
-		avail = r.Available()
-	}
-	chain := runtimes.Chain(runtimes.Policy{
-		Strategy: runtimes.Strategy(t.Runtime.Strategy),
-		Allowed:  t.Runtime.Allowed,
-		Model:    t.Runtime.Model,
-		Fallback: t.Runtime.Fallback,
-	}, runtimes.Env{Available: avail, Authorizations: auth, Task: t.Name, Run: run.ID},
-		run.RuntimeResolved)
-	if len(chain) == 0 {
-		return ""
-	}
-	return chain[0]
 }
 
 // runtimeEnv translates the frozen runtime decision into the environment the
@@ -747,8 +709,13 @@ func runtimeEnv(run Run) []string {
 	// Always set, even to empty: an empty value means "no subscription source",
 	// which must override an inherited one rather than fall through to it.
 	env = append(env, provider.EnvCredentialSource+"="+run.CredSource)
+	// The child binds exactly the frozen model on the frozen source, or refuses.
 	if run.ModelResolved != "" {
-		env = append(env, provider.EnvEndpointModel+"="+run.ModelResolved)
+		source := provider.SourceGateway
+		if rt, ok := runtimes.Get(run.RuntimeResolved); ok && rt.Source != "" {
+			source = rt.Source
+		}
+		env = append(env, provider.BindingEnv(run.ModelResolved, source)...)
 	}
 	return env
 }

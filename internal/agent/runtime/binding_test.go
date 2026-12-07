@@ -3,6 +3,7 @@ package runtime
 import (
 	"errors"
 	"io"
+	"strings"
 	"testing"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
@@ -101,5 +102,27 @@ func TestModelPickerReplacesBinding(t *testing.T) {
 	}
 	if got, ok := s.ExecutionBinding(); ok && got.Model != "opus" {
 		t.Fatalf("binding still serves %q after selecting opus", got.Model)
+	}
+}
+
+// Detached children (background agents, dispatches) are handed the session's
+// exact binding; an operation binding never leaks into them.
+func TestChildBindingEnvIsTheSessionBinding(t *testing.T) {
+	b := wire.ExecutionBinding{ContextID: "c", Model: "sol", Provider: "openai", Source: "codex", WireModel: "wire", Destination: "https://example.invalid"}
+	p := &bindingProvider{binding: b}
+	s := New(nil, llm.NewRunner(p), t.TempDir(), "sol", permissions.ModeAuto, io.Discard)
+	if err := s.SelectExecutionBinding("sol", "codex"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.OperationBinding("opus", "claude-sub", ScopeAdvisor); err != nil {
+		t.Fatal(err)
+	}
+	env, err := s.ChildBindingEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(env, " ")
+	if got != "MEMCODE_BIND_MODEL=sol MEMCODE_BIND_SOURCE=codex" {
+		t.Fatalf("child env = %q", got)
 	}
 }

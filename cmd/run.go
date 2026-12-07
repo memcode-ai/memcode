@@ -180,6 +180,15 @@ for local gateway development. Never store keys in .memcode.`,
 			// guess and is now simply wrong.
 			model = pin
 		}
+		// A detached child (a delegated job, a scheduled task, a gateway job)
+		// runs on the binding its parent handed it — exactly that model on
+		// exactly that source — or does not run.
+		if bm := strings.TrimSpace(os.Getenv(provider.EnvBindModel)); bm != "" {
+			if err := sess.SelectExecutionBinding(bm, strings.TrimSpace(os.Getenv(provider.EnvBindSource))); err != nil {
+				return fmt.Errorf("cannot run on the selected model %s (%s): %w", bm, os.Getenv(provider.EnvBindSource), err)
+			}
+			model = bm
+		}
 		sess.SetNoContext(noContext)
 		browserSession, _ := cmd.Flags().GetString("browser-session")
 		if chrome && browserSession != "existing_chrome" {

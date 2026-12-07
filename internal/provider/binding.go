@@ -424,3 +424,10 @@ func (l *Lazy) boundSide(b wire.ExecutionBinding, capability string) (nativeWeb,
 	}
 	return nil, nil, "", &ErrSideChannelUnbound{Capability: capability, Source: b.Source}
 }
+
+// BindingEnv is the environment that hands a detached child its parent's (or
+// its task's) execution binding: the child binds exactly this model on this
+// source, or refuses to start.
+func BindingEnv(model, source string) []string {
+	return []string{EnvBindModel + "=" + model, EnvBindSource + "=" + source}
+}

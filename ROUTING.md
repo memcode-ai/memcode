@@ -103,6 +103,13 @@ one operation and that never touches the session's.
   bound model — never an adapter default — or the gateway when the binding *is* the
   gateway) or refuse. Web fetch then falls back to a
   plain local HTTP fetch.
+- **Detached and scheduled work.** A background agent, a dispatch and an autonomy
+  delegate are spawned with the parent's binding (`MEMCODE_BIND_MODEL` /
+  `MEMCODE_BIND_SOURCE`); the child binds exactly that or refuses to start. An
+  automation records one runtime and one model (a new one takes the creating session's
+  binding); a run resolves exactly those or is blocked — there is no preference list,
+  default model, or runtime fallback (`runtime.fallback` and multi-entry
+  `runtime.allowed` are refused).
 - **Quota exhaustion stops the turn.** A subscription or key at its usage window is
   reported with its reset time; nothing reissues it on other credentials.
 

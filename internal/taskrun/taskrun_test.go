@@ -69,6 +69,16 @@ func sample(t *testing.T, body string) task.Task {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return withRuntime(tk)
+}
+
+// withRuntime gives a fixture that names no runtime the one a task created in
+// a hosted session gets: the gateway, on an explicitly named model. Runs are
+// never resolved without one.
+func withRuntime(tk task.Task) task.Task {
+	if tk.Runtime.Model == "" {
+		tk.Runtime = task.Runtime{Strategy: "hosted_only", Model: "sonnet"}
+	}
 	return tk
 }
 
@@ -643,5 +653,24 @@ func TestOpenMigratesAnOlderLedger(t *testing.T) {
 		t.Errorf("re-opening a migrated ledger: %v", err)
 	} else {
 		s2.Close()
+	}
+}
+
+// A run's child is handed its frozen binding — exactly the resolved model on
+// the runtime's source — so it can neither resolve a model of its own nor
+// inherit an ambient credential.
+func TestRuntimeEnvCarriesTheFrozenBinding(t *testing.T) {
+	env := strings.Join(runtimeEnv(Run{RuntimeResolved: "codex", CredSource: "codex", ModelResolved: "terra"}), "\n")
+	for _, want := range []string{"MEMCODE_CREDENTIAL_SOURCE=codex", "MEMCODE_BIND_MODEL=terra", "MEMCODE_BIND_SOURCE=codex"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("env missing %s:\n%s", want, env)
+		}
+	}
+	hosted := strings.Join(runtimeEnv(Run{RuntimeResolved: "memcode-hosted", ModelResolved: "sonnet"}), "\n")
+	if !strings.Contains(hosted, "MEMCODE_CREDENTIAL_SOURCE=\n") && !strings.HasPrefix(hosted, "MEMCODE_CREDENTIAL_SOURCE=\n") {
+		t.Errorf("hosted env must clear the credential source:\n%s", hosted)
+	}
+	if !strings.Contains(hosted, "MEMCODE_BIND_SOURCE=gateway") || strings.Contains(hosted, "MEMCODE_ENDPOINT_MODEL") {
+		t.Errorf("hosted env = %s", hosted)
 	}
 }

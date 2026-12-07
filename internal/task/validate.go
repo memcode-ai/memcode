@@ -124,14 +124,14 @@ func (t Task) validateExecution() error {
 }
 
 func (t Task) validateRuntime() error {
-	if !runtimes.ValidStrategy(runtimes.Strategy(t.Runtime.Strategy)) {
+	if t.Runtime.Strategy != "" && !runtimes.ValidStrategy(runtimes.Strategy(t.Runtime.Strategy)) {
 		var names []string
 		for _, s := range runtimes.Strategies() {
 			names = append(names, string(s))
 		}
 		return fmt.Errorf("unknown runtime.strategy %q (use %s)", t.Runtime.Strategy, strings.Join(names, ", "))
 	}
-	for _, id := range append(append([]string{}, t.Runtime.Allowed...), t.Runtime.Fallback...) {
+	for _, id := range t.Runtime.Allowed {
 		if _, ok := runtimes.Get(id); !ok {
 			return fmt.Errorf("unknown runtime %q (known: %s)", id, strings.Join(runtimes.IDs(), ", "))
 		}

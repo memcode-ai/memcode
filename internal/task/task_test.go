@@ -57,8 +57,8 @@ func TestTaskWithoutTriggersIsValid(t *testing.T) {
 func TestDefaults(t *testing.T) {
 	tk := mustParse(t, minimal)
 	for _, c := range []struct{ got, want string }{
-		{tk.Runtime.Strategy, "prefer_authorized_subscription"},
-		{tk.Runtime.Model, ModelAuto},
+		{tk.Runtime.Strategy, ""},
+		{tk.Runtime.Model, ""},
 		{string(tk.Autonomy.Level), string(LevelBranch)},
 		{string(tk.Git.PullRequest), string(PRWhenChanges)},
 		{tk.Git.Branch, DefaultBranchPattern},
@@ -453,19 +453,12 @@ func TestTimeoutFallsBackWhenAbsurd(t *testing.T) {
 // The runtime block defaults to naming every known backend in preference order,
 // which grants nothing: a named runtime is one the user could be ASKED about,
 // and nothing here is usable without a recorded authorization.
+// A task's runtime is never defaulted: no strategy, no preference list, no
+// model, no fallback is filled in. An unnamed runtime blocks at resolution.
 func TestRuntimeDefaults(t *testing.T) {
 	tk := mustParse(t, minimal)
-	if tk.Runtime.Strategy != "prefer_authorized_subscription" {
-		t.Errorf("strategy = %q", tk.Runtime.Strategy)
-	}
-	if len(tk.Runtime.Allowed) == 0 {
-		t.Fatal("allowed should default to the known runtimes in order")
-	}
-	if tk.Runtime.Allowed[len(tk.Runtime.Allowed)-1] != "memcode-hosted" {
-		t.Errorf("allowed = %v, want the hosted gateway last", tk.Runtime.Allowed)
-	}
-	if len(tk.Runtime.Fallback) != 1 || tk.Runtime.Fallback[0] != "memcode-hosted" {
-		t.Errorf("fallback = %v, want the hosted gateway", tk.Runtime.Fallback)
+	if tk.Runtime.Strategy != "" || len(tk.Runtime.Allowed) != 0 || tk.Runtime.Model != "" || len(tk.Runtime.Fallback) != 0 {
+		t.Errorf("runtime = %+v, want nothing filled in", tk.Runtime)
 	}
 }
 
@@ -473,7 +466,6 @@ func TestRuntimeValidation(t *testing.T) {
 	cases := []struct{ name, yaml, wantErr string }{
 		{"unknown strategy", "runtime:\n  strategy: vibes\n", "unknown runtime.strategy"},
 		{"unknown runtime", "runtime:\n  allowed: [\"gpt-telepathy\"]\n", "unknown runtime"},
-		{"unknown fallback", "runtime:\n  fallback: [\"nope\"]\n", "unknown runtime"},
 		{"explicit with no allowed", "runtime:\n  strategy: explicit\n  allowed: []\n", "needs runtime.allowed"},
 	}
 	for _, c := range cases {
@@ -494,7 +486,6 @@ func TestRuntimeChangesTheRevision(t *testing.T) {
 		"strategy": func(t *Task) { t.Runtime.Strategy = "hosted_only" },
 		"order":    func(t *Task) { t.Runtime.Allowed = []string{"memcode-hosted"} },
 		"model":    func(t *Task) { t.Runtime.Model = "claude-sonnet-5" },
-		"fallback": func(t *Task) { t.Runtime.Fallback = []string{"codex", "memcode-hosted"} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			mod := base

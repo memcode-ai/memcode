@@ -116,6 +116,16 @@ func (s *Session) useTask(ctx context.Context, in taskToolInput) string {
 	if err != nil {
 		return "could not build the task: " + err.Error()
 	}
+	// The automation runs on an explicitly selected model and source: the
+	// revised task keeps its own; a new one takes this session's binding. With
+	// neither, it is refused rather than left to choose.
+	if prior != nil && strings.TrimSpace(prior.Runtime.Model) != "" && prior.Runtime.Model != task.ModelAuto {
+		t.Runtime = prior.Runtime
+	} else if rt, err := s.taskRuntime(); err != nil {
+		return err.Error()
+	} else {
+		t.Runtime = rt
+	}
 	// What worked today, recorded as a starting point for future runs. Marked
 	// as a hint everywhere it is used: the repository will drift, and a run
 	// that treats this as instructions will eventually be confidently wrong.
@@ -603,6 +613,27 @@ func effectOf(v string) taskdetect.Effect {
 		return taskdetect.EffectExpected
 	}
 	return taskdetect.EffectPossible
+}
+
+// taskRuntime is the runtime a new automation runs on: this session's
+// execution binding, as one explicit runtime and model.
+func (s *Session) taskRuntime() (task.Runtime, error) {
+	b, ok, err := s.runner.Binding()
+	if err != nil {
+		return task.Runtime{}, fmt.Errorf("an automation runs on a selected model — %w", err)
+	}
+	if !ok {
+		return task.Runtime{}, fmt.Errorf("an automation runs on a selected model; choose one with /model first")
+	}
+	rt, found := runtimes.ForSource(b.Source)
+	if !found {
+		return task.Runtime{}, fmt.Errorf("automations cannot run on source %q; choose a model on the gateway or a subscription with /model", b.Source)
+	}
+	strategy := runtimes.StrategyExplicit
+	if rt.ID == runtimes.Hosted {
+		strategy = runtimes.StrategyHosted
+	}
+	return task.Runtime{Strategy: string(strategy), Allowed: []string{rt.ID}, Model: b.Model}, nil
 }
 
 // taskAuth answers "which runtimes may a trial run use". INJECTED rather than

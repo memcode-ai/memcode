@@ -674,7 +674,13 @@ func (s *Session) agentTool(ctx context.Context, input json.RawMessage) toolResu
 	// A background agent runs unattended on a substantial task — on the session's
 	// pinned model, like every other delegated worker.
 	if in.Background {
-		job, err := detachedjobs.Spawn(s.root, task, string(permissions.ModeAuto), s.browserEnabled, true, "")
+		env, err := s.ChildBindingEnv()
+		if err != nil {
+			s.toolLine(true, "Agent", clip(task, 60), "failed", true)
+			return errResult("agent (background) cannot start without a model binding: " + err.Error())
+		}
+		job, err := detachedjobs.SpawnWithSpec(detachedjobs.SpawnSpec{Root: s.root, Task: task, Mode: string(permissions.ModeAuto),
+			BrowserMode: browserMode(s.browserEnabled), ReportBack: true, Env: env})
 		if err != nil {
 			s.toolLine(true, "Agent", clip(task, 60), "failed", true)
 			return errResult("agent (background) failed to start: " + err.Error())
@@ -738,7 +744,13 @@ func (s *Session) dispatchTool(ctx context.Context, input json.RawMessage) toolR
 			return errResult("dispatch denied: " + orEmpty(d.Reason, "the user did not approve launching the sub-agent"))
 		}
 	}
-	job, err := detachedjobs.Spawn(s.root, task, mode, s.browserEnabled, false, "")
+	env, err := s.ChildBindingEnv()
+	if err != nil {
+		s.toolLine(true, "Dispatch", clip(task, 60), "failed", true)
+		return s.workerFailed("dispatch", err)
+	}
+	job, err := detachedjobs.SpawnWithSpec(detachedjobs.SpawnSpec{Root: s.root, Task: task, Mode: mode,
+		BrowserMode: browserMode(s.browserEnabled), Env: env})
 	if err != nil {
 		s.toolLine(true, "Dispatch", clip(task, 60), "failed", true)
 		s.printf("%s\n", metaStyle.Render("  ⎿ failed: "+clip(err.Error(), 200)))
@@ -2395,4 +2407,12 @@ func (s *Session) emitRaw(block string) {
 		return
 	}
 	s.printf("%s\n", block)
+}
+
+// browserMode is the spawn spec's browser mode for a session's chrome flag.
+func browserMode(chrome bool) string {
+	if chrome {
+		return "ephemeral"
+	}
+	return ""
 }

@@ -26,7 +26,16 @@ func (s *appState) dispatchSlash(args string) {
 	// (fast, but touches the filesystem and execs — keep it off the UI thread).
 	go func() {
 		chrome := s.w.sess.BrowserEnabled()
-		job, err := jobs.Spawn(s.w.sess.Root(), task, mode, chrome, false, "")
+		// The dispatched child runs on this session's model and source.
+		env, err := s.w.sess.ChildBindingEnv()
+		var job jobs.Job
+		if err == nil {
+			bm := ""
+			if chrome {
+				bm = "ephemeral"
+			}
+			job, err = jobs.SpawnWithSpec(jobs.SpawnSpec{Root: s.w.sess.Root(), Task: task, Mode: mode, BrowserMode: bm, Env: env})
+		}
 		s.rt.Dispatch(func() {
 			if err != nil {
 				s.sysln(fmt.Sprintf("couldn't dispatch: %v", err))

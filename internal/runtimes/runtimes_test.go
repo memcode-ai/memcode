@@ -31,9 +31,9 @@ func TestAvailabilityIsNotAuthorization(t *testing.T) {
 	}
 	// A policy that would happily use it still cannot.
 	res, err := Resolve(Policy{
-		Strategy: StrategyPreferAuthorized,
-		Allowed:  []string{"claude-code", "codex"},
-		Model:    ModelAuto,
+		Strategy: StrategyExplicit,
+		Allowed:  []string{"claude-code"},
+		Model:    "claude-sonnet-5",
 	}, env)
 	if err == nil {
 		t.Fatalf("resolved to %q with nothing authorized", res.Runtime)
@@ -55,14 +55,13 @@ func TestHostedIsAlwaysAuthorized(t *testing.T) {
 	if !none.Authorized(Hosted, "any", "") {
 		t.Error("the hosted gateway must not require an authorization")
 	}
-	res, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-		Allowed: []string{"claude-code", Hosted}, Model: ModelAuto},
+	res, err := Resolve(Policy{Strategy: StrategyHosted, Model: "sonnet"},
 		Env{Available: []string{"claude-code"}, Task: "t"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Runtime != Hosted {
-		t.Errorf("runtime = %q, want the hosted fallback when nothing else is authorized", res.Runtime)
+	if res.Runtime != Hosted || res.Source != "gateway" {
+		t.Errorf("runtime = %q (%q), want the hosted gateway", res.Runtime, res.Source)
 	}
 	if res.AuthID != "" {
 		t.Error("the hosted gateway relies on no grant")
@@ -145,54 +144,30 @@ func TestNewGrantValidates(t *testing.T) {
 }
 
 // SELECTION is deterministic and obeys the user's stated order. It is not a
-// cost optimizer: the same inputs must give the same answer every time.
-func TestSelectionFollowsUserOrder(t *testing.T) {
-	env := Env{
-		Available:      []string{"claude-code", "codex", "grok"},
-		Authorizations: Authorizations{grant(t, "claude-code", ScopeAll, "", ""), grant(t, "codex", ScopeAll, "", "")},
-		Task:           "t",
-	}
-	first, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-		Allowed: []string{"codex", "claude-code"}, Model: ModelAuto}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Runtime != "codex" {
-		t.Errorf("runtime = %q, want the first authorized entry in the user's order", first.Runtime)
-	}
-	// Reverse the preference; the answer reverses with it.
-	second, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-		Allowed: []string{"claude-code", "codex"}, Model: ModelAuto}, env)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.Runtime != "claude-code" {
-		t.Errorf("runtime = %q, want order to be obeyed rather than optimized", second.Runtime)
-	}
-	// Deterministic across repeats.
-	for i := 0; i < 5; i++ {
-		again, _ := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-			Allowed: []string{"codex", "claude-code"}, Model: ModelAuto}, env)
-		if again.Runtime != first.Runtime {
-			t.Fatal("resolution must not vary between identical calls")
-		}
-	}
-}
-
-// An unauthorized entry is skipped, not preferred.
-func TestSelectionSkipsUnauthorizedAndUnavailable(t *testing.T) {
+// There is no preference walk: a task names ONE runtime, and a list of
+// several is refused rather than resolved by order or by what is authorized.
+// An absent or unauthorized runtime is refused, never skipped past.
+func TestNoPreferenceWalkOrSkipping(t *testing.T) {
 	env := Env{
 		Available:      []string{"codex"}, // claude-code is NOT installed
 		Authorizations: Authorizations{grant(t, "claude-code", ScopeAll, "", ""), grant(t, "codex", ScopeAll, "", "")},
 		Task:           "t",
 	}
-	res, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-		Allowed: []string{"claude-code", "codex"}, Model: ModelAuto}, env)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
+		Allowed: []string{"claude-code", "codex"}, Model: "terra"}, env); err == nil {
+		t.Fatal("a multi-runtime preference list must be refused, not walked")
 	}
-	if res.Runtime != "codex" {
-		t.Errorf("runtime = %q — an authorized but absent runtime must be skipped", res.Runtime)
+	if _, err := Resolve(Policy{Strategy: StrategyExplicit,
+		Allowed: []string{"claude-code"}, Model: "claude-sonnet-5"}, env); err == nil {
+		t.Fatal("an absent runtime must be refused, not skipped")
+	}
+	res, err := Resolve(Policy{Strategy: StrategyExplicit, Allowed: []string{"codex"}, Model: "terra"}, env)
+	if err != nil || res.Runtime != "codex" || res.Source != "codex" || res.Model != "terra" {
+		t.Fatalf("codex = %+v, %v", res, err)
+	}
+	// No model named: refused, never a runtime default.
+	if _, err := Resolve(Policy{Strategy: StrategyExplicit, Allowed: []string{"codex"}, Model: ModelAuto}, env); err == nil {
+		t.Fatal("an unnamed model must be refused")
 	}
 }
 
@@ -203,17 +178,19 @@ func TestCapabilityGatesAPinnedModel(t *testing.T) {
 		Authorizations: Authorizations{grant(t, "claude-code", ScopeAll, "", ""), grant(t, "codex", ScopeAll, "", "")},
 		Task:           "t",
 	}
-	// An Anthropic model cannot be served by the Codex subscription.
-	res, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-		Allowed: []string{"codex", "claude-code"}, Model: "claude-sonnet-5"}, env)
+	// An Anthropic model cannot be served by the Codex subscription — refused,
+	// not moved to the runtime that could.
+	if _, err := Resolve(Policy{Strategy: StrategyExplicit,
+		Allowed: []string{"codex"}, Model: "claude-sonnet-5"}, env); err == nil {
+		t.Fatal("codex must not be handed an Anthropic model")
+	}
+	res, err := Resolve(Policy{Strategy: StrategyExplicit,
+		Allowed: []string{"claude-code"}, Model: "claude-sonnet-5"}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Runtime != "claude-code" {
-		t.Errorf("runtime = %q, want the one that can serve the pinned model", res.Runtime)
-	}
-	if res.Model != "claude-sonnet-5" {
-		t.Errorf("model = %q, want the pin honoured", res.Model)
+	if res.Runtime != "claude-code" || res.Model != "claude-sonnet-5" {
+		t.Errorf("resolved %q / %q, want claude-code serving the named model", res.Runtime, res.Model)
 	}
 	// An unknown model only goes somewhere that can refuse it intelligently.
 	hosted, ok := Get(Hosted)
@@ -237,7 +214,7 @@ func TestExplicitStrategyNeverSubstitutes(t *testing.T) {
 		Task:           "t",
 	}
 	_, err := Resolve(Policy{Strategy: StrategyExplicit,
-		Allowed: []string{"claude-code"}, Model: ModelAuto, Fallback: []string{Hosted}}, env)
+		Allowed: []string{"claude-code"}, Model: "claude-sonnet-5"}, env)
 	if err == nil {
 		t.Fatal("an unauthorized explicit runtime must fail rather than run elsewhere")
 	}
@@ -247,7 +224,7 @@ func TestExplicitStrategyNeverSubstitutes(t *testing.T) {
 }
 
 func TestHostedOnlyStrategy(t *testing.T) {
-	res, err := Resolve(Policy{Strategy: StrategyHosted, Model: ModelAuto},
+	res, err := Resolve(Policy{Strategy: StrategyHosted, Model: "sonnet"},
 		Env{Available: []string{"claude-code"}, Task: "t"})
 	if err != nil {
 		t.Fatal(err)
@@ -261,49 +238,26 @@ func TestHostedOnlyStrategy(t *testing.T) {
 // what makes "why did this run on Codex" answerable months later.
 func TestResolutionIsExplainable(t *testing.T) {
 	g := grant(t, "codex", ScopeTask, "nightly", "")
-	res, err := Resolve(Policy{Strategy: StrategyPreferAuthorized,
-		Allowed: []string{"codex", Hosted}, Model: ModelAuto},
+	res, err := Resolve(Policy{Strategy: StrategyExplicit,
+		Allowed: []string{"codex"}, Model: "terra"},
 		Env{Available: []string{"codex"}, Authorizations: Authorizations{g}, Task: "nightly"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.RequestedStrategy != StrategyPreferAuthorized || res.RequestedModel != ModelAuto {
+	if res.RequestedStrategy != StrategyExplicit || res.RequestedModel != "terra" {
 		t.Error("the request must be recorded alongside the result")
 	}
 	if res.Runtime != "codex" || res.CredentialSource != "codex" {
 		t.Errorf("resolved = %q / %q", res.Runtime, res.CredentialSource)
 	}
-	if res.Model == "" || res.Model == ModelAuto {
-		t.Errorf("model = %q, want auto resolved to a concrete default", res.Model)
+	if res.Model != "terra" {
+		t.Errorf("model = %q, want exactly the named model", res.Model)
 	}
 	if res.AuthID != g.ID || res.AuthScope != ScopeTask {
 		t.Errorf("auth = %q/%q, want the grant it relied on", res.AuthID, res.AuthScope)
 	}
 	if res.Why == "" {
 		t.Error("a resolution should say why in one line")
-	}
-}
-
-// FALLBACK is a list of alternates for RUNTIME failure, drawn only from what is
-// authorized and capable.
-func TestChainIsAuthorizedAndExcludesTheChoice(t *testing.T) {
-	env := Env{
-		Available:      []string{"codex", "claude-code"},
-		Authorizations: Authorizations{grant(t, "codex", ScopeAll, "", "")},
-		Task:           "t",
-	}
-	chain := Chain(Policy{Model: ModelAuto,
-		Fallback: []string{"codex", "claude-code", Hosted}}, env, "codex")
-	for _, id := range chain {
-		if id == "codex" {
-			t.Error("the chosen runtime must not appear in its own fallback chain")
-		}
-		if id == "claude-code" {
-			t.Error("an unauthorized runtime must never be a fallback")
-		}
-	}
-	if len(chain) != 1 || chain[0] != Hosted {
-		t.Errorf("chain = %v, want just the hosted gateway", chain)
 	}
 }
 

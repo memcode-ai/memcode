@@ -26,7 +26,7 @@ func triggered(t *testing.T, body string) task.Task {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return tk
+	return withRuntime(tk)
 }
 
 const daily = `version: 1

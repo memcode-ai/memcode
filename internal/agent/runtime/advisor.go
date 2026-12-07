@@ -139,3 +139,17 @@ func (s *Session) ReviewPlanWith(ctx context.Context, plan string, b wire.Execut
 	}
 	return text, servedBy
 }
+
+// ChildBindingEnv is the environment that makes a detached child (a
+// background agent, a dispatch) run on this session's execution binding —
+// the same model on the same source — or refuse to start.
+func (s *Session) ChildBindingEnv() ([]string, error) {
+	b, ok, err := s.runner.Binding()
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil // a provider without bindings (test fakes)
+	}
+	return provider.BindingEnv(b.Model, b.Source), nil
+}

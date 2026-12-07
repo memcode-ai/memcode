@@ -37,6 +37,11 @@ const (
 	// EnvEndpointModel is the endpoint's INITIAL model id — used until a /model
 	// choice is remembered for the endpoint (config wins once one exists).
 	EnvEndpointModel = "MEMCODE_ENDPOINT_MODEL"
+	// EnvBindModel / EnvBindSource hand a detached child the execution binding
+	// it must run on (model + source). A child given them binds exactly that
+	// or refuses to start; it never resolves a model or source of its own.
+	EnvBindModel  = "MEMCODE_BIND_MODEL"
+	EnvBindSource = "MEMCODE_BIND_SOURCE"
 	// EnvEndpointContextWindow / EnvEndpointMaxOutput declare the endpoint's
 	// token limits (optional): the context window input+output share, and the
 	// largest output it accepts. Unset = unknown; requests go out unclamped.
