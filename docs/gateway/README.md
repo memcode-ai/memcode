@@ -193,14 +193,23 @@ inbox) and ride the task into the engine as native image/document blocks.
 Everything downstream of the adapter addresses media by spool ID, never by
 path — the spool is the trust boundary.
 
-Voice notes are transcribed gateway-side (OpenAI `gpt-4o-mini-transcribe`
-falling back to `whisper-1`, or Gemini — picked by whichever key is present)
-and the transcript becomes the task text; audio never reaches the engine.
-Without either key a voice-only message gets an honest "not configured" reply.
+Voice notes are transcribed gateway-side on exactly the provider and model
+`voice.transcribe` names in `gateway.yaml`, and the transcript becomes the task
+text; audio never reaches the engine. Nothing is picked from whichever key is
+exported and a failing model never falls back to another one. Unconfigured (or
+missing the named provider's key) means a voice-only message gets an honest
+"not configured" reply.
+
+```yaml
+voice:
+  transcribe: { provider: openai, model: gpt-4o-mini-transcribe }   # or { provider: gemini, model: gemini-2.5-flash }
+  speak:      { provider: openai, model: gpt-4o-mini-tts, voice: alloy }
+```
+
 Optionally, `channels.<name>.voice_replies: in_kind|always` (default `off`)
-synthesizes an OGG/Opus voice reply (OpenAI `gpt-4o-mini-tts` — the full text
-is always sent alongside, code blocks are never spoken, synthesis failures
-degrade to text).
+synthesizes an OGG/Opus voice reply on `voice.speak` (the full text is always
+sent alongside, code blocks are never spoken, synthesis failures degrade to
+text).
 
 ## Import from OpenClaw
 

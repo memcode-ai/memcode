@@ -44,7 +44,7 @@ func TestWebSearchRetriesColdStart(t *testing.T) {
 	var notified int
 	c := New(srv.URL, "tok", WithRetryNotify(func(int, error, time.Duration) { notified++ }))
 	fastRetry(c)
-	out, err := c.WebSearch(context.Background(), "q")
+	out, err := c.WebSearchModel(context.Background(), "q", wire.ExecutionBinding{Model: "sonnet", Source: "gateway", Billing: "credits"})
 	if err != nil || out != "answer" {
 		t.Fatalf("WebSearch = %q, %v", out, err)
 	}
@@ -69,7 +69,7 @@ func TestNonRetryableSurfacesImmediately(t *testing.T) {
 	srv, calls := flaky(t, 99, http.StatusForbidden, ``)
 	c := New(srv.URL, "tok")
 	fastRetry(c)
-	if _, err := c.WebSearch(context.Background(), "q"); err == nil {
+	if _, err := c.WebSearchModel(context.Background(), "q", wire.ExecutionBinding{Model: "sonnet", Source: "gateway", Billing: "credits"}); err == nil {
 		t.Fatal("want the 403 to surface")
 	}
 	if *calls != 1 {

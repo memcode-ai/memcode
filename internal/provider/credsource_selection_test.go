@@ -1,6 +1,9 @@
 package provider
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Subscription sources are user-facing labels for credential sources.
 func TestServingLabels(t *testing.T) {
@@ -31,31 +34,25 @@ func TestSubscriptionEndpointName(t *testing.T) {
 	}
 }
 
-func TestExplicitCredentialSource(t *testing.T) {
-	t.Setenv(EnvCredentialSource, "")
-	if ExplicitCredentialSource() {
-		t.Fatal("empty source reported as explicit")
-	}
-	t.Setenv(EnvCredentialSource, "claude")
-	if !ExplicitCredentialSource() {
-		t.Fatal("selected source not reported as explicit")
-	}
-}
-
-func TestSelectedSourceUnresolvedWhenSignedOut(t *testing.T) {
-	// A selected source with no live login must be reported, not swallowed —
-	// this is the boot warning's trigger. (No real Claude/Codex login exists
-	// in the test environment, so resolution fails by construction.)
-	t.Setenv(EnvCredentialSource, "claude")
+// A selected subscription that does not resolve is NOT replaced by an exported
+// API key for the same vendor: binding the subscription refuses, and the own
+// key is only ever its own, separately selectable source.
+func TestSelectedSubscriptionNeverFallsBackToOwnKey(t *testing.T) {
+	clearBackendEnv(t)
 	t.Setenv("HOME", t.TempDir()) // no ~/.claude login
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	src, bad := SelectedSourceUnresolved()
-	if !bad || src != "claude" {
-		t.Fatalf("SelectedSourceUnresolved() = (%q, %v), want (claude, true)", src, bad)
+	t.Setenv(EnvCredentials, "claude")
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-own")
+	l := NewFromEnvLazy()
+	if _, err := l.NewExecutionBinding("sonnet", "claude-sub"); err == nil {
+		t.Fatal("an unresolved Claude subscription bound anyway")
 	}
-	t.Setenv(EnvCredentialSource, "")
-	if _, bad := SelectedSourceUnresolved(); bad {
-		t.Fatal("no source selected but reported unresolved")
+	b, err := l.NewExecutionBinding("sonnet", "ownkey:anthropic")
+	if err != nil || b.Source != "ownkey:anthropic" {
+		t.Fatalf("the own key must remain its own explicit source: %+v %v", b, err)
+	}
+	if _, ok := l.Endpoint(); ok {
+		t.Fatal("no source may become an exclusive endpoint")
 	}
 }
 
@@ -144,5 +141,20 @@ func TestLazyMemcodeAccountKeepsAllSubscriptionSources(t *testing.T) {
 	}
 	if len(want) != 0 {
 		t.Fatalf("missing sources: %+v from %+v", want, sources)
+	}
+}
+
+// A retired model name never binds as its replacement: that would serve a
+// different model than the one named. The refusal names the replacement.
+func TestRetiredModelNameIsRefusedNotSubstituted(t *testing.T) {
+	clearBackendEnv(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk-ant-own")
+	l := NewFromEnvLazy()
+	_, err := l.NewExecutionBinding("gpt-oss-120b", "ownkey:anthropic")
+	if err == nil || !strings.Contains(err.Error(), "retired") || !strings.Contains(err.Error(), "haiku") {
+		t.Fatalf("retired alias must refuse and name its replacement, got %v", err)
+	}
+	if b, err := l.NewExecutionBinding("haiku", "ownkey:anthropic"); err != nil || b.Model != "haiku" {
+		t.Fatalf("the live label binds: %+v %v", b, err)
 	}
 }

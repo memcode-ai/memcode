@@ -1,8 +1,6 @@
-// Package provider defines the (model, embedding, edit-apply) boundaries the
-// engine talks to, plus the default Claude model tiers. v1 wires NO
-// implementations here — these are the seams the model-backed phases
-// (understand, learn, agent) plug into. Defaults are recorded now so the tiered
-// strategy is explicit and configurable.
+// Package provider defines the model boundaries the engine talks to and the
+// credential sources and execution bindings that serve them. There are no
+// model tiers or defaults here: the user's selection names the model.
 package provider
 
 import (
@@ -16,34 +14,6 @@ import (
 	"github.com/memcode-ai/memcode/catalog"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
-
-// Tier names the role of a model call. Each maps to a sensible default model
-// but is overridable via config.
-type Tier string
-
-const (
-	TierPlanner     Tier = "planner"
-	TierCoder       Tier = "coder"
-	TierReviewer    Tier = "reviewer"
-	TierSynthesizer Tier = "synthesizer"
-	TierClassifier  Tier = "classifier"
-)
-
-// DefaultModel returns the default model id for a tier.
-//
-//	planner, reviewer        -> Sol    (hard reasoning — the frontier tier)
-//	coder, synthesizer       -> Terra  (the everyday default)
-//	classifier               -> Luna   (the reducer's cheap, frequent router)
-func DefaultModel(t Tier) string {
-	switch t {
-	case TierPlanner, TierReviewer:
-		return catalog.ModelSol
-	case TierClassifier:
-		return catalog.ModelLuna
-	default:
-		return catalog.ModelTerra
-	}
-}
 
 // ShortModel maps a model id back to its short alias for display (the inverse of
 // ResolveAlias). Unknown ids are returned unchanged.
@@ -189,23 +159,6 @@ func APIURL() string {
 	return DefaultAPIURL
 }
 
-// NewFromEnv constructs the backend connection from the environment — the ONE
-// place the connection story lives. Call it at the cmd boundary after
-// LoadDotEnv. Backend selection: a memcode token → the hosted gateway at
-// {api}/v1; else a configured endpoint (MEMCODE_ENDPOINT_URL, or a resolved
-// config endpoint passed by the caller) → the same compat transport pointed
-// at it; else the signed-out error. ONE turn transport either way (wire.go). The variadic endpoint lets callers that load project
-// config pass its resolved endpoint without this package importing config.
-func NewFromEnv(endpoints ...Endpoint) (ModelProvider, error) {
-	if token := os.Getenv(EnvAPIToken); token != "" {
-		return dial(APIURL(), token), nil
-	}
-	if ep, ok := resolveEndpoint(endpoints); ok {
-		return dialEndpoint(ep), nil
-	}
-	return nil, ErrNotConnected()
-}
-
 // ErrNotConnected is the no-backend error. The FIRST thing a fresh install
 // hits, so it leads with the command that fixes it — `memcode login` opens the
 // browser and writes the token itself; the env-file and local-endpoint
@@ -232,32 +185,6 @@ func resolveConfiguredEndpoint(endpoints []Endpoint) (Endpoint, bool) {
 	}
 	if ep, ok := EndpointFromEnv(); ok {
 		return pick(ep)
-	}
-	return Endpoint{}, false
-}
-
-// resolveEndpoint picks the active backend endpoint for non-lazy callers that
-// hold a single connection. Explicit subscription sources and ambient
-// own keys still resolve as endpoints here so one-shot commands keep working.
-func resolveEndpoint(endpoints []Endpoint) (Endpoint, bool) {
-	// An explicitly selected credential source is checked FIRST: the user's
-	// wizard choice must not be shadowed by a stale config endpoint or env
-	// URL. Only when the selected source fails to resolve do the other paths
-	// get a turn (and the boot surfaces that failure — see
-	// SelectedSourceUnresolved).
-	if ExplicitCredentialSource() {
-		if ep, ok := discoverCredentialEndpoint(); ok && SubscriptionEndpointName(ep.Name) {
-			return ep, true
-		}
-	}
-	if ep, ok := resolveConfiguredEndpoint(endpoints); ok {
-		return ep, true
-	}
-	// Last: an ambient exported provider key (no memcode account, no explicit
-	// endpoint). Already carries its own key, so it skips the conventional-key
-	// fill above.
-	if ep, ok := discoverCredentialEndpoint(); ok {
-		return ep, true
 	}
 	return Endpoint{}, false
 }
@@ -291,9 +218,8 @@ func (l *Lazy) sourceSet() []credSource {
 	return nil
 }
 
-// SourceLister is the seam over the attached credential sources: selection
-// reads it for facts (which vendors have a $0 source, which are keyed) and the
-// UI lists them. It never routes.
+// SourceLister is the seam over the attached credential sources: the UI lists
+// them for the model/source selector. It never routes.
 type SourceLister interface {
 	Sources() []SourceInfo
 	GatewayPresent() bool
@@ -458,7 +384,7 @@ func (l *Lazy) WebSearch(ctx context.Context, query string) (string, error) {
 			ans, _, err := w.WebSearch(outboundCtx(ctx, b, "web_search"), model, query)
 			return ans, err
 		}
-		return c.side.WebSearchModel(ctx, query, model)
+		return c.side.WebSearchModel(ctx, query, b)
 	}
 	return "", l.unboundSideErr()
 }
@@ -473,7 +399,7 @@ func (l *Lazy) WebFetch(ctx context.Context, url string) (string, error) {
 			doc, _, err := w.WebFetch(outboundCtx(ctx, b, "web_fetch"), model, url)
 			return doc, err
 		}
-		return c.side.WebFetchModel(ctx, url, model)
+		return c.side.WebFetchModel(ctx, url, b)
 	}
 	return "", l.unboundSideErr()
 }
@@ -512,10 +438,8 @@ type Connector interface {
 	SetCredentials(url, token string)
 }
 
-// EffectiveModel resolves a configured tier value (alias or model id) to the
-// model REQUESTED of the gateway. Model policy is the gateway's call — it may
-// re-target a request at the self-hosted pool — but the requested id still
-// matters: it names the tier intent and prices the counterfactual.
+// EffectiveModel resolves a configured alias or model id to its canonical id.
+// The gateway serves exactly the requested model; it never re-targets.
 func EffectiveModel(s string) string {
 	return ResolveAlias(s)
 }

@@ -21,9 +21,10 @@
 //
 //  1. system-messages convention: first system message = cacheable stable
 //     prefix, second = volatile suffix (3+ concatenate into volatile);
-//  2. `memcode_billing` on the request — the billing-lane the gateway ENFORCES
-//     (byok_preferred | byok_only | credits; never chosen server-side). The
-//     standard `user` field carries session/cache affinity;
+//  2. `memcode_billing` + `memcode_binding` on the request — the payer
+//     (byok_only | credits) and the execution-binding claim the gateway
+//     VALIDATES and ENFORCES (never chosen server-side). The standard `user`
+//     field carries session/cache affinity;
 //  3. assistant messages may carry a memcode_opaque array (vendor reasoning
 //     blocks round-tripped verbatim; the gateway re-expands them);
 //  4. a `memcode` object on the final response/chunk (byok, fallback_reason,
@@ -44,6 +45,17 @@ import (
 )
 
 // ── request ─────────────────────────────────────────────────────────────────
+
+// BindingClaim is the execution binding a memcode client sends with every
+// gateway request. It carries no credential material: Credential is a
+// one-way fingerprint ("key:<hex>") of the bearer token.
+type BindingClaim struct {
+	ContextID  string `json:"context_id"`
+	Model      string `json:"model"`
+	Source     string `json:"source"`
+	Billing    string `json:"billing"`
+	Credential string `json:"credential,omitempty"`
+}
 
 // ChatRequest is POST {prefix}/chat/completions. Decode is deliberately loose:
 // standard knobs the gateway doesn't honor (temperature, top_p, n, …) are
@@ -73,21 +85,21 @@ type ChatRequest struct {
 	// Request.Session (Fireworks sticky routing already keys on `user`).
 	User string `json:"user,omitempty"`
 
-	// MemcodeBilling is the billing-lane extension (memcode backend only):
-	// "" | "byok_preferred" (default — the user's key serves when present, else
-	// credits), "byok_only" (fail if the serving vendor isn't user-keyed —
-	// never touch credits), "credits" (skip BYOK injection; an explicit,
-	// consented, debited serve — the CLI's "retry this turn on credits" path).
-	// The gateway ENFORCES the lane; it never chooses one: byok-preferred
-	// serving still never falls back to credits server-side (the doctrine's
-	// no-silent-billing invariant, now enforcement rather than policy).
+	// MemcodeBilling names the credential that pays (memcode backend only):
+	// "byok_only" (the user's own key for the serving vendor, or refuse —
+	// never credits) or "credits" (memcode credits). A bound request must
+	// send one of the two and it must equal the binding's billing. "" and
+	// "byok_preferred" exist only for legacy unbound clients during the
+	// migration window (see the gateway's binding.go); the gateway never
+	// picks a payer for a bound request.
 	MemcodeBilling string `json:"memcode_billing,omitempty"`
 
 	// MemcodeBinding is the execution-binding extension (memcode backend
-	// only): the binding's context id. A bound request names its credential
-	// in memcode_billing (byok_only or credits); the gateway refuses one that
-	// does not.
-	MemcodeBinding string `json:"memcode_binding,omitempty"`
+	// only): WHAT the client bound — context, model label, source, payer and
+	// the fingerprint of the credential it authenticates with. The gateway
+	// validates every field against the request and the authenticated
+	// identity and refuses any mismatch; it never serves a substitute.
+	MemcodeBinding *BindingClaim `json:"memcode_binding,omitempty"`
 
 	// Accepted-and-ignored standard fields (the gateway owns sampling; one
 	// choice is always served). Declared so intent is documented, not enforced.

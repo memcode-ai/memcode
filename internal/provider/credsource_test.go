@@ -51,7 +51,7 @@ func TestOwnKeyBackendSelection(t *testing.T) {
 		clearBackendEnv(t)
 		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-own")
 		t.Setenv(EnvEndpointURL, "http://localhost:11434/v1")
-		ep, ok := resolveEndpoint(nil)
+		ep, ok := NewFromEnvLazy().Endpoint()
 		if !ok || ep.BaseURL != "http://localhost:11434/v1" {
 			t.Fatalf("an explicit MEMCODE_ENDPOINT_URL must win: %+v (ok=%v)", ep, ok)
 		}
@@ -59,24 +59,22 @@ func TestOwnKeyBackendSelection(t *testing.T) {
 
 	t.Run("no key, no backend", func(t *testing.T) {
 		clearBackendEnv(t)
-		if _, ok := discoverCredentialEndpoint(); ok {
-			t.Error("discovery must find nothing in an empty environment")
+		if NewFromEnvLazy().Connected() {
+			t.Error("an empty environment must not connect anything")
 		}
 	})
 
-	// A source must carry a default model so the first turn works with zero
-	// configuration; MEMCODE_ENDPOINT_MODEL overrides it.
-	t.Run("own key gets a default model, overridable", func(t *testing.T) {
+	// A source carries NO default model: the served model is always the
+	// user's selection. MEMCODE_ENDPOINT_MODEL is an explicit configuration.
+	t.Run("own key has no default model", func(t *testing.T) {
 		clearBackendEnv(t)
 		t.Setenv("ANTHROPIC_API_KEY", "sk-ant-own")
-		ep, ok := discoverCredentialEndpoint()
-		if !ok || ep.Model == "" {
-			t.Fatalf("own-key endpoint must default a model: %+v", ep)
+		if src := NewFromEnvLazy().sourceSet(); len(src) != 1 || src[0].ep.Model != "" {
+			t.Fatalf("own-key source must not default a model: %+v", src)
 		}
 		t.Setenv(EnvEndpointModel, "claude-opus-5")
-		ep, _ = discoverCredentialEndpoint()
-		if ep.Model != "claude-opus-5" {
-			t.Errorf("MEMCODE_ENDPOINT_MODEL must override the default, got %q", ep.Model)
+		if src := NewFromEnvLazy().sourceSet(); len(src) != 1 || src[0].ep.Model != "claude-opus-5" {
+			t.Errorf("MEMCODE_ENDPOINT_MODEL must be honored: %+v", src)
 		}
 	})
 }

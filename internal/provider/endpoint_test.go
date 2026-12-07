@@ -105,28 +105,6 @@ func TestBackendSelectionMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("NewFromEnv mirrors the order", func(t *testing.T) {
-		clearBackendEnv(t)
-		if _, err := NewFromEnv(); err == nil {
-			t.Fatal("no backend must error")
-		}
-		t.Setenv(EnvEndpointURL, "http://localhost:11434/v1")
-		p, err := NewFromEnv()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := p.(*conn).turn.(*compat.Transport); !ok || p.(*conn).side != nil {
-			t.Errorf("NewFromEnv endpoint mode wrong: turn=%T side=%v", p.(*conn).turn, p.(*conn).side)
-		}
-		t.Setenv(EnvAPIToken, "memcode_tok")
-		p, err = NewFromEnv()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, ok := p.(*conn).Endpoint(); ok {
-			t.Error("a token must select hosted even with an endpoint configured")
-		}
-	})
 }
 
 // TestEndpointSideChannelsAbsent: the gateway-only capabilities fail cleanly

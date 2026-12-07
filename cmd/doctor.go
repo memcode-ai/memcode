@@ -71,7 +71,7 @@ of the directory you run from.`,
 		if ep, ok := cfg.ResolveEndpoint(); ok {
 			endpoints = append(endpoints, ep)
 		}
-		if p, err := provider.NewFromEnv(endpoints...); err == nil {
+		if p := provider.NewFromEnvLazy(endpoints...); p.Connected() {
 			prov = p
 		}
 

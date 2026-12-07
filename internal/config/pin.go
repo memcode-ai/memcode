@@ -180,3 +180,14 @@ func ResolvePinSeeded(cfg *Config, override string) (label string, window int, w
 // The DELEGATED pin lived here briefly, then as the policy target
 // agent.delegated. Both are gone: every worker serves the session's own
 // execution binding.
+
+// SelectedModel is the model the user has actually selected — the workspace
+// pin, else the user-level pin — or "" when none exists. Unlike ResolvePin it
+// never seeds from default_model: unattended work (autonomy, schedules) runs
+// only on an explicit selection and refuses otherwise.
+func SelectedModel(cfg *Config) string {
+	if cfg != nil && cfg.PinnedModel != "" {
+		return cfg.PinnedModel
+	}
+	return loadUserPrefs().PinnedModel
+}

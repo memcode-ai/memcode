@@ -28,19 +28,12 @@ func StateDir(root string) string { return statedir.For(root) }
 // ConfigFile is the config filename inside DirName.
 const ConfigFile = "config.json"
 
-// ModelTiers maps the engine's model roles to concrete model ids. Values may be
-// aliases ("opus"|"sonnet"|"haiku") or full model ids; resolve with
-// provider.ResolveAlias.
-// ModelTiers is LEGACY. Planner/Classifier/Explorer selected nothing once the
-// pin became the single selection authority, and are no longer read or
-// defaulted — they remain only so an existing config file still parses. Coder
-// is still consulted, but only as the session's DISPLAY model at startup.
-//
-// Which model runs what is now two pins: PinnedModel (primary) and
-// DelegatedModel (sub-agents and scouts). Do not add roles here.
+// ModelTiers is LEGACY: none of its roles selects anything. The fields remain
+// only so an existing config file still parses. The session model is the pin
+// (PinnedModel); every call runs on the session's execution binding.
 type ModelTiers struct {
 	Planner    string `json:"planner,omitempty"`    // legacy, ignored
-	Coder      string `json:"coder"`                // startup display model only
+	Coder      string `json:"coder,omitempty"`      // legacy, ignored
 	Classifier string `json:"classifier,omitempty"` // legacy, ignored
 	Explorer   string `json:"explorer,omitempty"`   // legacy, ignored
 }
@@ -109,8 +102,7 @@ type Config struct {
 
 	// PinnedModel is this workspace's model: a catalog label ("sonnet",
 	// "glm-5p2") the whole session runs on — main loop, plan drafting, delegated
-	// workers. Internal plumbing (classify, compact, shrinkwrap) rides the
-	// catalog's utility_model instead.
+	// workers and internal plumbing (classify, compact, shrinkwrap) alike.
 	//
 	// Empty means "this workspace has never chosen": ResolvePin then falls
 	// through to the user-level store, and finally seeds from default_model and
@@ -248,12 +240,6 @@ var ErrNotInitialized = errors.New("memcode is not initialized in this project")
 // defaultConfig returns the configuration written by `memcode init`.
 func defaultConfig() Config {
 	return Config{
-		Models: ModelTiers{
-			Planner:    provider.DefaultModel(provider.TierPlanner),
-			Coder:      provider.DefaultModel(provider.TierCoder),
-			Classifier: provider.DefaultModel(provider.TierClassifier),
-			Explorer:   "haiku", // legacy alias — resolves to the cheap tier; gateway ignores the CLI's model field anyway
-		},
 		Exclude: []string{
 			"node_modules", ".git", "dist", "build", ".next", "vendor",
 		},
@@ -418,32 +404,13 @@ func (c *Config) pruneSubscriptionEndpoints() bool {
 	return true
 }
 
-// applyDefaults fills model tiers that have a documented fallback, so a config written
-// before a tier existed (or left blank) still loads instead of hard-failing. Explorer —
-// the read-only scout lane — defaults to Haiku, exactly as its field doc promises. Planner
-// and Coder have no default and stay required (see Validate).
-func (c *Config) applyDefaults() {
-	if c.Vendor == "" {
-		c.Vendor = "openai" // the gateway default strong tier in hybrid mode
-	}
-}
+// applyDefaults is a no-op kept for the load path: no model, tier or vendor
+// is ever defaulted — the pin is the only model authority.
+func (c *Config) applyDefaults() {}
 
-// Validate checks the config for values that would fail downstream — currently
-// that every required model tier has a non-empty value. path is the config file
-// path (passed in so the error names the file the user needs to edit). Empty
-// tiers are sent to the gateway as empty model ids, which produce opaque errors;
-// this catches them locally with an actionable message instead.
-func (c *Config) Validate(path string) error {
-	var missing []string
-	if c.Models.Coder == "" {
-		missing = append(missing, "models.coder")
-	}
-	if len(missing) == 0 {
-		return nil
-	}
-	return fmt.Errorf("%s: model tier(s) must not be empty — set %s in %s",
-		strings.Join(missing, ", "), strings.Join(missing, ", "), path)
-}
+// Validate checks the config for values that would fail downstream. No model
+// field is required: the session model is the user's pin (/model).
+func (c *Config) Validate(path string) error { return nil }
 
 // ── custom endpoints (one-wire Phase C) ─────────────────────────────────────
 

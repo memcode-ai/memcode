@@ -152,14 +152,24 @@ func Run(ctx context.Context, root string, mainStore store.Store, settings gwcon
 		}
 	}()
 
+	// Speech is explicit configuration (voice.transcribe / voice.speak); a
+	// misconfiguration is reported and voice stays off — never a substitute.
+	stt, sttErr := newTranscriber(settings.Voice)
+	if sttErr != nil {
+		fmt.Fprintf(out, "gateway: voice transcription disabled: %v\n", sttErr)
+	}
+	tts, ttsErr := newSpeaker(settings.Voice)
+	if ttsErr != nil {
+		fmt.Fprintf(out, "gateway: voice replies disabled: %v\n", ttsErr)
+	}
 	rt := &runtime{
 		root:          root,
 		gw:            gw,
 		mainStore:     mainStore,
 		settings:      settings,
 		mediaDir:      mediaDir,
-		stt:           newTranscriber(),
-		tts:           newSpeaker(),
+		stt:           stt,
+		tts:           tts,
 		byName:        make(map[string]replySender, 4),
 		disp:          newDispatcher(),
 		out:           out,

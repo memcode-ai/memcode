@@ -101,8 +101,9 @@ func TestInitAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	if cfg.Models.Coder == "" {
-		t.Error("expected a default coder model")
+	// init writes no model: the session model is the user's pin, never a default tier.
+	if cfg.Models.Coder != "" || cfg.Models.Planner != "" || cfg.Models.Classifier != "" || cfg.Models.Explorer != "" {
+		t.Errorf("init must not write default models: %+v", cfg.Models)
 	}
 	if len(cfg.Exclude) == 0 {
 		t.Error("expected default exclude patterns")

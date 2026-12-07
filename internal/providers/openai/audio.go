@@ -10,29 +10,37 @@ import (
 	oai "github.com/openai/openai-go/v3"
 )
 
-// Audio models: cheap-and-fast defaults with the open-source Whisper as the
-// fallback for accounts that haven't enabled the 4o audio models.
-const (
-	transcribeModel         = "gpt-4o-mini-transcribe"
-	transcribeFallbackModel = "whisper-1"
-	speechModel             = "gpt-4o-mini-tts"
-	speechVoice             = "alloy"
-)
+// AudioTranscriber transcribes on exactly one configured model.
+type AudioTranscriber struct {
+	o     *OpenAI
+	model string
+}
+
+// Transcriber binds transcription to model. A failure surfaces; there is no
+// fallback model.
+func (o *OpenAI) Transcriber(model string) *AudioTranscriber {
+	return &AudioTranscriber{o: o, model: strings.TrimSpace(model)}
+}
 
 // Transcribe converts an audio file (ogg/mp3/m4a/wav/…) to text via the audio
-// transcriptions endpoint. Exported from the provider home so the OpenAI SDK
-// stays contained here (TestVendorSDKsOnlyInTheirAdapters); the gateway calls
-// it for inbound voice notes. Tries the 4o mini transcribe model first and
-// falls back to whisper-1 once on any API error.
-func (o *OpenAI) Transcribe(ctx context.Context, path, mime string) (string, error) {
-	text, err := o.transcribeWith(ctx, path, transcribeModel)
-	if err == nil {
-		return text, nil
+// transcriptions endpoint on the configured model. Exported from the provider
+// home so the OpenAI SDK stays contained here.
+func (t *AudioTranscriber) Transcribe(ctx context.Context, path, mime string) (string, error) {
+	if t.model == "" {
+		return "", fmt.Errorf("openai transcription: no model configured")
 	}
-	if text, ferr := o.transcribeWith(ctx, path, transcribeFallbackModel); ferr == nil {
-		return text, nil
-	}
-	return "", err
+	return t.o.transcribeWith(ctx, path, t.model)
+}
+
+// AudioSpeaker synthesizes speech on exactly one configured model and voice.
+type AudioSpeaker struct {
+	o            *OpenAI
+	model, voice string
+}
+
+// Speaker binds speech synthesis to model and voice.
+func (o *OpenAI) Speaker(model, voice string) *AudioSpeaker {
+	return &AudioSpeaker{o: o, model: strings.TrimSpace(model), voice: strings.TrimSpace(voice)}
 }
 
 func (o *OpenAI) transcribeWith(ctx context.Context, path, model string) (string, error) {
@@ -56,15 +64,18 @@ func (o *OpenAI) transcribeWith(ctx context.Context, path, model string) (string
 	return text, nil
 }
 
-// Speak synthesizes speech for text and returns OGG/Opus bytes — the container
+// Speak synthesizes speech for text on the configured model/voice and returns OGG/Opus bytes — the container
 // chat platforms accept as a voice note directly, so no transcoding step (and
 // no ffmpeg) is needed anywhere downstream.
-func (o *OpenAI) Speak(ctx context.Context, text string) ([]byte, error) {
-	client := o.client()
+func (sp *AudioSpeaker) Speak(ctx context.Context, text string) ([]byte, error) {
+	if sp.model == "" || sp.voice == "" {
+		return nil, fmt.Errorf("openai speech: model and voice must be configured")
+	}
+	client := sp.o.client()
 	resp, err := client.Audio.Speech.New(ctx, oai.AudioSpeechNewParams{
 		Input:          text,
-		Model:          speechModel,
-		Voice:          oai.AudioSpeechNewParamsVoiceUnion{OfString: oai.String(speechVoice)},
+		Model:          oai.SpeechModel(sp.model),
+		Voice:          oai.AudioSpeechNewParamsVoiceUnion{OfString: oai.String(sp.voice)},
 		ResponseFormat: oai.AudioSpeechNewParamsResponseFormatOpus,
 	})
 	if err != nil {

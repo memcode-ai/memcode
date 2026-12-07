@@ -31,7 +31,7 @@ import (
 // IsTerminal reports whether an error will fail identically no matter which
 // model receives it — billing and auth state, or a request WE malformed.
 //
-// Callers outside the fallback walk need this too. A delegated worker that dies
+// Callers outside the recovery loop need this too. A delegated worker that dies
 // on a terminal error is not a retryable tool failure: handing "agent failed"
 // back to the model invites it to try again, and it did — a Gemini
 // thought-signature 400 was retried roughly 150 times over 12 minutes, because
@@ -174,13 +174,13 @@ func retryDelay(d time.Duration) time.Duration {
 // infrastructure-class failures. call runs one attempt against req.Pin;
 // emitted reports whether any output reached the user (streamed text), and
 // once it has, nothing is retried.
-func (r *Runner) runWithRecovery(ctx context.Context, req wire.Request, res resolved, _ provider.ModelsInfo,
+func (r *Runner) runWithRecovery(ctx context.Context, req wire.Request, res resolved,
 	emitted func() bool, call func(wire.Request) (wire.Response, error)) (wire.Response, error) {
 
 	for attempt := 0; ; attempt++ {
 		resp, err := call(req)
 		if err == nil {
-			r.finalize(&resp, res, "")
+			r.finalize(&resp, res)
 			return resp, nil
 		}
 		if billingClass(err) {
@@ -202,17 +202,9 @@ func (r *Runner) runWithRecovery(ctx context.Context, req wire.Request, res reso
 }
 
 // finalize stamps the client-side serving truth the footer/⇄ line read: the
-// absorb/fallback reason this policy decided, the requested label, and the
-// backend derived from the served label's vendor (the one-wire response
-// extension doesn't carry backend — the client knows).
-func (r *Runner) finalize(resp *wire.Response, res resolved, fallbackReason string) {
-	if resp.FallbackReason == "" {
-		if fallbackReason != "" {
-			resp.FallbackReason = fallbackReason
-		} else if res.reason != "" {
-			resp.FallbackReason = res.reason
-		}
-	}
+// requested label and the backend derived from the served label's vendor (the
+// one-wire response extension doesn't carry backend — the client knows).
+func (r *Runner) finalize(resp *wire.Response, res resolved) {
 	if resp.RequestedModel == "" {
 		resp.RequestedModel = res.label
 	}

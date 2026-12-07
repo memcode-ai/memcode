@@ -82,7 +82,7 @@ func (s *selection) models(ctx context.Context) provider.ModelsInfo {
 
 // catalogInfo builds the degraded control-plane snapshot from the embedded
 // catalog: every chat-capable label, no byok/credits/role facts. Selection
-// still works (tier fallbacks resolve); the gateway enforces the rest.
+// still works (labels and windows resolve); the gateway enforces the rest.
 func catalogInfo() provider.ModelsInfo {
 	var info provider.ModelsInfo
 	for _, m := range catalog.CatalogModels() {
@@ -101,7 +101,6 @@ func catalogInfo() provider.ModelsInfo {
 type resolved struct {
 	label  string // the concrete model label to request ("" only on err)
 	pinned bool   // the user's explicit /model choice served as-is
-	reason string // client-side absorb reason ("vision" | "document" | "context_overflow") for the ⇄ line
 	err    error  // turn-fatal capability refusal
 }
 
@@ -142,10 +141,8 @@ func resolveHosted(it wire.Intent, req wire.Request, info provider.ModelsInfo) r
 // belongs to the user now, so a capability gap is a visible refusal that names
 // the fix.
 //
-// Provider and TRANSPORT failures are a different thing and still absorb —
-// recover.go walks the catalog's declared fallback chain and names the
-// substitute on the exchange line. That is infrastructure resilience, not model
-// selection.
+// Provider and TRANSPORT failures retry the SAME call on the SAME model and
+// source (recover.go), or surface. Nothing substitutes another model.
 func resolveModelFact(label string, info provider.ModelsInfo) provider.ModelFact {
 	if f, ok := info.Fact(label); ok {
 		return f

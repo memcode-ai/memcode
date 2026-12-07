@@ -24,6 +24,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/atomicfile"
 	"github.com/memcode-ai/memcode/internal/browser"
 	"github.com/memcode-ai/memcode/internal/browser/broker"
+	"github.com/memcode-ai/memcode/internal/config"
 	gwconfig "github.com/memcode-ai/memcode/internal/gateway/config"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/mcp"
@@ -166,12 +167,11 @@ func gwWake(ctx context.Context, st *autonomy.Store, home, agent string, cfg gwc
 	} else if !hasPol {
 		return "blocked: no approved policy — stage and approve one first (gw_policy)", nil
 	}
-	provider.LoadDotEnv()
-	prov, err := provider.NewFromEnv()
+	runner, err := autonomyRunner(cfg)
 	if err != nil {
-		return "", fmt.Errorf("no model configured: %w", err)
+		return "", err
 	}
-	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: autonomyRunner(prov)}
+	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: runner}
 	out, err := ex.RunOnce(ctx)
 	if err != nil {
 		return "", err
@@ -213,12 +213,11 @@ func gwAnswer(ctx context.Context, st *autonomy.Store, home, agent, id, answer s
 	if in.Status != "pending" {
 		return "", fmt.Errorf("interaction %q is not pending (already answered or cancelled) — answering again would re-run its side effects", id)
 	}
-	provider.LoadDotEnv()
-	prov, err := provider.NewFromEnv()
+	runner, err := autonomyRunner(cfg)
 	if err != nil {
-		return "", fmt.Errorf("no model configured: %w", err)
+		return "", err
 	}
-	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: autonomyRunner(prov)}
+	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agent, Objective: cfg.Objective, Runner: runner}
 	// Resume FIRST, mark answered only after: a failed resume must stay
 	// retryable rather than swallowing the answer.
 	out, err := ex.ResumeSuspended(ctx, in, answer)
@@ -372,10 +371,14 @@ func mcpConnectChrome(ctx context.Context) *mcp.Manager {
 	}, mcp.Options{Version: "0.1.0"})
 }
 
-// autonomyRunner pins an autonomy run to the user's selected model; the runner
-// then binds it to one credential source for the whole run.
-func autonomyRunner(prov provider.ModelProvider) *llm.Runner {
-	r := llm.NewRunner(prov)
-	pinRunner(prov, r, nil)
-	return r
+// autonomyRunner binds an autonomy run to the agent's explicit model and
+// source (else the user's selected model on its one serving source). No
+// default model, no credential fallback.
+func autonomyRunner(cfg gwconfig.Agent) (*llm.Runner, error) {
+	provider.LoadDotEnv()
+	model := cfg.Model
+	if model == "" {
+		model = config.SelectedModel(nil)
+	}
+	return autonomy.NewBoundRunner(provider.NewFromEnvLazy(), model, cfg.Source)
 }

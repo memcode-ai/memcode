@@ -6,39 +6,33 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+
+	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// WebSearch proxies the gateway's server-side web_search capability.
-func (c *Client) WebSearch(ctx context.Context, query string) (string, error) {
-	return c.WebSearchModel(ctx, query, "")
+// WebSearchModel proxies /v1/websearch on exactly the bound model, sending
+// the binding claim and its payer so the gateway validates and enforces them
+// (it never charges credits for a byok_only binding).
+func (c *Client) WebSearchModel(ctx context.Context, query string, b wire.ExecutionBinding) (string, error) {
+	return c.webText(ctx, "/v1/websearch", sideBody(b, map[string]any{"query": query}))
 }
 
-// WebSearchModel proxies /v1/websearch, optionally hinting the pinned model so
-// the gateway routes to the matching vendor's web search tool.
-func (c *Client) WebSearchModel(ctx context.Context, query, model string) (string, error) {
-	payload := map[string]string{"query": query}
-	if model != "" {
-		payload["model"] = model
+// WebFetchModel proxies /v1/webfetch the same way.
+func (c *Client) WebFetchModel(ctx context.Context, url string, b wire.ExecutionBinding) (string, error) {
+	return c.webText(ctx, "/v1/webfetch", sideBody(b, map[string]any{"url": url}))
+}
+
+func sideBody(b wire.ExecutionBinding, in map[string]any) map[string]any {
+	in["model"] = b.Model
+	in["memcode_billing"] = b.Billing
+	in["memcode_binding"] = map[string]string{
+		"context_id": b.ContextID, "model": b.Model, "source": b.Source,
+		"billing": b.Billing, "credential": b.Credential,
 	}
-	return c.webText(ctx, "/v1/websearch", payload)
+	return in
 }
 
-// WebFetch proxies the gateway's server-side web_fetch capability.
-func (c *Client) WebFetch(ctx context.Context, url string) (string, error) {
-	return c.WebFetchModel(ctx, url, "")
-}
-
-// WebFetchModel proxies /v1/webfetch, optionally hinting the pinned model so
-// the gateway routes to the matching vendor's web fetch tool.
-func (c *Client) WebFetchModel(ctx context.Context, url, model string) (string, error) {
-	payload := map[string]string{"url": url}
-	if model != "" {
-		payload["model"] = model
-	}
-	return c.webText(ctx, "/v1/webfetch", payload)
-}
-
-func (c *Client) webText(ctx context.Context, path string, in map[string]string) (string, error) {
+func (c *Client) webText(ctx context.Context, path string, in map[string]any) (string, error) {
 	body, err := json.Marshal(in)
 	if err != nil {
 		return "", err

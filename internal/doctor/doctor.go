@@ -118,7 +118,7 @@ func Check(ctx context.Context, st store.Store, root string, prov provider.Model
 		default:
 			detail := plural(len(info.Models), "servable model")
 			if info.CreditsExhausted {
-				detail += " · credits exhausted (BYOK lanes only)"
+				detail += " · credits exhausted (only models served on your own keys)"
 			}
 			add("control plane", OK, detail)
 		}

@@ -123,8 +123,8 @@ func (l *Ledger) record(reqModel string, p Purpose, r wire.Response, latency tim
 	if p == "" {
 		p = Other
 	}
-	// Price what actually ran: an absorb or a fallback hop can serve a different
-	// model, and resp.Model/Backend are the serving ground truth.
+	// Price what actually ran: resp.Model/Backend are the serving ground truth
+	// (always the bound model; the outbound guard refuses anything else).
 	model := r.Model
 	if model == "" {
 		model = reqModel // legacy providers that don't tag — price as requested
@@ -223,8 +223,8 @@ type ModelRunner interface {
 // Since the all-policy-client-side migration it is also THE routing authority:
 // every call's model is the pin, bound to one credential source (binding.go),
 // with capability checks over the /v1/models control plane (resolve.go), and
-// failed calls recover here (recover.go fallback walk). The backend — gateway,
-// Ollama, anything OpenAI-compatible — just serves what this picks.
+// failed calls retry the same model here (recover.go). The backend — gateway,
+// Ollama, anything OpenAI-compatible — just serves the bound model.
 type Runner struct {
 	prov    provider.ModelProvider
 	ledger  *Ledger
@@ -589,10 +589,10 @@ func hasUsage(resp wire.Response) bool {
 		resp.CacheReadTokens > 0 || resp.CacheWriteTokens > 0
 }
 
-// Complete runs a non-streamed call — selection, the recovery walk, and
+// Complete runs a non-streamed call — selection, same-model recovery, and
 // metering (usage, cost, latency, backend).
 func (r *Runner) Complete(ctx context.Context, p Purpose, req wire.Request) (wire.Response, error) {
-	res, info, active, err := r.prepare(ctx, p, &req)
+	res, _, active, err := r.prepare(ctx, p, &req)
 	if err != nil {
 		return wire.Response{}, err
 	}
@@ -602,7 +602,7 @@ func (r *Runner) Complete(ctx context.Context, p Purpose, req wire.Request) (wir
 		r.meter(req.Model, p, resp, err, start)
 		return resp, err
 	}
-	resp, err := r.runWithRecovery(ctx, req, res, info,
+	resp, err := r.runWithRecovery(ctx, req, res,
 		func() bool { return false }, // Complete is atomic: a failed call emitted nothing
 		func(rq wire.Request) (wire.Response, error) { return r.prov.Complete(ctx, rq) })
 	r.meter(req.Model, p, resp, err, start)
@@ -610,14 +610,14 @@ func (r *Runner) Complete(ctx context.Context, p Purpose, req wire.Request) (wir
 }
 
 // Stream runs a streamed call (live deltas via h) with the same selection +
-// recovery; the emitted-output guard stops the fallback walk the moment any
+// recovery; the emitted-output guard stops same-model retries the moment any
 // delta reached the user. Falls back to Complete if the provider can't stream.
 func (r *Runner) Stream(ctx context.Context, p Purpose, req wire.Request, h wire.StreamHandler) (wire.Response, error) {
 	s, ok := r.prov.(provider.Streamer)
 	if !ok {
 		return r.Complete(ctx, p, req)
 	}
-	res, info, active, err := r.prepare(ctx, p, &req)
+	res, _, active, err := r.prepare(ctx, p, &req)
 	if err != nil {
 		return wire.Response{}, err
 	}
@@ -633,7 +633,7 @@ func (r *Runner) Stream(ctx context.Context, p Purpose, req wire.Request, h wire
 		orig := h.Text
 		wrapped.Text = func(d string) { emitted = true; orig(d) }
 	}
-	resp, err := r.runWithRecovery(ctx, req, res, info,
+	resp, err := r.runWithRecovery(ctx, req, res,
 		func() bool { return emitted },
 		func(rq wire.Request) (wire.Response, error) { return s.Stream(ctx, rq, wrapped) })
 	r.meter(req.Model, p, resp, err, start)

@@ -120,35 +120,35 @@ func (c *conn) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler)
 }
 
 func (c *conn) WebSearch(ctx context.Context, query string) (string, error) {
-	model, err := c.sideModel(ctx, "web search")
+	b, err := c.sideBinding(ctx, "web search")
 	if err != nil {
 		return "", err
 	}
-	return c.side.WebSearchModel(ctx, query, model)
+	return c.side.WebSearchModel(ctx, query, b)
 }
 
 func (c *conn) WebFetch(ctx context.Context, url string) (string, error) {
-	model, err := c.sideModel(ctx, "web fetch")
+	b, err := c.sideBinding(ctx, "web fetch")
 	if err != nil {
 		return "", err
 	}
-	return c.side.WebFetchModel(ctx, url, model)
+	return c.side.WebFetchModel(ctx, url, b)
 }
 
-// sideModel returns the model a gateway side channel may run on: the bound
-// model when ctx carries a binding for THIS gateway connection.
-func (c *conn) sideModel(ctx context.Context, capability string) (string, error) {
+// sideBinding returns the binding a gateway side channel runs on: the ctx's
+// binding when it is for THIS gateway connection.
+func (c *conn) sideBinding(ctx context.Context, capability string) (wire.ExecutionBinding, error) {
 	if c.side == nil {
-		return "", ErrGatewayOnly
+		return wire.ExecutionBinding{}, ErrGatewayOnly
 	}
 	b, ok := BindingFrom(ctx)
 	if !ok {
-		return "", ErrMissingBinding
+		return wire.ExecutionBinding{}, ErrMissingBinding
 	}
 	if b.Source != SourceGateway || b.Destination != c.url || b.Credential != c.cred {
-		return "", &ErrSideChannelUnbound{Capability: capability, Source: b.Source}
+		return wire.ExecutionBinding{}, &ErrSideChannelUnbound{Capability: capability, Source: b.Source}
 	}
-	return b.Model, nil
+	return b, nil
 }
 
 // Endpoint reports the arbitrary endpoint this conn dials, ok=false for the

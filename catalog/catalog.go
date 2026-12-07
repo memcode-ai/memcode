@@ -96,12 +96,6 @@ type CatalogModel struct {
 	// what the vendor's own migration does. A real label always wins over an
 	// alias, so an alias can never shadow a live model.
 	Aliases []string `json:"aliases,omitempty"`
-
-	// Fallback is the model's mid-turn failure chain, in LABELS: who covers
-	// when this model errors after transport retries, walked IN ORDER by the
-	// CLI's recovery executor (availability/billing filtering happens at walk
-	// time, client-side). Data, not Go — the routing doctrine lives here.
-	Fallback []string `json:"fallback,omitempty"`
 }
 
 // familyRule is one ordered substring rule for ids the catalog doesn't list
@@ -146,20 +140,6 @@ type catalogFile struct {
 	// choice. It is NOT a fallback, NOT consulted per turn, and NOT a
 	// substitution target — the pin resolver is its only caller.
 	DefaultModel string `json:"default_model"`
-	// UtilityModel serves internal plumbing ONLY: the structured classifiers
-	// (classify, which authorize rides), compaction, and shrinkwrap. Utility
-	// inference supports execution; it may never select, substitute, escalate,
-	// downgrade, or steer the pinned model.
-	UtilityModel string `json:"utility_model"`
-	// UtilityModels overrides UtilityModel per vendor when the session's pin is
-	// served by an attached SUBSCRIPTION lane of that vendor, so plumbing rides the
-	// subscription the user chose instead of the gateway's utility vendor.
-	UtilityModels map[string]string `json:"utility_models"`
-	// VendorUtilityModels names each vendor's small model for helper calls when
-	// the session's pin is that vendor's (and no subscription entry applied), so
-	// plumbing stays with the vendor the user chose. UtilityModel covers vendors
-	// without an entry.
-	VendorUtilityModels map[string]string `json:"vendor_utility_models"`
 	// SearchFees is the vendor-level per-request web-search surcharge, USD per
 	// 1,000 searches, keyed by the serving vendor (Response.Backend: "anthropic" |
 	// "openai" | "grok"). Native in-turn search bills this upstream ON TOP of
@@ -241,38 +221,30 @@ func DefaultModel() string {
 	return modelCatalog.file.DefaultModel
 }
 
-// UtilityModel returns the label for internal plumbing (classify/authorize,
-// compact, shrinkwrap). Never user-facing, never in the picker, never a
-// substitute for the pinned model.
-func UtilityModel() string {
-	return modelCatalog.file.UtilityModel
-}
-
-// SubscriptionUtilityModel returns the utility label for plumbing when the
-// session runs on a subscription of vendor, "" when the catalog declares none
-// (callers then use UtilityModel).
-func SubscriptionUtilityModel(vendor string) string {
-	return modelCatalog.file.UtilityModels[vendor]
-}
-
-// VendorUtilityModel returns the label of vendor's small helper model, or ""
-// when the vendor has none (callers then use UtilityModel).
-func VendorUtilityModel(vendor string) string {
-	return modelCatalog.file.VendorUtilityModels[vendor]
-}
-
 // VendorTier / TierVendors / TierAltitude are DELETED along with the `tiers`
 // block they read. They named which model played frontier/balanced/cheap for
 // each vendor — the fallback half of every Automatic ladder verdict. Nothing
 // picks a model by tier any more: the user picks one, and it serves the session.
 
-// FallbackChain returns the mid-turn failure chain (labels) for a model id or
-// label. Nil when the catalog declares none.
-func FallbackChain(idOrLabel string) []string {
-	if m, ok := LookupModel(idOrLabel); ok {
-		return m.Fallback
+// RetiredReplacement reports whether name is a RETIRED model name (an alias)
+// and the live label that replaced it. A retired name is never served as its
+// replacement: a binding refuses it and names the replacement instead, so the
+// user explicitly selects the different model.
+func RetiredReplacement(name string) (string, bool) {
+	if _, live := modelCatalog.byID[name]; live {
+		return "", false
 	}
-	return nil
+	if _, live := modelCatalog.byLabel[name]; live {
+		return "", false
+	}
+	m, ok := modelCatalog.byAlias[name]
+	if !ok {
+		return "", false
+	}
+	if m.Label != "" {
+		return m.Label, true
+	}
+	return m.ID, true
 }
 
 // LookupModel resolves a raw id or a client-facing label to its catalog entry.

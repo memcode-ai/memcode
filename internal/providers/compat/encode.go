@@ -60,7 +60,7 @@ func (t *Transport) encodeBody(r wire.Request, stream bool) (ChatRequest, error)
 	if memcode && r.Binding != nil {
 		// The execution binding names the credential that pays; the gateway
 		// enforces it and never picks between the user's key and credits.
-		body.MemcodeBinding = r.Binding.ContextID
+		body.MemcodeBinding = ClaimFrom(*r.Binding)
 		body.MemcodeBilling = r.Binding.Billing
 	}
 
@@ -249,4 +249,10 @@ func dataURL(src *wire.MediaSource) (string, error) {
 		return "", fmt.Errorf("unsupported media source type %q", src.Type)
 	}
 	return "data:" + src.MediaType + ";base64," + src.Data, nil
+}
+
+// ClaimFrom is the wire claim of an execution binding: what the gateway
+// validates (context, model label, source, payer, credential fingerprint).
+func ClaimFrom(b wire.ExecutionBinding) *BindingClaim {
+	return &BindingClaim{ContextID: b.ContextID, Model: b.Model, Source: b.Source, Billing: b.Billing, Credential: b.Credential}
 }

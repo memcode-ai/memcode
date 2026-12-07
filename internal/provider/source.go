@@ -78,7 +78,7 @@ func buildSources() []credSource {
 	}
 	for _, v := range ownKeyVendors {
 		if key := strings.TrimSpace(os.Getenv(v.env)); key != "" {
-			ep := Endpoint{Name: v.name, BaseURL: v.baseURL, Key: key, Model: sourceModel(v.defModel)}
+			ep := Endpoint{Name: v.name, BaseURL: v.baseURL, Key: key, Model: sourceModel()}
 			sources = append(sources, credSource{vendor: v.name, kind: sourceOwnKey, ep: ep, c: dialSource(ep)})
 		}
 	}

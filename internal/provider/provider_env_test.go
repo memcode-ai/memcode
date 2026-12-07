@@ -18,7 +18,7 @@ func TestAPIURLDefaultsToProduction(t *testing.T) {
 	}
 }
 
-func TestNewFromEnvRequiresOnlyToken(t *testing.T) {
+func TestNewFromEnvLazyRequiresOnlyToken(t *testing.T) {
 	t.Setenv(EnvAPIURL, "")
 	t.Setenv(EnvAPIToken, "")
 	t.Setenv(EnvEndpointURL, "") // a dev-exported endpoint must not turn the no-backend case into a success
@@ -27,11 +27,15 @@ func TestNewFromEnvRequiresOnlyToken(t *testing.T) {
 	for _, v := range ownKeyVendors {
 		t.Setenv(v.env, "")
 	}
-	if _, err := NewFromEnv(); err == nil || !strings.Contains(err.Error(), EnvAPIToken) {
-		t.Fatalf("want a missing-token error, got %v", err)
+	clearBackendEnv(t) // also clears attached-subscription consent
+	if NewFromEnvLazy().Connected() {
+		t.Fatal("no token, no endpoint, no source must not connect")
+	}
+	if err := ErrNotConnected(); !strings.Contains(err.Error(), EnvAPIToken) {
+		t.Fatalf("not-connected error must name %s: %v", EnvAPIToken, err)
 	}
 	t.Setenv(EnvAPIToken, "memcode_test")
-	if _, err := NewFromEnv(); err != nil {
-		t.Fatalf("token set but NewFromEnv failed: %v", err)
+	if !NewFromEnvLazy().Connected() {
+		t.Fatal("a memcode token alone must connect")
 	}
 }

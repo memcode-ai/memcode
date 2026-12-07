@@ -39,9 +39,10 @@ func TestLiveGatewayCompatSmoke(t *testing.T) {
 	if ierr != nil {
 		t.Fatalf("control plane unavailable: %v", ierr)
 	}
-	// The smoke test used to serve whatever played the "standard" ROLE. Roles
-	// are gone; probe the catalog's utility model, which is always servable.
-	if u := catalog.UtilityModel(); u != "" {
+	// Probe an explicit label: MEMCODE_SMOKE_MODEL, else the catalog seed.
+	if u := strings.TrimSpace(os.Getenv("MEMCODE_SMOKE_MODEL")); u != "" {
+		label = u
+	} else if u := catalog.DefaultModel(); u != "" {
 		label = u
 	}
 	if info.CreditsExhausted {

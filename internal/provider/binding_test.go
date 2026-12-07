@@ -423,7 +423,7 @@ func TestGatewayBindingNamesItsPayer(t *testing.T) {
 	mu.Lock()
 	sent := strings.Join(bodies, "\n")
 	mu.Unlock()
-	if !strings.Contains(sent, `"memcode_billing":"byok_only"`) || !strings.Contains(sent, `"memcode_binding":"`+b.ContextID+`"`) {
+	if !strings.Contains(sent, `"memcode_billing":"byok_only"`) || !strings.Contains(sent, `"memcode_binding":{"context_id":"`+b.ContextID+`","model":"sonnet","source":"gateway","billing":"byok_only","credential":"`+b.Credential+`"}`) {
 		t.Fatalf("request did not carry its payer/binding:\n%s", sent)
 	}
 	setPins(t, []PinnableModel{{Label: "sonnet", Byok: false}}) // the key was removed

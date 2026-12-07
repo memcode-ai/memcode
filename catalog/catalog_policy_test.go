@@ -1,6 +1,9 @@
 package catalog
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // The catalog is the CLI's routing control plane now (all-policy-client-side):
 // selection reads vendor identity, tier triples, and fallback chains straight
@@ -19,10 +22,9 @@ func TestCatalogVendorsDeclared(t *testing.T) {
 // What must hold now is that the two SINGLE models the catalog names — the
 // first-run seed and the internal-plumbing model — actually exist and are
 // servable.
-func TestDefaultAndUtilityModelsResolve(t *testing.T) {
+func TestDefaultModelResolves(t *testing.T) {
 	for _, tc := range []struct{ what, label string }{
 		{"default_model", DefaultModel()},
-		{"utility_model", UtilityModel()},
 	} {
 		if tc.label == "" {
 			t.Errorf("%s is unset — the catalog must name one", tc.what)
@@ -47,21 +49,6 @@ func TestDefaultAndUtilityModelsResolve(t *testing.T) {
 	}
 }
 
-func TestCatalogFallbackChainsResolve(t *testing.T) {
-	for _, m := range CatalogModels() {
-		seen := map[string]bool{m.Label: true}
-		for _, fb := range m.Fallback {
-			if _, ok := LookupModel(fb); !ok {
-				t.Errorf("model %q fallback %q names no catalog model", m.Label, fb)
-			}
-			if seen[fb] {
-				t.Errorf("model %q fallback chain revisits %q", m.Label, fb)
-			}
-			seen[fb] = true
-		}
-	}
-}
-
 // TestTierAltitude is DELETED with TierAltitude: it named which rung of its
 // vendor's frontier/balanced/cheap triple a model occupied, which only mattered
 // for remapping an Automatic pick to the same "altitude" on another vendor.
@@ -75,24 +62,15 @@ func TestCatalogFallbackChainsResolve(t *testing.T) {
 // every tool-using turn, the chain dutifully reproduced the same failure on the
 // second model.
 //
-// Later hops may return to the same vendor — by then the independent one has
-// already been tried.
-func TestFallbackFirstHopLeavesTheVendor(t *testing.T) {
-	for _, m := range CatalogModels() {
-		fb := FallbackChain(m.Label)
-		if len(fb) == 0 {
-			continue
-		}
-		first, ok := LookupModel(fb[0])
-		if !ok {
-			t.Errorf("%s falls back to %q, which is not in the catalog — a chain naming a "+
-				"model that does not exist silently shortens the safety net", m.Label, fb[0])
-			continue
-		}
-		if first.Vendor == m.Vendor {
-			t.Errorf("%s (%s) falls back first to %s, the SAME vendor. A fallback that shares "+
-				"the provider and adapter cannot cover an outage or a bug in either — point the "+
-				"first hop at a different vendor.", m.Label, m.Vendor, fb[0])
+
+// The catalog names no fallback chains and no utility/helper models: every call
+// runs on the session's execution binding, so such data could only ever be
+// read by code that substitutes a model.
+func TestCatalogDeclaresNoSubstituteModels(t *testing.T) {
+	raw := string(catalogData)
+	for _, key := range []string{`"fallback"`, `"utility_model"`, `"utility_models"`, `"vendor_utility_models"`} {
+		if strings.Contains(raw, key) {
+			t.Errorf("models.json declares %s — substitute models are not part of the catalog", key)
 		}
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/channels"
+	gwconfig "github.com/memcode-ai/memcode/internal/gateway/config"
 	"github.com/memcode-ai/memcode/internal/gateway/state"
 	"github.com/memcode-ai/memcode/internal/providers/gemini"
 	openaiprov "github.com/memcode-ai/memcode/internal/providers/openai"
@@ -21,34 +22,55 @@ type transcriber interface {
 	Transcribe(ctx context.Context, path, mime string) (string, error)
 }
 
-// newTranscriber picks a speech-to-text backend from the credentials present
-// in the environment: OpenAI first (a dedicated, accurate STT endpoint), then
-// Gemini (audio-in generate). nil when neither key is set — voice notes then
-// get an honest "not configured" reply instead of silence.
-func newTranscriber() transcriber {
-	if k := strings.TrimSpace(os.Getenv(openaiprov.EnvOpenAIKey)); k != "" {
-		return openaiprov.NewOpenAI(k)
+// newTranscriber builds the speech-to-text backend the gateway config names
+// (voice.transcribe: provider + model) on that provider's own key. Nothing is
+// picked from ambient keys and nothing falls back to another provider or
+// model: unconfigured or keyless means voice notes get an honest "not
+// configured" reply.
+func newTranscriber(v gwconfig.Voice) (transcriber, error) {
+	m := v.Transcribe
+	if !m.Configured() {
+		return nil, nil
 	}
-	if k := strings.TrimSpace(os.Getenv(gemini.EnvGeminiKey)); k != "" {
-		return gemini.NewGemini(k)
+	switch strings.ToLower(strings.TrimSpace(m.Provider)) {
+	case "openai":
+		k := strings.TrimSpace(os.Getenv(openaiprov.EnvOpenAIKey))
+		if k == "" {
+			return nil, fmt.Errorf("voice.transcribe uses openai but %s is not set", openaiprov.EnvOpenAIKey)
+		}
+		return openaiprov.NewOpenAI(k).Transcriber(m.Model), nil
+	case "gemini":
+		k := strings.TrimSpace(os.Getenv(gemini.EnvGeminiKey))
+		if k == "" {
+			return nil, fmt.Errorf("voice.transcribe uses gemini but %s is not set", gemini.EnvGeminiKey)
+		}
+		return gemini.NewGemini(k).Transcriber(m.Model), nil
 	}
-	return nil
+	return nil, fmt.Errorf("voice.transcribe provider %q is not supported (openai, gemini)", m.Provider)
 }
 
 // speaker synthesizes speech (OGG/Opus bytes) for a reply. Implemented by the
-// openai provider home; nil when no key is configured.
+// openai provider home.
 type speaker interface {
 	Speak(ctx context.Context, text string) ([]byte, error)
 }
 
-// newSpeaker picks a text-to-speech backend from present credentials. OpenAI
-// only for now — its speech endpoint emits Opus directly, so no transcoding
-// (and no ffmpeg) exists anywhere in the pipeline.
-func newSpeaker() speaker {
-	if k := strings.TrimSpace(os.Getenv(openaiprov.EnvOpenAIKey)); k != "" {
-		return openaiprov.NewOpenAI(k)
+// newSpeaker builds the text-to-speech backend voice.speak names. OpenAI only
+// — its speech endpoint emits Opus directly, so no transcoding (and no
+// ffmpeg) exists anywhere in the pipeline.
+func newSpeaker(v gwconfig.Voice) (speaker, error) {
+	m := v.Speak
+	if !m.Configured() {
+		return nil, nil
 	}
-	return nil
+	if !strings.EqualFold(strings.TrimSpace(m.Provider), "openai") {
+		return nil, fmt.Errorf("voice.speak provider %q is not supported (openai)", m.Provider)
+	}
+	k := strings.TrimSpace(os.Getenv(openaiprov.EnvOpenAIKey))
+	if k == "" {
+		return nil, fmt.Errorf("voice.speak uses openai but %s is not set", openaiprov.EnvOpenAIKey)
+	}
+	return openaiprov.NewOpenAI(k).Speaker(m.Model, m.Voice), nil
 }
 
 // maybeSpeak synthesizes a voice rendition of a reply when the channel's

@@ -34,8 +34,8 @@ type Intent struct {
 	// for a real session; selection refuses rather than inventing one if it
 	// isn't.
 	//
-	// Every real request serves this model. Internal plumbing
-	// (classify/compact/shrinkwrap) rides the catalog's utility_model instead,
-	// and capability gaps fail the turn visibly rather than rerouting it.
+	// Every request — internal plumbing (classify/compact/shrinkwrap)
+	// included — serves this model, and capability gaps fail the turn visibly
+	// rather than rerouting it.
 	Pin string `json:"pin,omitempty"`
 }

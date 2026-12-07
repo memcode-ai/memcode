@@ -111,14 +111,26 @@ one operation and that never touches the session's.
   binding); a run resolves exactly those or is blocked — there is no preference list,
   default model, or runtime fallback (`runtime.fallback` and multi-entry
   `runtime.allowed` are refused).
-- **Gateway enforcement.** A request carrying `memcode_binding` must name its payer
-  (`byok_only` or `credits`) or the gateway refuses it; it serves exactly the requested
-  model. Gateway web search/fetch run on exactly the requested model's vendor and
-  model, or refuse (no default-vendor fallback); `/v1/advisor`, which answered on a
-  model the gateway chose, is retired (410). A BYOK key failure stops the turn — there
-  is no "retry on credits" card; switching payer is a new selection.
-- **Quota exhaustion stops the turn.** A subscription or key at its usage window is
-  reported with its reset time; nothing reissues it on other credentials.
+- **Gateway enforcement.** Every gateway request — turns and web search/fetch — carries
+  the binding claim (`memcode_binding`: context id, model label, source, payer and the
+  one-way fingerprint of the token it authenticates with) and `memcode_billing`. The
+  gateway refuses any mismatch: a different model (`binding_model_mismatch`), a payer
+  other than the bound `byok_only`/`credits` (`binding_payer_mismatch`), another
+  credential (`403 binding_identity_mismatch`), a malformed claim (`binding_invalid`).
+  A `byok_only` side channel runs on the user's own key or refuses — never credits.
+  `/v1/advisor`, which answered on a model the gateway chose, is retired (410). A BYOK
+  key failure stops the turn — there is no "retry on credits" card.
+- **Retired model names refuse.** A retired label (catalog `aliases`) is never served
+  as its replacement, client- or gateway-side: binding it, or sending it to the gateway,
+  fails naming the replacement to select (`model_retired`).
+- **Unattended runs bind explicitly.** Autonomy wakes run on the agent's
+  `agents.<id>.model` / `source` in `gateway.yaml`, else the user's selected model on its
+  single serving source; with no selection they refuse. A selected subscription that
+  does not resolve is never replaced by an exported API key, and no source has a default
+  model.
+- **Usage limits suspend, then resume on the same binding.** See
+  [Usage limits and suspension](#usage-limits-and-suspension). Nothing reissues a
+  limited call on other credentials, models or payers.
 
 ## Capability gaps refuse, they do not substitute
 
@@ -136,15 +148,72 @@ the Runner retries the **same call on the same model and source** after a backof
 spent. The catalog's per-model `fallback` chains are no longer walked by the CLI.
 
 Errors with their own policy never retry: billing/entitlement, BYOK key failures,
-auth/sign-out, requests we malformed (4xx), and context overflow (compaction handles it,
-then retries).
+auth/sign-out, requests we malformed (4xx), usage windows / credit and quota walls (see
+below), and context overflow (compaction handles it, then retries).
+
+Retries are bounded per layer and do not multiply: the SDKs' own retries are off; the
+adapter retries only transient classes (rate limit, overload, transport) with a
+Retry-After of at most 60s; a silent stream (`StreamStallError`, after the 3-minute
+first-event or 5-minute inactivity bound) gets exactly one same-call retry in the
+runtime and none in the adapter or the Runner.
+
+## Usage limits and suspension
+
+Provider failures are classified once (`provcore.Classify`, `internal/providers/provcore/limits.go`)
+into: temporary rate limit, subscription usage limit, exhausted credits, insufficient
+quota, auth, overload, timeout, permanent. Structured metadata wins over prose:
+
+- **Codex / OpenAI:** body `usage_limit_reached` with `resets_at` (epoch s) or
+  `resets_in_seconds` and `limit_window_minutes`; the `x-codex-{primary,secondary}-*`
+  window headers (`used-percent`, `reset-at`, `reset-after-seconds`, `window-minutes`)
+  and `x-codex-credits-*`; `insufficient_quota`; SSE `error`/`response.failed` events.
+- **Anthropic / Claude:** `anthropic-ratelimit-unified-status: rejected` with
+  `-representative-claim` (`five_hour`, `seven_day`, `seven_day_<model>`), `-reset`,
+  the per-window `-5h-reset`/`-7d-reset`, overage status; `retry-after`; `error.type`.
+- Prose (`"You've hit your limit"`, `usage_limit_reached`, `credit balance is too low`) is
+  only the fallback.
+
+A bound source's limit becomes `provider.ErrQuotaExhausted` carrying the class, window,
+reset time and credits note. When the provider reported a reset, the runtime
+(`agent/runtime/suspend.go`) prints one line —
+`■ You've hit your 5-hour limit · resets 3:40pm (Asia/Saigon) · out of usage credits` —
+the status row switches from "Thinking…" to the reset time, and the call parks on a
+cancellable timer (zero model calls, no polling). At the reset it re-issues the same call
+from the same history: completed tool calls are never repeated. A later refusal's reset
+is honored; a reset that stops moving forward (3 times) or a limit with no reset time
+stops the turn with the notice — memcode never invents a reset. Esc cancels the wait.
+
+The usage gate (`provider/usagegate.go`) publishes a known reset per bound credential
+(source + credential + account; model-scoped windows add the model), in memory and under
+`~/.memcode/usage-limits/`, so sub-agents, other sessions and daemon jobs on the same
+credential wait locally instead of re-hitting the provider. While suspended, the history
+and a `suspended.json` marker are saved in the session directory; reopening the session
+(`--continue`, `/resume`) waits out the remainder and continues the outstanding work.
+
+## Execution has no cumulative call limit
+
+There is no tool-call or iteration cap on chat, auto, allow-all, plan execution,
+sub-agents or jobs: work runs until it is complete, the user interrupts, an unrecoverable
+error or a needed decision stops it, or a usage limit suspends it. Pathological loops are
+detected by evidence (`agent/runtime/loopguard.go`): the identical call returning the
+identical result 6 times, the identical failing call 4 times, or 40 batches that only
+cycle through already-seen (call, result) pairs. The first detection nudges the model;
+the second stops the turn. The guard is context-aware: a successful edit or patch resets
+the evidence (test → fix → test is verification, not a loop), and identical checks that
+each took real time (≥5s: polling, builds, test runs, CI watches) are judged by wall-clock
+time with no change — nudged after 30 minutes, stopped after a further 2 hours — rather
+than by count. Plan/research rounds and the plan reviewer have no budget either: research
+ends when the reflection judges the evidence sufficient, the reviewer when it records a
+verdict. The only execution budget is an explicit, user-approved one (the gateway
+personal agent's delegation policy `max_actions_per_period`). Context compaction is
+unrelated and unchanged.
 
 ## The gateway serves; it does not choose
 
 The gateway is a **metered serving endpoint**, deployed separately from this repo.
 
-- **Strict label gate.** `model` must be a servable catalog label. Vendor ids, aliases,
-  `auto`, and typos are `400 unknown_model`.
+- **Strict label gate.** `model` must be a live, servable catalog label. Vendor ids,
+  `auto`, and typos are `400 unknown_model`; retired names are `400 model_retired`.
 - **Typed errors, no absorbs.** `413 context_overflow`, `400 model_capability`,
   `422 byok_key_failed`, `402 insufficient_credits` / `subscription_required` /
   `account_locked`, `400 upstream_request_invalid` for a provider 4xx we caused, `502`
@@ -156,6 +225,28 @@ The gateway is a **metered serving endpoint**, deployed separately from this rep
 - **The control plane.** `GET /v1/models` serves every fact selection reads: labels,
   vendor identity, capabilities, windows, BYOK coverage, credits state. Anything new the
   client needs gets added there explicitly, never smuggled back into gateway routing.
+
+## Legacy (unbound) clients: the migration policy
+
+Every memcode CLI released before execution bindings, and every third-party
+OpenAI-compatible client, sends requests WITHOUT `memcode_binding`. They are served
+only during an announced migration window (`gateway/internal/server/binding.go`):
+
+- Allowed while `MEMCODE_ALLOW_UNBOUND` is on (default on). Every unbound response
+  carries `Deprecation: true`, `Sunset: Mon, 01 Mar 2027` and a deprecation link.
+- The legacy payer lanes `""` / `byok_preferred` (the user's key when on file, else
+  credits) exist only on this path. A bound request can never use them, and nothing on
+  the legacy path relaxes a bound request's validation.
+- Retired model names (aliases) are refused for everyone, legacy included — CLIs up to
+  v0.50.0 that still send `gpt-oss-120b` for helper calls get `model_retired` naming
+  `haiku`.
+- `/v1/advisor` answers 410. The `vllm` backend tag is still accepted client-side for a
+  gateway that has not been redeployed.
+
+Removal: release the binding CLI; once unbound memcode traffic is zero for 30 days (or at
+the sunset), set `MEMCODE_ALLOW_UNBOUND=0` (unbound → `400 binding_required` naming the
+upgrade); then delete the unbound branch, the `byok_preferred` lane and the `vllm` tag,
+and unmount `/v1/advisor` one release later.
 
 ## Endpoint and local backends
 

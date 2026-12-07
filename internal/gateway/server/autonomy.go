@@ -10,7 +10,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/channels"
 	"github.com/memcode-ai/memcode/internal/config"
 	gwconfig "github.com/memcode-ai/memcode/internal/gateway/config"
-	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
 )
 
@@ -169,18 +168,13 @@ func (r *runtime) runAutonomousWake(ctx context.Context, agentID string) string 
 		return "[blocked] no approved policy"
 	}
 	provider.LoadDotEnv()
-	prov, err := provider.NewFromEnv()
-	if err != nil {
-		return "error: no model configured: " + err.Error()
+	model := a.Model
+	if model == "" {
+		model = config.SelectedModel(nil)
 	}
-	runner := llm.NewRunner(prov)
-	if e, on := prov.(provider.Endpointer); on {
-		if ep, isEP := e.Endpoint(); isEP {
-			runner.SetPin(ep.Model)
-		} else {
-			pin, _ := config.ResolvePin(nil, "")
-			runner.SetPin(pin) // the user's selected model, bound on first use
-		}
+	runner, err := autonomy.NewBoundRunner(provider.NewFromEnvLazy(), model, a.Source)
+	if err != nil {
+		return "error: " + err.Error()
 	}
 	ex := &autonomy.Executive{Store: st, Home: home, AgentID: agentID, Objective: a.Objective, Runner: runner}
 	out, err := ex.RunOnce(ctx)

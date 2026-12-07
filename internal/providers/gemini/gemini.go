@@ -444,10 +444,7 @@ func mapJSONTypeToGenai(t string) genai.Type {
 // instruction, tools, thinking budget, max output tokens, and tool choice
 // (forcing a named tool when set).
 func (g *Gemini) buildConfig(r wire.Request, maxTok int) *genai.GenerateContentConfig {
-	model := r.Model
-	if model == "" {
-		model = catalog.ModelGeminiFlash
-	}
+	model := r.Model // always set: the provider layer refuses an empty model before dispatch
 	cfg := &genai.GenerateContentConfig{
 		ThinkingConfig: g.mapEffort(model, r.Effort),
 	}
@@ -484,9 +481,9 @@ func (g *Gemini) Stream(ctx context.Context, r wire.Request, h wire.StreamHandle
 		return wire.Response{}, fmt.Errorf("no Gemini credentials (set %s or %s)", EnvGeminiKey, EnvGCPSAKey)
 	}
 	maxTok := r.MaxTokens // 0 = uncapped (field omitted in buildConfig; model max applies)
-	model := r.Model
+	model := r.Model      // always set: the provider layer refuses an empty model before dispatch
 	if model == "" {
-		model = catalog.ModelGeminiFlash
+		return wire.Response{}, fmt.Errorf("gemini: no model on the request")
 	}
 	contents := g.buildContents(r)
 	cfg := g.buildConfig(r, maxTok)

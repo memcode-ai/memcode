@@ -97,6 +97,31 @@ type Settings struct {
 	// while they sleep. Shaped as runtimes.Grant; kept here because gateway.yaml
 	// is the machine's configuration and this is machine-scoped permission.
 	AuthorizedRuntimes []RuntimeGrant `yaml:"authorized_runtimes,omitempty"`
+	// Voice configures speech-to-text for inbound voice notes and text-to-speech
+	// for voice replies. Both are OFF until configured: nothing picks a
+	// provider or model from whichever key happens to be exported.
+	Voice Voice `yaml:"voice,omitempty"`
+}
+
+// Voice is the explicit speech configuration.
+type Voice struct {
+	Transcribe SpeechModel `yaml:"transcribe,omitempty"`
+	Speak      SpeechModel `yaml:"speak,omitempty"`
+}
+
+// SpeechModel names exactly one provider and model (and, for speech, the
+// voice). The provider's credential is its standard key (OPENAI_API_KEY /
+// GEMINI_API_KEY); a missing key or a failing model is an error, never a
+// switch to another provider or model.
+type SpeechModel struct {
+	Provider string `yaml:"provider,omitempty"` // "openai" | "gemini" (transcribe only)
+	Model    string `yaml:"model,omitempty"`    // e.g. "gpt-4o-mini-transcribe", "gemini-2.5-flash", "gpt-4o-mini-tts"
+	Voice    string `yaml:"voice,omitempty"`    // speech only, e.g. "alloy"
+}
+
+// Configured reports whether both a provider and a model are named.
+func (m SpeechModel) Configured() bool {
+	return strings.TrimSpace(m.Provider) != "" && strings.TrimSpace(m.Model) != ""
 }
 
 // RuntimeGrant mirrors runtimes.Grant on disk. Duplicated rather than imported
@@ -153,10 +178,15 @@ type Agent struct {
 	// Paused stops future unattended wakes without deleting anything. On-demand
 	// runs still work.
 	Paused bool `yaml:"paused,omitempty"`
-	// Model pins the model that drives this agent (an id from the catalog,
-	// e.g. "claude-sonnet-5"). Empty = automatic routing. Wherever the agent
-	// answers — any channel, any schedule — this is the model that serves it.
+	// Model pins the model that drives this agent (a catalog label, e.g.
+	// "sonnet"). Empty = the user's selected model (/model); with no selection
+	// an unattended run refuses — nothing picks a model for it. Wherever the
+	// agent answers — any channel, any schedule — this is the model that serves it.
 	Model string `yaml:"model,omitempty"`
+	// Source names the credential source that serves Model ("claude-sub",
+	// "codex", "ownkey:openai", "gateway", …). Empty = the one source that can
+	// serve it; several is an error, never a preference order.
+	Source string `yaml:"source,omitempty"`
 	// Reasoning pins the agent's thinking effort: "off", "medium", or "high".
 	// Empty = per-turn automatic (the engine judges each turn's depth).
 	Reasoning string `yaml:"reasoning,omitempty"`

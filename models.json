@@ -28,9 +28,6 @@
         "description": "xAI flagship model for coding and agentic work, with a large context window."
       },
       "max_output": 32000,
-      "fallback": [
-        "terra"
-      ],
       "price_tiers": [
         {
           "above_prompt_tokens": 200000,
@@ -77,10 +74,6 @@
         "description": "Google's strongest Gemini 4 model for deep reasoning, with a 1M context window, vision, and PDF."
       },
       "max_output": 65536,
-      "fallback": [
-        "sonnet",
-        "terra"
-      ],
       "thinking_levels": true,
       "aliases": [
         "gemini-3.1-pro-preview",
@@ -115,10 +108,6 @@
         "description": "Google's fast Gemini 4 model for agentic work and everyday coding, with a 1M context window, vision, PDF, and thinking."
       },
       "max_output": 65536,
-      "fallback": [
-        "haiku",
-        "luna"
-      ],
       "thinking_levels": true,
       "aliases": [
         "gemini-3.6-flash"
@@ -157,10 +146,6 @@
         "description": "Google's Gemini 4 Argon model for fast frontier reasoning, with a 1M context window, vision, and PDF."
       },
       "max_output": 65536,
-      "fallback": [
-        "sonnet",
-        "terra"
-      ],
       "thinking_levels": true
     },
     {
@@ -191,10 +176,6 @@
         "description": "Google's Gemini 4 Neon model for fast end-to-end frontier tasks, with a 1M context window, vision, PDF, and thinking."
       },
       "max_output": 65536,
-      "fallback": [
-        "sonnet",
-        "terra"
-      ],
       "thinking_levels": true
     },
     {
@@ -229,11 +210,7 @@
         "order": 21,
         "description": "Google's Gemini 3.8 Flash model for balanced speed and cost, with a 1M context window, vision, PDF, and thinking."
       },
-      "max_output": 65536,
-      "fallback": [
-        "haiku",
-        "luna"
-      ]
+      "max_output": 65536
     },
     {
       "id": "gemini-3.5-flash-lite",
@@ -255,11 +232,7 @@
         "order": 20,
         "description": "Most cost-effective Gemini model. Fast, lightweight, ideal for bulk tasks and agent workflows."
       },
-      "max_output": 65536,
-      "fallback": [
-        "haiku",
-        "luna"
-      ]
+      "max_output": 65536
     },
     {
       "id": "claude-opus-5-5",
@@ -286,9 +259,6 @@
         "order": 95,
         "description": "Anthropic's Opus for long-running agentic coding and knowledge work, with a 1M context window and adaptive thinking."
       },
-      "fallback": [
-        "terra"
-      ],
       "price_in": 4.0,
       "price_out": 20.0,
       "price_cache_read": 0.2,
@@ -327,9 +297,6 @@
         "order": 100,
         "description": "Anthropic's most capable model: state-of-the-art coding, vision, and computer use with a 1M context window and always-on adaptive thinking."
       },
-      "fallback": [
-        "sol"
-      ],
       "no_forced_tool_choice": true,
       "drop_unbound_thinking": true,
       "aliases": [
@@ -362,9 +329,6 @@
         "description": "Latest Claude Sonnet with adaptive thinking, 1M context, and best speed-to-intelligence ratio."
       },
       "_note": "Claude Sonnet 5.5 (Anthropic, claude-sonnet-5-5). Supersedes Sonnet 5 (still served), whose id is aliased so pins and the default_model seed move to 5.5. 1M window, 128K out, adaptive thinking on by default. PRICING verified platform.claude.com/docs/en/about-claude/pricing 2026-11-18: $2/$10, the same as Sonnet 5, but cache reads are 0.05x = $0.10 where Sonnet 5 read at 0.1x, hence price_cache_read. Verified live 2026-11-18: forced tool_choice 400s (no_forced_tool_choice), thinking {type:disabled} 400s (the adapter never sends it), web_search_20250305 and web_fetch_20250910 both work for the side channels.",
-      "fallback": [
-        "terra"
-      ],
       "price_in": 2.0,
       "price_out": 10.0,
       "price_cache_read": 0.1,
@@ -398,9 +362,6 @@
         "order": 10,
         "description": "Fastest and most compact Claude model, perfect for quick responses."
       },
-      "fallback": [
-        "luna"
-      ],
       "price_in": 0.1,
       "price_out": 0.5,
       "price_cache_read": 0.01,
@@ -454,10 +415,6 @@
       "group": "OpenAI",
       "pdf": true,
       "max_output": 128000,
-      "fallback": [
-        "opus",
-        "sol"
-      ],
       "pinnable": true,
       "www": {
         "chat": true,
@@ -492,10 +449,6 @@
       "group": "OpenAI",
       "pdf": true,
       "max_output": 128000,
-      "fallback": [
-        "sonnet",
-        "terra"
-      ],
       "price_cache_read": 0.1,
       "min_reasoning_effort": "low",
       "efforts": [
@@ -549,10 +502,6 @@
       "group": "OpenAI",
       "pdf": true,
       "max_output": 128000,
-      "fallback": [
-        "sonnet",
-        "luna"
-      ],
       "pinnable": true,
       "www": {
         "chat": true,
@@ -594,10 +543,6 @@
       "group": "OpenAI",
       "pdf": true,
       "max_output": 128000,
-      "fallback": [
-        "haiku",
-        "terra"
-      ],
       "pinnable": true,
       "www": {
         "chat": true,
@@ -634,10 +579,6 @@
         "description": "Open-weight coding flagship (Z.ai) with a 1M context window, tuned for long-horizon agentic coding."
       },
       "max_output": 131072,
-      "fallback": [
-        "terra",
-        "luna"
-      ],
       "aliases": [
         "glm-5p2",
         "accounts/fireworks/models/glm-5p2"
@@ -668,11 +609,7 @@
         "order": 31,
         "description": "Z.ai's GLM-5.3 Flash: a low-cost 1M-context model with vision, for routine coding work."
       },
-      "max_output": 131072,
-      "fallback": [
-        "luna",
-        "glm-5p3"
-      ]
+      "max_output": 131072
     },
     {
       "id": "accounts/fireworks/models/qwen3p8-max",
@@ -697,11 +634,7 @@
         "order": 17,
         "description": "Alibaba's Qwen3.8 Max on Fireworks: built for long-horizon coding and autonomous repo work."
       },
-      "max_output": 32000,
-      "fallback": [
-        "terra",
-        "glm-5p3"
-      ]
+      "max_output": 32000
     },
     {
       "id": "accounts/fireworks/models/kimi-k3p1-pro",
@@ -729,10 +662,6 @@
         "description": "Moonshot's Kimi K3.1 Pro on the Fireworks lane: 1M context and native vision."
       },
       "max_output": 32000,
-      "fallback": [
-        "terra",
-        "glm-5p3"
-      ],
       "aliases": [
         "kimi-k3",
         "accounts/fireworks/models/kimi-k3"
@@ -761,10 +690,6 @@
         "description": "DeepSeek's V4.1 Flash on Fireworks: fast, low-cost reasoning and coding with vision and a 1M context window."
       },
       "max_output": 32000,
-      "fallback": [
-        "luna",
-        "glm-5p3"
-      ],
       "price_in": 0.3,
       "price_out": 1.2,
       "price_cache_read": 0.006,
@@ -784,10 +709,6 @@
       "vision": true,
       "reasoning": true,
       "_note": "RETIRED from roles 2026-06-13 \u2014 recurring tool-call-text leak (opencode #30684 + cross-harness) + weak instruction-following. Kept for reference; not assigned to any role. PRICING verified 2026-08-15 fireworks.ai model page: $0.30/$1.20, cached $0.059 (was billing the glm-family fallback $1.40/$4.40).",
-      "fallback": [
-        "luna",
-        "glm-5p3"
-      ],
       "price_in": 0.3,
       "price_out": 1.2,
       "price_cache_read": 0.06
@@ -1192,20 +1113,7 @@
     "price_out": 15,
     "_note": "unknown ids: a safe non-alarming window baseline + the sonnet rate card"
   },
-  "_selection_note": "default_model SEEDS the pin exactly once, when no session/workspace/user pin exists; it is then persisted and behaves like any other user choice. It is NOT a fallback, NOT consulted per turn, and NOT a substitution target. Helper calls (classify/authorize, compact, shrinkwrap) serve internal plumbing only and may never select, substitute, escalate, downgrade, or steer the pinned model. They resolve in order: utility_models[vendor] when the pin rides that vendor's attached subscription, else vendor_utility_models[the pin's vendor], else utility_model.",
+  "_selection_note": "default_model SEEDS the pin exactly once, when no session/workspace/user pin exists; it is then persisted and behaves like any other user choice. It is NOT a fallback, NOT consulted per turn, and NOT a substitution target. Every call, helper calls included, runs on the session's execution binding: there is no utility, fallback, or substitute model.",
   "default_model": "sonnet",
-  "_vendor_utility_models_note": "Tim 2026-11-27: helper calls stay with the vendor of the model the user set, on that vendor's small model, so nothing goes to a vendor the user didn't pick. Each entry verified live 2026-11-27 with a forced-tool classifier call through the gateway: haiku, gemini-flash and glm-5p3-flash about 2.4s, grok-4.7 about 5s (xAI has no small model in its latest line; we stay on the latest rather than older grok-4.20). luna is correct but unverified because the OpenAI org has no credits.",
-  "vendor_utility_models": {
-    "anthropic": "haiku",
-    "gemini": "gemini-flash",
-    "openai": "luna",
-    "fireworks": "glm-5p3-flash",
-    "grok": "grok-4.7"
-  },
-  "utility_model": "haiku",
-  "_utility_models_note": "Per-vendor utility model used INSTEAD of utility_model when the session's pinned model is served by an attached SUBSCRIPTION lane of that vendor (e.g. a Claude Pro/Max login). Keeps background plumbing on the subscription the user chose rather than leaking to the gateway's utility vendor. Add a vendor only once its small model is verified to serve on that vendor's subscription transport.",
-  "utility_models": {
-    "anthropic": "haiku"
-  },
   "_efforts_note": "efforts lists the levels of memcode's universal scale (low, medium, high, xhigh, max) each model supports natively, from the vendors' docs, verified 2026-11-27: Claude 5.x all five (also probed live on fable/opus/sonnet/haiku 5.x); GPT-6.x all five (developers.openai.com model pages); Gemini 4 Carbon LOW/MEDIUM/HIGH and Hydrogen adds XHIGH (Google Cloud model guides); Grok 4.7 low/medium/high/xhigh (docs.x.ai); Fireworks per family from docs.fireworks.ai post-chatcompletions: GLM 5.2 line high/max, Kimi K3 line low/high/max, DeepSeek V4 line low/high/max, Qwen3.8 hybrid on/off so one level. catalog.ResolveEffort maps any other level to the nearest supported one (ties go up). Pinnable models without a list pass levels through."
 }

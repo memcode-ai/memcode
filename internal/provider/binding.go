@@ -167,6 +167,11 @@ func sourceTarget(cs credSource, model string) (target, error) {
 
 // resolveTarget finds the current serving identity for (model, source).
 func (l *Lazy) resolveTarget(model, sourceName string) (target, error) {
+	// A retired model name is never bound as its replacement — that would
+	// serve a different model than the one named. The user selects it.
+	if repl, retired := catalog.RetiredReplacement(model); retired {
+		return target{}, fmt.Errorf("%s is retired — select %s explicitly with /model %s", model, repl, repl)
+	}
 	if sourceName == SourceGateway || sourceName == SourceEndpoint {
 		return baseTarget(l.c.Load(), model, sourceName)
 	}
