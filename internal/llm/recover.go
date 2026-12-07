@@ -173,22 +173,29 @@ func retryDelay(d time.Duration) time.Duration {
 // runWithRecovery executes one call, retrying the SAME model on
 // infrastructure-class failures. call runs one attempt against req.Pin;
 // emitted reports whether any output reached the user (streamed text), and
-// once it has, nothing is retried.
-func (r *Runner) runWithRecovery(ctx context.Context, req wire.Request, res resolved,
-	emitted func() bool, call func(wire.Request) (wire.Response, error)) (wire.Response, error) {
+// once it has, nothing is retried. Every attempt is metered here, once: a
+// retried attempt's partial usage was billed by the vendor too, and dropping
+// it under-reported exactly the expensive failures.
+func (r *Runner) runWithRecovery(ctx context.Context, p Purpose, req wire.Request, res resolved,
+	emitted func() bool, call func(wire.Request, *attemptMeta) (wire.Response, error)) (wire.Response, error) {
 
 	for attempt := 0; ; attempt++ {
-		resp, err := call(req)
+		m := &attemptMeta{purpose: p, reqModel: req.Model, attempt: attempt + 1, start: time.Now()}
+		resp, err := call(req, m)
 		if err == nil {
 			r.finalize(&resp, res)
+			r.meter(*m, resp, nil)
 			return resp, nil
 		}
 		if billingClass(err) {
 			r.sel.Invalidate() // credits/keys state just changed under us
 		}
 		if ctx.Err() != nil || terminalForFallback(err) || emitted() || attempt >= len(sameModelRetryDelays) {
+			r.meter(*m, resp, err)
 			return resp, err
 		}
+		m.retried = true
+		r.meter(*m, resp, err)
 		delay := retryDelay(sameModelRetryDelays[attempt])
 		if r.retryNotify != nil {
 			r.retryNotify(attempt+1, err, delay)

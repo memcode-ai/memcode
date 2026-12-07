@@ -74,14 +74,20 @@ const (
 
 // Session runs one agent task against a project.
 type Session struct {
-	store      store.Store
-	runner     *llm.Runner            // metered model gateway (this session's own Fork; shares the central Ledger)
-	prov       provider.ModelProvider // raw provider, ONLY for capability checks (WebSearcher/WebFetcher/doctor)
-	purpose    llm.Purpose            // ledger purpose for THIS session's main loop (main_loop, or explore for scout sub-agents)
-	root       string
-	model      string
-	scoutModel string // model for read-only explore sub-agents (cheap; Luna by default)
-	pin        string // the session's PRIMARY model label (resolved once at start; changed only by /model)
+	store   store.Store
+	runner  *llm.Runner            // metered model gateway (this session's own Fork; shares the central Ledger)
+	prov    provider.ModelProvider // raw provider, ONLY for capability checks (WebSearcher/WebFetcher/doctor)
+	purpose llm.Purpose            // ledger purpose for THIS session's main loop (main_loop, or explore for scout sub-agents)
+	// usageBase is the runner's own-ledger snapshot when this session id began;
+	// the finished event reports own usage since then (see emitSessionFinished).
+	usageBase llm.LedgerSnapshot
+	// parentSessionID links a delegated worker's session to the session that
+	// spawned it (a worker's Run mints its own id).
+	parentSessionID string
+	root            string
+	model           string
+	scoutModel      string // model for read-only explore sub-agents (cheap; Luna by default)
+	pin             string // the session's PRIMARY model label (resolved once at start; changed only by /model)
 	// policy is the user's behavior layer: typed settings on named decision
 	// points, resolved deterministically (internal/policy). The delegated model
 	// is one policy among several rather than a bespoke field.
@@ -544,8 +550,14 @@ func (s *Session) setSessionID(id string) {
 	s.ckpt = checkpoint.New(s.root, id) // rewind points live per session id
 	if s.runner != nil {
 		s.runner.SetSession(id)
+		s.usageBase = s.runner.OwnLedger().Snapshot()
+		s.installUsageLog()
 	}
 }
+
+// SetPurpose sets the ledger purpose of this session's own model calls (the
+// explore fan-out marks its scouts llm.Explore).
+func (s *Session) SetPurpose(p llm.Purpose) { s.purpose = p }
 
 // Run executes a task end-to-end and returns its metrics.
 func (s *Session) Run(ctx context.Context, task string) (Result, error) {
@@ -565,9 +577,13 @@ func (s *Session) Run(ctx context.Context, task string) (Result, error) {
 	headSHA := gitHead(ctx, s.root)
 	dirtyBefore := changedFiles(ctx, s.root)
 	beforeHashes := s.hashSet(dirtyBefore) // to detect further edits to pre-dirty files
-	s.emit(ctx, events.KindAgentSessionStarted, map[string]any{
+	started := map[string]any{
 		"task": task, "mode": string(s.mode), "model": s.model,
-		"head_sha": headSHA, "dirty_before": dirtyBefore})
+		"head_sha": headSHA, "dirty_before": dirtyBefore}
+	if s.parentSessionID != "" {
+		started["parent_session_id"] = s.parentSessionID
+	}
+	s.emit(ctx, events.KindAgentSessionStarted, started)
 	s.startSessionLog(headSHA) // open the append-only episodic log
 	s.logUser(input.Bundle{Text: task})
 	defer s.endSessionLog()
@@ -1183,24 +1199,38 @@ func (s *Session) logApproval(req ApprovalRequest, d ApprovalDecision) {
 	s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindApproval, Decision: verb, Text: s.redactor.Redact(subject)})
 }
 
-// emit records an event tagged with this session's id. Telemetry must never take down a
-// call path: a session without a store (bare test fixtures) just drops the event.
-// emitSessionFinished persists KindAgentSessionFinished with cumulative and
-// per-backend token/cache accounting merged into extra.
+// emitSessionFinished persists KindAgentSessionFinished with THIS session's
+// own token/cache accounting merged into extra: the calls its runner made since
+// the session id began — not the shared ledger's cumulative total. Sub-agents
+// share the parent's ledger, so reporting the shared total made every child
+// session re-report everyone's spend, and summing persisted sessions counted
+// the same tokens once per child. Own-scoped payloads sum exactly; the marker
+// "usage_scope":"own" tells readers which kind of event they hold.
 func (s *Session) emitSessionFinished(ctx context.Context, extra map[string]any) {
 	payload := map[string]any{}
 	for k, v := range extra {
 		payload[k] = v
 	}
-	usage := s.runner.Ledger().Total()
+	if s.runner == nil {
+		s.emit(ctx, events.KindAgentSessionFinished, payload)
+		return
+	}
+	own := s.runner.OwnLedger().Snapshot().Since(s.usageBase)
+	usage := own.Total
+	payload["usage_scope"] = "own"
+	payload["agent_id"] = s.runner.AgentID()
+	if s.parentSessionID != "" {
+		payload["parent_session_id"] = s.parentSessionID
+	}
 	payload["input_tokens"] = usage.In
 	payload["output_tokens"] = usage.Out
+	payload["reasoning_tokens"] = usage.Reasoning
 	payload["cache_read_tokens"] = usage.CacheRead
 	payload["cache_write_tokens"] = usage.CacheWrite
 	payload["est_cost_usd"] = usage.USD
-	if byB := s.runner.Ledger().ByBackend(); len(byB) > 0 {
-		backends := make(map[string]map[string]any, len(byB))
-		for name, st := range byB {
+	if len(own.ByBackend) > 0 {
+		backends := make(map[string]map[string]any, len(own.ByBackend))
+		for name, st := range own.ByBackend {
 			backends[name] = map[string]any{
 				"calls":       st.Calls,
 				"in":          st.In,
@@ -1215,6 +1245,8 @@ func (s *Session) emitSessionFinished(ctx context.Context, extra map[string]any)
 	s.emit(ctx, events.KindAgentSessionFinished, payload)
 }
 
+// emit records an event tagged with this session's id. Telemetry must never take down a
+// call path: a session without a store (bare test fixtures) just drops the event.
 func (s *Session) emit(ctx context.Context, kind events.Kind, payload map[string]any) {
 	if s.store == nil {
 		return

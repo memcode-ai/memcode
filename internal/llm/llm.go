@@ -38,6 +38,7 @@ const (
 	Compact    Purpose = "compact"    // context compaction
 	Shrinkwrap Purpose = "shrinkwrap" // one-time MEMCODE.md instruction compression (own concern, not compaction)
 	Advisor    Purpose = "advisor"    // a user-requested second opinion on its own operation-scoped binding
+	Web        Purpose = "web"        // server-side web search / fetch side call on the bound model
 	Other      Purpose = "other"      // unlabelled — still counted
 )
 
@@ -45,6 +46,7 @@ const (
 type Stat struct {
 	Calls                          int
 	In, Out, CacheRead, CacheWrite int
+	Reasoning                      int // subset of Out — never add it to Out again
 	USD                            float64
 }
 
@@ -52,6 +54,7 @@ func (s *Stat) add(r wire.Response, usd float64) {
 	s.Calls++
 	s.In += r.InputTokens
 	s.Out += r.OutputTokens
+	s.Reasoning += r.ReasoningTokens
 	s.CacheRead += r.CacheReadTokens
 	s.CacheWrite += r.CacheWriteTokens
 	s.USD += usd
@@ -113,13 +116,14 @@ type Ledger struct {
 	total     Stat
 	byPurpose map[Purpose]Stat
 	byBackend map[string]BackendStat
+	sink      func(UsageRecord) // per-request record sink (usage.go); nil = none
 }
 
 func newLedger() *Ledger {
 	return &Ledger{byPurpose: map[Purpose]Stat{}, byBackend: map[string]BackendStat{}}
 }
 
-func (l *Ledger) record(reqModel string, p Purpose, r wire.Response, latency time.Duration) {
+func (l *Ledger) record(reqModel string, p Purpose, r wire.Response, latency time.Duration) float64 {
 	if p == "" {
 		p = Other
 	}
@@ -169,6 +173,7 @@ func (l *Ledger) record(reqModel string, p Purpose, r wire.Response, latency tim
 		b.Reasons[r.FallbackReason]++
 	}
 	l.byBackend[backend] = b
+	return usd
 }
 
 // Total returns the aggregate usage + cost across every metered call.
@@ -238,6 +243,14 @@ type Runner struct {
 	// retryNotify, when set, is told before each same-model retry (attempt,
 	// cause, wait), so the user sees the model being retried.
 	retryNotify func(attempt int, err error, delay time.Duration)
+	// own records ONLY the calls made through this Runner (the shared ledger
+	// records everyone's). A session's persisted totals come from here, so a
+	// sub-agent's spend is counted once — by the sub-agent — instead of every
+	// session re-reporting the shared cumulative ledger.
+	own *Ledger
+	// agentID / parentAgentID identify this Runner's agent and the agent that
+	// forked it, on every per-request usage record.
+	agentID, parentAgentID string
 }
 
 // SetRetryNotify registers the callback runWithRecovery calls before each
@@ -364,8 +377,23 @@ func (r *Runner) ForkWithBinding(b wire.ExecutionBinding) (*Runner, error) {
 // NewRunner wraps a provider with a fresh ledger. Construct ONE at the top level
 // (the cmd boundary) and thread it everywhere — sub-agents share it.
 func NewRunner(prov provider.ModelProvider) *Runner {
-	return &Runner{prov: prov, ledger: newLedger(), sel: newSelection()}
+	return &Runner{prov: prov, ledger: newLedger(), sel: newSelection(), own: newLedger(), agentID: newAgentID()}
 }
+
+// OwnLedger is the record of the calls made through THIS Runner only — not its
+// forks', not its parent's. Ledger() is the shared, session-wide record.
+func (r *Runner) OwnLedger() *Ledger {
+	if r.own == nil {
+		r.own = newLedger()
+	}
+	return r.own
+}
+
+// IsFork reports whether this Runner was forked from another (a sub-agent's).
+func (r *Runner) IsFork() bool { return r.parentAgentID != "" }
+
+// AgentID is this Runner's agent id, as stamped on its usage records.
+func (r *Runner) AgentID() string { return r.agentID }
 
 // Ledger exposes the shared usage record.
 func (r *Runner) Ledger() *Ledger { return r.ledger }
@@ -385,7 +413,8 @@ func (r *Runner) Fork() *Runner {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	f := &Runner{prov: r.prov, ledger: r.ledger, sel: r.sel, pin: r.pin, retryNotify: r.retryNotify,
-		bindErr: r.bindErr}
+		bindErr: r.bindErr, own: newLedger(), agentID: newAgentID(), parentAgentID: r.agentID,
+		session: r.session}
 	if r.binding != nil {
 		copy := *r.binding // the child serves the parent's exact binding
 		f.binding = &copy
@@ -572,14 +601,21 @@ func fitEndpointLimits(req *wire.Request, l provider.Limits) error {
 // stronger model via agent{tier:"strong"}. There is no cheap lane to warn and
 // no strong tier to hand off to: the session runs on the model the user picked.
 
-// meter records one call's usage. Success always meters; a FAILED call still
-// meters when the response carries usage — all three native adapters return
+// meter records one ATTEMPT's usage. Success always meters; a FAILED attempt
+// still meters when the response carries usage — the native adapters return
 // the partial usage the vendor already billed alongside the error (a cancelled
 // or mid-stream-cut turn still costs those tokens), and dropping it hid the
-// expensive-failure case from /cost and the bill.
-func (r *Runner) meter(reqModel string, p Purpose, resp wire.Response, err error, start time.Time) {
+// expensive-failure case from /cost and the bill. Every attempt — retried ones
+// included — is metered exactly once and yields one usage record.
+func (r *Runner) meter(m attemptMeta, resp wire.Response, err error) {
+	var usd float64
 	if err == nil || hasUsage(resp) {
-		r.ledger.record(reqModel, p, resp, time.Since(start))
+		lat := time.Since(m.start)
+		usd = r.ledger.record(m.reqModel, m.purpose, resp, lat)
+		r.OwnLedger().record(m.reqModel, m.purpose, resp, lat)
+	}
+	if sink := r.ledger.usageSink(); sink != nil {
+		sink(r.buildRecord(m, resp, err, usd))
 	}
 }
 
@@ -596,17 +632,35 @@ func (r *Runner) Complete(ctx context.Context, p Purpose, req wire.Request) (wir
 	if err != nil {
 		return wire.Response{}, err
 	}
-	start := time.Now()
 	if !active {
+		m := attemptMeta{purpose: p, reqModel: req.Model, attempt: 1, start: time.Now()}
 		resp, err := r.prov.Complete(ctx, req)
-		r.meter(req.Model, p, resp, err, start)
+		r.meter(m, resp, err)
 		return resp, err
 	}
-	resp, err := r.runWithRecovery(ctx, req, res,
+	return r.runWithRecovery(ctx, p, req, res,
 		func() bool { return false }, // Complete is atomic: a failed call emitted nothing
-		func(rq wire.Request) (wire.Response, error) { return r.prov.Complete(ctx, rq) })
-	r.meter(req.Model, p, resp, err, start)
-	return resp, err
+		func(rq wire.Request, _ *attemptMeta) (wire.Response, error) { return r.prov.Complete(ctx, rq) })
+}
+
+// firstDelta wraps a stream handler so the first text or reasoning delta
+// stamps the attempt's time-to-first-token. Nil callbacks stay nil — a
+// transport may key behavior on their presence.
+func firstDelta(h wire.StreamHandler, m func() *attemptMeta) wire.StreamHandler {
+	mark := func() {
+		if a := m(); a != nil && a.ttft == 0 {
+			a.ttft = time.Since(a.start)
+		}
+	}
+	if h.Text != nil {
+		orig := h.Text
+		h.Text = func(d string) { mark(); orig(d) }
+	}
+	if h.Reasoning != nil {
+		orig := h.Reasoning
+		h.Reasoning = func(d string) { mark(); orig(d) }
+	}
+	return h
 }
 
 // Stream runs a streamed call (live deltas via h) with the same selection +
@@ -621,21 +675,25 @@ func (r *Runner) Stream(ctx context.Context, p Purpose, req wire.Request, h wire
 	if err != nil {
 		return wire.Response{}, err
 	}
-	start := time.Now()
+	var cur *attemptMeta
+	var emitted bool
+	userText := h.Text
+	wrapped := h
+	if userText != nil {
+		wrapped.Text = func(d string) { emitted = true; userText(d) }
+	}
+	wrapped = firstDelta(wrapped, func() *attemptMeta { return cur })
 	if !active {
-		resp, err := s.Stream(ctx, req, h)
-		r.meter(req.Model, p, resp, err, start)
+		m := attemptMeta{purpose: p, reqModel: req.Model, attempt: 1, start: time.Now()}
+		cur = &m
+		resp, err := s.Stream(ctx, req, wrapped)
+		r.meter(m, resp, err)
 		return resp, err
 	}
-	var emitted bool
-	wrapped := h
-	if h.Text != nil {
-		orig := h.Text
-		wrapped.Text = func(d string) { emitted = true; orig(d) }
-	}
-	resp, err := r.runWithRecovery(ctx, req, res,
+	return r.runWithRecovery(ctx, p, req, res,
 		func() bool { return emitted },
-		func(rq wire.Request) (wire.Response, error) { return s.Stream(ctx, rq, wrapped) })
-	r.meter(req.Model, p, resp, err, start)
-	return resp, err
+		func(rq wire.Request, m *attemptMeta) (wire.Response, error) {
+			cur = m
+			return s.Stream(ctx, rq, wrapped)
+		})
 }

@@ -210,3 +210,24 @@ func TestSummarizePersistedCache(t *testing.T) {
 		t.Fatalf("openai = %+v (hit=%.4f)", oai, oai.CacheUtilization())
 	}
 }
+
+// Sub-agents share their parent's ledger. Legacy finish events reported that
+// SHARED cumulative total, so a scout's event repeated spend its parent's event
+// already held; own-scoped events count each call once and sum exactly.
+func TestSummarizePersistedCacheNoChildDoubleCount(t *testing.T) {
+	evs := []store.Event{
+		// legacy: scout + parent, both carrying the cumulative 1000
+		{Kind: "agent_session_finished", Payload: json.RawMessage(`{"session_id":"p","explorer":true,"input_tokens":1000,"output_tokens":10}`)},
+		{Kind: "agent_session_finished", Payload: json.RawMessage(`{"session_id":"p","input_tokens":1000,"output_tokens":10}`)},
+		// own-scoped: a scout (300) and its parent's own share (700)
+		{Kind: "agent_session_finished", Payload: json.RawMessage(`{"session_id":"q","usage_scope":"own","explorer":true,"input_tokens":300,"output_tokens":3}`)},
+		{Kind: "agent_session_finished", Payload: json.RawMessage(`{"session_id":"q","usage_scope":"own","input_tokens":700,"output_tokens":7}`)},
+	}
+	sum := SummarizePersistedCache(evs)
+	if sum.Total.In != 2000 || sum.Total.Out != 20 {
+		t.Fatalf("total = %+v, want in 2000 out 20 (each call counted once)", sum.Total)
+	}
+	if sum.Sessions != 3 {
+		t.Fatalf("sessions = %d, want 3 (legacy scout skipped)", sum.Sessions)
+	}
+}

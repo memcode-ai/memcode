@@ -56,12 +56,24 @@ type persistedFinishPayload struct {
 	CacheWriteTokens int                         `json:"cache_write_tokens"`
 	EstCostUSD       float64                     `json:"est_cost_usd"`
 	ByBackend        map[string]persistedBackend `json:"by_backend"`
+	// UsageScope is "own" when the payload counts only that session's own
+	// calls (summable across sessions). Absent on legacy events, which carried
+	// the SHARED ledger's cumulative total — a sub-agent's legacy event
+	// re-reported its parent's spend.
+	UsageScope string `json:"usage_scope"`
+	Explorer   bool   `json:"explorer"`
 }
 
 // SummarizePersistedCache computes cumulative and per-provider cache utilization
 // from persisted agent_session_finished events (state.db). Legacy events without
 // by_backend attribute their totals to "unknown" (or modelVendor if provided in
 // a preceding agent_session_started event for the same session_id).
+//
+// Own-scoped events ("usage_scope":"own") are summed as-is: each counts only its
+// session's own calls, so the sum is exact. Legacy events carried the shared
+// ledger's cumulative total, so a legacy explore scout's event duplicated spend
+// its parent's event already contained; those are skipped. (Legacy mutating
+// workers can't be told apart from top-level runs and remain over-counted.)
 func SummarizePersistedCache(evs []store.Event) PersistedCacheSummary {
 	out := PersistedCacheSummary{ByProvider: map[string]llm.BackendStat{}}
 	sessionModel := map[string]string{}
@@ -82,6 +94,9 @@ func SummarizePersistedCache(evs []store.Event) PersistedCacheSummary {
 		var fp persistedFinishPayload
 		if json.Unmarshal(ev.Payload, &fp) != nil {
 			continue
+		}
+		if fp.UsageScope == "" && fp.Explorer {
+			continue // legacy scout: its totals are the parent's cumulative ledger
 		}
 		if fp.InputTokens == 0 && fp.OutputTokens == 0 && fp.CacheReadTokens == 0 && fp.CacheWriteTokens == 0 && len(fp.ByBackend) == 0 {
 			continue

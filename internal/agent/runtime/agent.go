@@ -99,6 +99,9 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 	sub.policy, sub.pin, sub.pinWindow = s.policy, s.pin, s.pinWindow // a worker's own workers resolve the same way
 	sub.contextPolicy = s.contextPolicy
 	sub.sessionID = s.sessionID // share session dir for lossless artifact persistence
+	// A mutating worker's Run mints its own session id (its events and finish
+	// record are its own); the link back to this session is recorded instead.
+	sub.parentSessionID = s.sessionID
 	// Visible while it runs: the status strip shows each running sub-agent with
 	// its elapsed time and tool count, not only once it finishes.
 	s.trackSub(sub, subLabel(spec), spec.Task)

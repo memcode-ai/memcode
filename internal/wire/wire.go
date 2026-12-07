@@ -242,6 +242,13 @@ type Response struct {
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 	CacheReadTokens  int `json:"cache_read_tokens,omitempty"`
 
+	// ReasoningTokens is the part of OutputTokens the model spent thinking,
+	// when the vendor reports it (OpenAI output_tokens_details.reasoning_tokens,
+	// Gemini thoughtsTokenCount). It is a SUBSET of OutputTokens — adapters
+	// whose vendor reports thinking separately fold it into OutputTokens — so
+	// it must never be added to OutputTokens again. 0 = not reported.
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
+
 	// SearchCount is the number of native server-side web searches the serving
 	// vendor billed on this call (Anthropic usage.server_tool_use.web_search_requests;
 	// OpenAI/Grok Responses web_search_call output items). Searches carry a

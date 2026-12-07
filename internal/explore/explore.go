@@ -101,6 +101,7 @@ func FanOut(ctx context.Context, st store.Store, runner *llm.Runner, root, model
 				progress(scope, false, nil)
 			}
 			sess := runtime.New(st, runner.Fork(), root, model, permissions.ModeAsk, io.Discard)
+			sess.SetPurpose(llm.Explore) // a scout's spend is explore spend, not main_loop
 			ans, err := sess.Answer(ctx, scope, question)
 			findings[i] = Finding{Scope: scope, Answer: ans, Err: err}
 			if progress != nil {
