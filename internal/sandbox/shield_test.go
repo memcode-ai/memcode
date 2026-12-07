@@ -17,9 +17,7 @@ func TestShieldEnforcesOnMac(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("seatbelt is macOS-only")
 	}
-	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
-		t.Skip("sandbox-exec unavailable")
-	}
+	requireSandbox(t)
 	base := real(t.TempDir())
 	home := filepath.Join(base, "home")
 	state := filepath.Join(base, "state")

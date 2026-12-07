@@ -15,6 +15,18 @@
 // installed. No backend → commands run unwrapped, exactly as before (fail
 // open: the sandbox strengthens an existing gate, it must never brick a
 // platform). MEMCODE_SANDBOX=0 force-disables wrapping everywhere.
+//
+// Nesting (probe.go): a process already inside an OS sandbox cannot start
+// Seatbelt again. That is NOT "no backend": Probe detects it, Blocked refuses
+// the command up front (fail closed), and only an approved outside_sandbox
+// run executes it. Sandboxed processes carry MEMCODE_SANDBOX_ACTIVE so tests
+// and tools can recognize the condition (the Codex CODEX_SANDBOX pattern).
+//
+// Possible future backend: macOS 27's Endpoint Security descendants client
+// (es_new_descendants_client) authorizes a whole process tree without each
+// child applying its own profile, which would remove the nesting limit
+// (tracked upstream in openai/codex#38028). Not adopted: it needs an
+// entitled ES client and a new OS release.
 package sandbox
 
 import (
@@ -80,22 +92,19 @@ func PolicyFor(readOnly bool, root string) Policy {
 	return Policy{Mode: Off, Root: root, Shield: ShieldFor(root)}
 }
 
+// seatbeltBin is the absolute path, never PATH-resolved.
+const seatbeltBin = "/usr/bin/sandbox-exec"
+
 // Supported reports whether Wrap would ACTUALLY contain under p on this
 // platform — callers that scale a permission gate to the containment (mcp_code_exec:
 // sandboxed+no-network = Medium, unsandboxed = Dangerous) must know the
-// difference between "asked for a sandbox" and "got one".
+// difference between "asked for a sandbox" and "got one". The binary existing
+// is not enough: inside another sandbox Seatbelt refuses to start (Probe).
 func Supported(p Policy) bool {
 	if p.Mode == Off && p.Shield == nil {
 		return false
 	}
-	switch runtime.GOOS {
-	case "darwin":
-		_, err := os.Stat("/usr/bin/sandbox-exec")
-		return err == nil
-	case "linux":
-		return bwrapWorks()
-	}
-	return false
+	return Probe().OK
 }
 
 var (
@@ -122,23 +131,26 @@ func bwrapWorks() bool {
 
 // Wrap returns a shell line that runs command under the policy's containment,
 // and whether wrapping applies. ok=false means run the command unchanged
-// (policy Off, or no backend on this platform).
+// (policy Off, or no backend on this platform). Inside another sandbox
+// (Probe().Nested) it still wraps — the line fails closed — so a caller that
+// forgot Blocked can never run a command unconfined. The wrapped process and
+// everything it starts see MarkerEnv set to the backend name.
 func Wrap(command string, p Policy) (string, bool) {
 	if (p.Mode == Off && p.Shield == nil) || strings.TrimSpace(command) == "" {
 		return command, false
 	}
 	switch runtime.GOOS {
 	case "darwin":
-		if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
+		if _, err := os.Stat(seatbeltBin); err != nil {
 			return command, false
 		}
-		return "/usr/bin/sandbox-exec -p " + shq(seatbeltProfile(p)) + " /bin/sh -c " + shq(command), true
+		return MarkerEnv + "=seatbelt " + seatbeltBin + " -p " + shq(seatbeltProfile(p)) + " /bin/sh -c " + shq(command), true
 	case "linux":
 		bwrap, err := exec.LookPath("bwrap")
 		if err != nil || !bwrapWorks() {
 			return command, false
 		}
-		return bwrapLine(bwrap, command, p), true
+		return MarkerEnv + "=bwrap " + bwrapLine(bwrap, command, p), true
 	default:
 		return command, false
 	}

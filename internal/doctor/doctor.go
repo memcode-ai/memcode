@@ -58,6 +58,8 @@ func Check(ctx context.Context, st store.Store, root string, prov provider.Model
 	// where the platform has no backend.
 	if pol := sandbox.PolicyFor(false, root); pol.Shield == nil {
 		add("sandbox", Warn, "turned off (MEMCODE_SANDBOX=0) — agent commands can read memcode's credentials")
+	} else if a := sandbox.Probe(); a.Nested {
+		add("sandbox", Warn, "memcode is running inside another OS sandbox ("+a.Reason+"); agent commands are refused unless you approve running them outside_sandbox — start memcode outside that sandbox")
 	} else if !sandbox.Supported(pol) {
 		add("sandbox", Warn, "no sandbox on this system — install bubblewrap (bwrap) so agent commands can't read memcode's credentials")
 	} else {

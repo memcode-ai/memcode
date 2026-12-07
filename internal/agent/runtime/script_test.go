@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
+
 	"github.com/memcode-ai/memcode/internal/scripts"
 )
 
@@ -235,6 +237,7 @@ func TestScriptRunGatedOnce(t *testing.T) {
 // TestScriptRunApprovedExecutesAndRecordsRun: an approved run actually executes the saved
 // body and bumps the run counter — WITHOUT the classifier ever weighing in a second time.
 func TestScriptRunApprovedExecutesAndRecordsRun(t *testing.T) {
+	sandboxtest.RequireExecution(t) // the script runs through the sandboxed bash path
 	s := scriptSession(t)
 	dir := t.TempDir()
 	target := filepath.Join(dir, "out.txt")
@@ -259,6 +262,7 @@ func TestScriptRunApprovedExecutesAndRecordsRun(t *testing.T) {
 // as save/delete) suppresses the ask on a later run — of the SAME or a DIFFERENT script,
 // since it's one coarse "stop asking for edits/scripts this session" grant, not a per-slug rule.
 func TestScriptRunRememberSkipsReask(t *testing.T) {
+	sandboxtest.RequireExecution(t) // the script runs through the sandboxed bash path
 	s := scriptSession(t)
 	dir := t.TempDir()
 	if _, err := scripts.Save(s.root, "one", "first script", "touch "+filepath.Join(dir, "one.txt")); err != nil {
@@ -286,6 +290,7 @@ func TestScriptRunRememberSkipsReask(t *testing.T) {
 // TestScriptRunBackgroundStartsDetached: run:background hands Background through to the
 // execution path unchanged, same as a live-typed background bash command.
 func TestScriptRunBackgroundStartsDetached(t *testing.T) {
+	sandboxtest.RequireExecution(t) // the script runs through the sandboxed bash path
 	s := scriptSession(t)
 	if _, err := scripts.Save(s.root, "watcher", "a long-running watcher", "sleep 5"); err != nil {
 		t.Fatal(err)

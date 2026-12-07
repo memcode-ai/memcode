@@ -69,9 +69,7 @@ func TestSeatbeltEnforces(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		t.Skip("seatbelt is macOS-only")
 	}
-	if _, err := os.Stat("/usr/bin/sandbox-exec"); err != nil {
-		t.Skip("sandbox-exec unavailable")
-	}
+	requireSandbox(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no home dir")

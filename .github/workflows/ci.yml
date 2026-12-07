@@ -20,6 +20,21 @@ jobs:
       - run: go test -race ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@2026.1 ./...
 
+  # The OS-sandbox integration tests on a real macOS host. Elsewhere (inside a
+  # memcode or Codex sandbox, where Seatbelt cannot nest) they skip as
+  # environment-blocked; here MEMCODE_TEST_REQUIRE_SANDBOX=1 turns any skip
+  # into a failure, so a broken or unavailable sandbox cannot pass CI.
+  sandbox-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: go.sum
+      - run: MEMCODE_TEST_REQUIRE_SANDBOX=1 scripts/test-host.sh ./internal/sandbox/... ./internal/agent/runtime ./internal/mcp ./tools/testreport
+
   # Real-Chrome browser suite: launches headless Chrome and drives every
   # browser tool against local test pages. Ubuntu runners ship Chrome.
   browser:

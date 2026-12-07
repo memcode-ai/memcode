@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
 	"os"
 	"strings"
 	"testing"
@@ -180,6 +181,7 @@ func toolNames(ts []Tool) []string {
 // A stdio server started for a project runs inside memcode's OS shield and
 // still works end to end (discovery and calls over the wrapped process).
 func TestManagerStdioUnderShield(t *testing.T) {
+	sandboxtest.RequireExecution(t) // the server starts under the shield
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	m := Connect(ctx, map[string]ServerConfig{"fake": helperServer()}, Options{Version: "test", Root: t.TempDir()})

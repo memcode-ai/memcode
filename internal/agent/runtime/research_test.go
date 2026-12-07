@@ -14,12 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
+
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/llm"
-	"github.com/memcode-ai/memcode/internal/sandbox"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
@@ -202,9 +203,7 @@ func TestAnalyticalScratchpadExecution(t *testing.T) {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not available")
 	}
-	if _, ok := sandbox.Wrap("true", sandbox.Policy{Mode: sandbox.ReadOnly, Root: t.TempDir(), StrictScratchpad: true}); !ok {
-		t.Skip("OS sandbox (sandbox-exec or bwrap) not available")
-	}
+	sandboxtest.Require(t)
 
 	for _, mode := range []string{"research", "plan"} {
 		t.Run(mode, func(t *testing.T) {

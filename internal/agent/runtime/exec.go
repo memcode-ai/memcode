@@ -1960,7 +1960,7 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 		}
 		return errResult("denied: " + who + " runs only read-only commands — this one may modify state. Add it to the PLAN as a step to run on execute; don't run it now.")
 	}
-	ok, command, reason := s.gateCommand(ctx, risk, catastrophic, in.Command, in.Cwd)
+	ok, command, reason := s.gateCommand(withOutsideSandbox(ctx, in.OutsideSandbox), risk, catastrophic, in.Command, in.Cwd)
 	if !ok {
 		return errResult("command denied: " + reason)
 	}
@@ -2008,6 +2008,9 @@ func (s *Session) runAnalyticalBash(ctx context.Context, pol *AnalysisPolicy, in
 		Shield:           sandbox.ForAnalytical(s.root),
 	}
 	execCmd := "case \"$(set -o 2>&1)\" in *pipefail*) set -o pipefail;; esac\nset -e\n" + in.Command
+	if err := sandbox.Blocked(spPolicy); err != nil {
+		return errResult("analytical bash requires memcode's OS sandbox; " + err.Error() + " (refusing unwrapped execution)")
+	}
 	wrapped, ok := sandbox.Wrap(execCmd, spPolicy)
 	if !ok {
 		return errResult("analytical bash requires an OS sandbox (sandbox-exec or bwrap); refusing unwrapped execution")
@@ -2117,7 +2120,15 @@ func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, des
 	execCommand := command
 	sandboxed := false
 	if !outside {
-		if wrapped, ok := sandbox.Wrap(command, sandbox.PolicyFor(s.readOnly, s.root)); ok {
+		pol := sandbox.PolicyFor(s.readOnly, s.root)
+		if err := sandbox.Blocked(pol); err != nil {
+			// Already inside another OS sandbox: Seatbelt can't nest, so the
+			// wrapped command could only die with sandbox_apply. Refuse up
+			// front; never run it unconfined without an approved outside run.
+			s.toolLine(false, "Bash", s.redactor.Redact(command), "nested sandbox", true)
+			return errResult(sandbox.NestedRefusal(err))
+		}
+		if wrapped, ok := sandbox.Wrap(command, pol); ok {
 			execCommand, sandboxed = wrapped, true
 		}
 	}

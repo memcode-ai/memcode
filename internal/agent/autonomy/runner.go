@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/sandbox"
 )
 
 type RunSpec struct {
@@ -78,8 +80,11 @@ func RunGenerated(ctx context.Context, s RunSpec) (RunResult, error) {
 	}
 	return result, nil
 }
-func SandboxAvailable() bool         { return runtime.GOOS == "linux" && commandExists("bwrap") }
-func commandExists(name string) bool { _, err := exec.LookPath(name); return err == nil }
+
+// SandboxAvailable: a hardened (bwrap) sandbox can actually start here — the
+// shared probe, not "bwrap is installed" (containers and nested sandboxes
+// have the binary but cannot create namespaces).
+func SandboxAvailable() bool { return runtime.GOOS == "linux" && sandbox.Probe().OK }
 func limit(n int) int {
 	if n <= 0 {
 		return 1 << 20

@@ -75,6 +75,23 @@ func (s *Session) refineRisk(ctx context.Context, command string, det permission
 	return permissions.Medium // unknown / low confidence → prompt
 }
 
+// outsideSandboxKey marks a gate decision for an outside_sandbox run.
+type outsideSandboxKey struct{}
+
+// withOutsideSandbox tells the gate (and its authorization judge) that the
+// command will run outside memcode's OS sandbox.
+func withOutsideSandbox(ctx context.Context, outside bool) context.Context {
+	if !outside {
+		return ctx
+	}
+	return context.WithValue(ctx, outsideSandboxKey{}, true)
+}
+
+func outsideSandboxFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(outsideSandboxKey{}).(bool)
+	return v
+}
+
 // authorizeCommand is the AUTHORIZATION judge (distinct axis from risk): it asks
 // whether the USER authorized THIS specific command, given their latest request —
 // the overeager-agent defense. Returns "allow" | "ask" | "block" (+reason). The
@@ -93,6 +110,15 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 		"\n\nPROPOSED COMMAND:\n" + command
 	if cwd != "" {
 		payload += "\n\nCWD: " + cwd
+	}
+	if outsideSandboxFrom(ctx) {
+		// The command itself may be routine; what needs authorization is
+		// LEAVING the OS sandbox (it can then read memcode's credentials).
+		// Without this the judge sees a harmless `go test` marked dangerous
+		// and cannot tell what the user must have authorized.
+		payload += "\n\nEXECUTION: OUTSIDE memcode's OS sandbox (outside_sandbox), because it cannot run inside it " +
+			"(e.g. it starts its own sandbox). Unconfined, it can read memcode's credentials. Allow only if the user " +
+			"authorized running this kind of command outside the sandbox; otherwise ask."
 	}
 	var v struct {
 		Decision string `json:"decision"`

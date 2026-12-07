@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
+
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 )
@@ -30,10 +32,6 @@ func TestChatReadOnlyDeniesMutation(t *testing.T) {
 	r := s.dispatch(context.Background(), tu("x", tools.Bash, `{"command":"rm -rf /tmp/whatever"}`))
 	if !r.isError || !strings.Contains(r.text(), "Read Only") {
 		t.Errorf("bash(rm): expected a Read Only denial, got isErr=%v text=%q", r.isError, r.text())
-	}
-	r = s.dispatch(context.Background(), tu("x", tools.Bash, `{"command":"echo hi"}`))
-	if r.isError {
-		t.Errorf("bash(echo): a Safe read-only command should still run under chatReadOnly, got error %q", r.text())
 	}
 
 	// Artifact publish/update/delete: denied by artifactTool's own guard; list stays available
@@ -88,5 +86,18 @@ func TestExitReadOnlyForExecution(t *testing.T) {
 	}
 	if s.Mode() != permissions.ModeAuto {
 		t.Errorf("a no-op call must not change the mode: Mode() = %v, want ModeAuto", s.Mode())
+	}
+}
+
+// A Safe (read-only) command still RUNS under chatReadOnly: Read Only blocks
+// mutation, not reading. Running it needs the OS sandbox (read-only shells are
+// always contained), so it is a sandbox-dependent test.
+func TestChatReadOnlyStillRunsSafeBash(t *testing.T) {
+	sandboxtest.RequireExecution(t)
+	s := newTodoSession(t)
+	s.chatReadOnly = true
+	r := s.dispatch(context.Background(), tu("x", tools.Bash, `{"command":"echo hi"}`))
+	if r.isError {
+		t.Errorf("bash(echo): a Safe read-only command should still run under chatReadOnly, got error %q", r.text())
 	}
 }

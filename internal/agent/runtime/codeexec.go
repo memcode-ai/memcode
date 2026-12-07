@@ -148,6 +148,9 @@ func (s *Session) codeExec(ctx context.Context, input json.RawMessage) toolResul
 	// No platform sandbox (or MEMCODE_SANDBOX=0) = arbitrary code with read +
 	// egress on the host: Dangerous, like browser_eval.
 	policy := codeExecPolicy(s.readOnly, s.root)
+	if err := sandbox.Blocked(s.codeExecWrapPolicy()); err != nil {
+		return errResult("mcp_code_exec " + sandbox.NestedRefusal(err) + " (for scripted MCP work, call the mcp tools directly instead)")
+	}
 	risk, containment := permissions.Dangerous, "UNSANDBOXED (no platform sandbox) — arbitrary code"
 	if sandbox.Supported(policy) {
 		risk, containment = permissions.Medium, "sandboxed: writes repo-confined, no network"

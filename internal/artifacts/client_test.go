@@ -26,6 +26,7 @@ func testClient(t *testing.T, handler http.HandlerFunc) *Client {
 
 func TestNewRequiresToken(t *testing.T) {
 	t.Setenv(provider.EnvAPIToken, "")
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir()) // never the real saved login (~/.config/memcode/.env)
 	if _, err := New(); err == nil || !strings.Contains(err.Error(), "memcode login") {
 		t.Fatalf("New without a token must point at `memcode login`, got %v", err)
 	}

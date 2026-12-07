@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
+
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/sandbox"
@@ -29,6 +31,7 @@ func codeExecTestSession(t *testing.T, mode permissions.Mode) *Session {
 	if _, err := exec.LookPath("python3"); err != nil {
 		t.Skip("python3 not on PATH")
 	}
+	sandboxtest.RequireExecution(t) // every run goes through the sandboxed exec path
 	dir := t.TempDir()
 	st, err := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -215,9 +218,7 @@ func TestCodeExecWhitelistOnly(t *testing.T) {
 // Medium gating rests on; if this test fails, the risk downgrade is unsound.
 func TestCodeExecNoNetwork(t *testing.T) {
 	s := codeExecTestSession(t, permissions.ModeAllowAll)
-	if !sandbox.Supported(codeExecPolicy(false, s.root)) {
-		t.Skip("no platform sandbox — containment (and the Medium gate) doesn't apply here")
-	}
+	sandboxtest.Require(t) // asserts containment itself
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -255,9 +256,7 @@ except Exception as e:
 // Dangerous (prompts in auto). Containment replaces confirmation.
 func TestCodeExecGateScalesToContainment(t *testing.T) {
 	s := codeExecTestSession(t, permissions.ModeAuto)
-	if !sandbox.Supported(codeExecPolicy(false, s.root)) {
-		t.Skip("no platform sandbox")
-	}
+	sandboxtest.Require(t) // asserts containment itself
 	prompted := false
 	s.approve = func(context.Context, ApprovalRequest) ApprovalDecision {
 		prompted = true

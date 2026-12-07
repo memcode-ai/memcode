@@ -296,6 +296,9 @@ func transportFor(sc ServerConfig, opts Options) (mcpsdk.Transport, func(), erro
 		}
 		cmd := exec.Command(sc.Command, sc.Args...)
 		if opts.Root != "" {
+			if err := sandbox.Blocked(sandbox.ShieldOnly(opts.Root)); err != nil {
+				return nil, nil, fmt.Errorf("not starting stdio server %q unshielded: %w", sc.Command, err)
+			}
 			if line, ok := sandbox.WrapArgv(append([]string{sc.Command}, sc.Args...), sandbox.ShieldOnly(opts.Root)); ok {
 				cmd = exec.Command("/bin/sh", "-c", line)
 			}

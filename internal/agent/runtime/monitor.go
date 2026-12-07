@@ -382,7 +382,7 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 	if in.OutsideSandbox && risk < permissions.Dangerous {
 		risk = permissions.Dangerous
 	}
-	ok, approvedCmd, reason := s.gateCommand(ctx, risk, catastrophic, in.Command, in.Cwd)
+	ok, approvedCmd, reason := s.gateCommand(withOutsideSandbox(ctx, in.OutsideSandbox), risk, catastrophic, in.Command, in.Cwd)
 	if !ok {
 		return errResult("monitor command denied: " + reason)
 	}
@@ -405,6 +405,9 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 
 	execCmd := approvedCmd
 	if !in.OutsideSandbox {
+		if err := sandbox.Blocked(sandbox.PolicyFor(false, s.root)); err != nil {
+			return errResult(sandbox.NestedRefusal(err))
+		}
 		if wrapped, ok := sandbox.Wrap(approvedCmd, sandbox.PolicyFor(false, s.root)); ok {
 			execCmd = wrapped
 		}
