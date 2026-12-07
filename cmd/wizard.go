@@ -3,6 +3,7 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/subscription/codex"
 	"github.com/memcode-ai/memcode/internal/subscription/copilot"
 	"github.com/memcode-ai/memcode/internal/subscription/grok"
+	"github.com/memcode-ai/memcode/internal/vxui"
 )
 
 // The first-run wizard: the front door. Before the TUI opens for a user who
@@ -129,24 +131,24 @@ func signInOptions(firstRun bool) []wizardOption {
 		return ""
 	}
 	if claudesub.Available() {
-		add(noCost("Use your Claude (Pro/Max) subscription")+rec(!haveSub), func(context.Context) error { return selectSource("claude") })
+		add(noCost("Use your Claude (Pro/Max) subscription")+rec(!haveSub), func(ctx context.Context) error { return useSource(ctx, "claude") })
 		haveSub = true
 	}
 	if codex.Available() {
-		add(noCost("Use your ChatGPT (Codex) subscription")+rec(!haveSub), func(context.Context) error { return selectSource("codex") })
+		add(noCost("Use your ChatGPT (Codex) subscription")+rec(!haveSub), func(ctx context.Context) error { return useSource(ctx, "codex") })
 		haveSub = true
 	}
 	if copilot.Available() {
-		add(noCost("Use your GitHub Copilot subscription")+rec(!haveSub), func(context.Context) error { return selectSource("copilot") })
+		add(noCost("Use your GitHub Copilot subscription")+rec(!haveSub), func(ctx context.Context) error { return useSource(ctx, "copilot") })
 		haveSub = true
 	}
 	if grok.Available() {
-		add(noCost("Use your SuperGrok / X Premium+ subscription (Grok)")+rec(!haveSub), func(context.Context) error { return selectSource("grok") })
+		add(noCost("Use your SuperGrok / X Premium+ subscription (Grok)")+rec(!haveSub), func(ctx context.Context) error { return useSource(ctx, "grok") })
 		haveSub = true
 	} else {
 		// Not detectable up front (memcode runs this login itself), so it is
 		// offered but never pre-selected.
-		add(noCost("Sign in with a SuperGrok / X Premium+ subscription (Grok)"), useGrok)
+		add(noCost("Sign in with a SuperGrok / X Premium+ subscription (Grok)"), func(ctx context.Context) error { return useSource(ctx, "grok") })
 	}
 	hosted := "Sign in to memcode (hosted, metered)"
 	if firstRun {
@@ -164,36 +166,47 @@ func signInOptions(firstRun bool) []wizardOption {
 	return opts
 }
 
-// pickOption renders the menu, reads a choice, and returns the selected option
-// (the first entry when the answer is blank or invalid).
-func pickOption(opts []wizardOption) wizardOption {
+// chooseFn is the arrow-key selector (a test seam over vxui.Choose).
+var chooseFn = vxui.Choose
+
+// pickOption shows the menu in the TUI's arrow-key selector (↑↓, Enter, Esc
+// cancels) and returns the chosen option; ok=false when the user cancelled,
+// in which case the caller changes nothing. A terminal the selector cannot
+// drive falls back to the numbered prompt (blank or invalid = the first).
+func pickOption(ctx context.Context, title string, opts []wizardOption) (wizardOption, bool) {
+	choices := make([]vxui.Choice, len(opts))
+	for i, o := range opts {
+		choices[i] = vxui.Choice{Label: o.label}
+	}
+	idx, err := chooseFn(ctx, title, choices, 0)
+	switch {
+	case err == nil:
+		return opts[idx], true
+	case errors.Is(err, vxui.ErrChoiceCancelled), ctx.Err() != nil:
+		return wizardOption{}, false
+	}
+	fmt.Printf("\n  %s\n\n", title)
 	for i, o := range opts {
 		fmt.Printf("  %d. %s\n", i+1, o.label)
 	}
 	fmt.Print("\n  Choice [1]: ")
-	idx := 0 // default: the first option
+	idx = 0 // default: the first option
 	if n := parseChoice(readLine(), len(opts)); n >= 0 {
 		idx = n
 	}
-	return opts[idx]
+	return opts[idx], true
 }
 
 func runFirstRunWizard(ctx context.Context) {
-	fmt.Print("\n  Welcome to memcode.\n  Pick how you'd like to run it — you can change this anytime.\n\n")
-	if err := pickOption(signInOptions(true)).action(ctx); err != nil {
+	fmt.Print("\n  Welcome to memcode.\n\n")
+	opt, ok := pickOption(ctx, "Pick how you'd like to run memcode — you can change this anytime", signInOptions(true))
+	if !ok {
+		fmt.Print("\n  No problem — run `memcode auth` whenever you're ready.\n\n")
+		return
+	}
+	if err := opt.action(ctx); err != nil {
 		fmt.Printf("\n  %v\n  You can finish setup later; opening memcode.\n\n", err)
 	}
-}
-
-// useGrok makes the grok source live: it runs the device-code login when no
-// stored login exists yet, then persists the selection.
-func useGrok(ctx context.Context) error {
-	if !grok.Available() {
-		if err := grokLogin(ctx); err != nil {
-			return err
-		}
-	}
-	return selectSource("grok")
 }
 
 // grokLogin runs the xAI browser approval. It prints the verification URL (and

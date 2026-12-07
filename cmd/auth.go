@@ -176,8 +176,13 @@ func sourceAvailable(src string) bool {
 }
 
 // runAuthPicker shows the sign-in menu (the wizard's choices, without the
-// first-run framing) and runs the selected action.
+// first-run framing) in the arrow-key selector and runs the selected action —
+// the same handlers `memcode auth <source>` uses. Escape changes nothing.
 func runAuthPicker(ctx context.Context) error {
-	fmt.Print("\n  How should memcode sign in?\n\n")
-	return pickOption(signInOptions(false)).action(ctx)
+	opt, ok := pickOption(ctx, "How should memcode sign in?", signInOptions(false))
+	if !ok {
+		fmt.Println("  Cancelled — nothing changed.")
+		return nil
+	}
+	return opt.action(ctx)
 }

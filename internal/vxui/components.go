@@ -30,20 +30,26 @@ func (s *appState) card(rows ...ui.Widget) ui.Widget {
 // the others a blank indent + muted text. numbered prefixes each label "N. " (1-based). A
 // choice's desc, when set, wraps as a muted line indented under its label.
 func (s *appState) optionList(opts []choice, selected int, numbered bool) []ui.Widget {
+	return optionRows(s.sty, opts, selected, numbered)
+}
+
+// optionRows is optionList for any holder of the theme styles — the TUI and
+// the standalone selector (Choose) render choices identically.
+func optionRows(sty uiStyles, opts []choice, selected int, numbered bool) []ui.Widget {
 	rows := make([]ui.Widget, 0, len(opts))
 	for i, o := range opts {
-		marker, st := "  ", s.sty.muted
+		marker, st := "  ", sty.muted
 		if i == selected {
-			marker, st = "❯ ", s.sty.emph
+			marker, st = "❯ ", sty.emph
 		}
-		spans := []ui.TextSpan{{Text: marker, Style: s.sty.brand}}
+		spans := []ui.TextSpan{{Text: marker, Style: sty.brand}}
 		if numbered {
-			spans = append(spans, ui.TextSpan{Text: strconv.Itoa(i+1) + ". ", Style: s.sty.muted})
+			spans = append(spans, ui.TextSpan{Text: strconv.Itoa(i+1) + ". ", Style: sty.muted})
 		}
 		spans = append(spans, ui.TextSpan{Text: o.label, Style: st})
 		rows = append(rows, ui.RichText{Spans: spans, SoftWrap: true, MaxLines: 2})
 		if o.desc != "" {
-			rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "   " + o.desc, Style: s.sty.muted}}, SoftWrap: true, MaxLines: 4})
+			rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "   " + o.desc, Style: sty.muted}}, SoftWrap: true, MaxLines: 4})
 		}
 	}
 	return rows

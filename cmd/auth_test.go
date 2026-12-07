@@ -2,9 +2,11 @@ package cmd
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/memcode-ai/memcode/internal/provider"
+	"github.com/memcode-ai/memcode/internal/vxui"
 )
 
 // `memcode auth <source>` and `memcode auth use <source>` run the same handler,
@@ -35,5 +37,40 @@ func TestAuthBareSourceMatchesUse(t *testing.T) {
 	}
 	if err := useSource(context.Background(), "nope"); err == nil {
 		t.Fatal("unknown source accepted")
+	}
+}
+
+// The `memcode auth` picker uses the arrow-key selector; Escape changes nothing.
+func TestAuthPickerCancelAndSelect(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv(provider.EnvCredentialSource, "")
+	t.Setenv(provider.EnvCredentials, "claude")
+	restore := chooseFn
+	defer func() { chooseFn = restore }()
+
+	chooseFn = func(context.Context, string, []vxui.Choice, int) (int, error) { return -1, vxui.ErrChoiceCancelled }
+	if err := runAuthPicker(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := provider.AttachedSources(); len(got) != 1 || got[0] != "claude" {
+		t.Fatalf("cancel changed sources: %v", got)
+	}
+
+	// The selector is offered every sign-in way, under the picker's title.
+	var title string
+	var labels []string
+	chooseFn = func(_ context.Context, ttl string, cs []vxui.Choice, _ int) (int, error) {
+		title = ttl
+		for _, c := range cs {
+			labels = append(labels, c.Label)
+		}
+		return -1, vxui.ErrChoiceCancelled
+	}
+	if err := runAuthPicker(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	all := strings.Join(labels, "\n")
+	if title != "How should memcode sign in?" || !strings.Contains(all, "Sign in to memcode") || !strings.Contains(all, "custom endpoint") {
+		t.Fatalf("selector title %q / options:\n%s", title, all)
 	}
 }
