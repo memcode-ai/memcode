@@ -16,7 +16,9 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/browserrender"
+	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
+	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 const (
@@ -134,7 +136,15 @@ func (s *Session) tryWebFetch(ctx context.Context, url string) (string, bool) {
 	if err != nil {
 		return "", false // local fetch below stays available
 	}
-	content, err := wf.WebFetch(sctx, url)
+	var content string
+	if mwf, ok := s.prov.(provider.MeteredWebFetcher); ok && s.runner != nil {
+		start := time.Now()
+		var usage wire.Response
+		content, usage, err = mwf.WebFetchMetered(sctx, url)
+		s.runner.MeterSide(llm.Web, usage, err, start)
+	} else {
+		content, err = wf.WebFetch(sctx, url)
+	}
 	if err != nil || strings.TrimSpace(content) == "" {
 		return "", false
 	}

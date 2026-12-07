@@ -89,23 +89,30 @@ func stopReasonFrom(finish string) string {
 }
 
 // applyUsage converts the standard cache-INCLUSIVE prompt count back to the
-// internal cache-EXCLUSIVE semantics. The standard shape reports only the
-// cached-READ subset, so cache WRITES cannot be split back out — they fold
-// into InputTokens (the sums, and therefore the window/compaction math, stay
-// exact; only the read/write cache split is coarser than the legacy wire).
+// internal cache-EXCLUSIVE semantics. The standard shape reports the
+// cached-READ subset; cache WRITES are split out when the server reports
+// prompt_tokens_details.cache_write_tokens (OpenRouter-style routers do) and
+// otherwise stay folded into InputTokens (the sums, and therefore the
+// window/compaction math, stay exact either way). Reasoning tokens ride
+// completion_tokens_details as a subset of output.
 func applyUsage(resp *wire.Response, u *Usage) {
 	if u == nil {
 		return
 	}
-	cached := 0
+	cached, written := 0, 0
 	if u.PromptTokensDetails != nil {
 		cached = u.PromptTokensDetails.CachedTokens
+		written = u.PromptTokensDetails.CacheWriteTokens
 	}
-	in := u.PromptTokens - cached
+	in := u.PromptTokens - cached - written
 	if in < 0 {
-		in = 0
+		in, written = 0, max(0, u.PromptTokens-cached)
 	}
 	resp.InputTokens, resp.OutputTokens, resp.CacheReadTokens = in, u.CompletionTokens, cached
+	resp.CacheWriteTokens = written
+	if u.CompletionTokensDetails != nil {
+		resp.ReasoningTokens = u.CompletionTokensDetails.ReasoningTokens
+	}
 }
 
 // applyExt copies the memcode response extension onto the wire.Response

@@ -329,3 +329,18 @@ func TestGeminiThinkingLevels(t *testing.T) {
 		}
 	}
 }
+
+// Side calls (web search/fetch) meter what the main path meters: thinking as
+// part of output (and separately as reasoning), cached input split out, and
+// the grounding tool-use prompt as input. They used to drop all three.
+func TestGeminiSideUsageCountsThinkingCacheAndTools(t *testing.T) {
+	resp := &genai.GenerateContentResponse{UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+		PromptTokenCount: 1000, ToolUsePromptTokenCount: 500, CachedContentTokenCount: 600,
+		CandidatesTokenCount: 80, ThoughtsTokenCount: 200,
+	}}
+	u := geminiSideUsage(resp, "gemini-x")
+	if u.InputTokens != 900 || u.CacheReadTokens != 600 || u.OutputTokens != 280 || u.ReasoningTokens != 200 {
+		t.Fatalf("side usage = in %d cache %d out %d reasoning %d, want 900/600/280/200",
+			u.InputTokens, u.CacheReadTokens, u.OutputTokens, u.ReasoningTokens)
+	}
+}

@@ -635,8 +635,8 @@ func sanitizeReportKind(kind string) string {
 	return kind
 }
 
-// agentTool is the first-class `agent` tool: spawn a sub-agent on a chosen tier (fast scout /
-// strong Anthropic), read-only or mutating, run it to completion, and return its result to the
+// agentTool is the first-class `agent` tool: spawn a sub-agent on the session's model,
+// read-only or mutating, run it to completion, and return its result to the
 // calling model. This is the unified primitive — explore is its read-only-research sugar, and
 // (Phase 2) background runs reuse it via the jobs registry.
 
@@ -786,7 +786,14 @@ func (s *Session) webSearchTool(ctx context.Context, input json.RawMessage) tool
 	sctx, err := s.sideCtx(ctx)
 	ans := ""
 	if err == nil {
-		ans, err = ws.WebSearch(sctx, query)
+		if mws, ok := s.prov.(provider.MeteredWebSearcher); ok && s.runner != nil {
+			start := time.Now()
+			var usage wire.Response
+			ans, usage, err = mws.WebSearchMetered(sctx, query)
+			s.runner.MeterSide(llm.Web, usage, err, start)
+		} else {
+			ans, err = ws.WebSearch(sctx, query)
+		}
 	}
 	if err != nil {
 		// Surface the real error inline — don't swallow it as a bare "· failed".

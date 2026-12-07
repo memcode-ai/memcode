@@ -16,7 +16,7 @@ import (
 // mid-turn because runLoop reads turnEffort on every iteration — a change
 // applies from the very next model call and dies with the turn (scoreTurn
 // recomputes at the next turn's start, so reset is structural, not a timer).
-// Delegation reuses the one sub-agent engine: a read-only, strong-tier,
+// Delegation reuses the one sub-agent engine: a read-only,
 // effort-pinned spawnAgent whose answer returns as the tool result.
 
 // reasoningTool handles both shapes of tools.Reasoning. A user /effort setting

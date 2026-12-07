@@ -49,9 +49,9 @@ const (
 	CancelPlan       = "cancel_plan"       // CANCEL/ABANDON plan mode on the user's behalf (plan mode only; never executes, never presents). Renamed from exit_plan: models carry a Claude Code prior where "exit plan mode" means "present the plan" — that name got plans silently abandoned.
 	ExecutePlan      = "execute_plan"      // APPROVE+execute the plan when the user says so (plan mode only) → apply phase
 	Dispatch         = "dispatch"          // offload a discrete block of work to a hands-off background sub-agent
-	Agent            = "agent"             // first-class sub-agent: run a task on a chosen tier (fast/strong), report the result back
+	Agent            = "agent"             // first-class sub-agent: run a self-contained task on the session's model, report the result back
 	RecallPlan       = "recall_plan"       // list / retrieve a previously saved plan from the user-level plans store
-	Reasoning        = "reasoning"         // adaptive reasoning: inspect/adjust OWN thinking depth mid-turn, or delegate a hard sub-problem to the strong reasoning model
+	Reasoning        = "reasoning"         // adaptive reasoning: inspect/adjust OWN thinking depth mid-turn, or delegate a hard sub-problem to a deep-thinking sub-agent on the session's model
 	PreferenceSignal = "preference_signal" // capture a durable user taste/constraint to remember (LLM-captured, reducer-promoted)
 	UserPolicy       = "policy"            // read/set the user's behavior policy (which model does what, plan review/advisor mode, ...) — only on explicit instruction
 
@@ -111,7 +111,7 @@ type (
 	}
 	// ReasoningInput drives the adaptive-reasoning tool: bare effort = self-adjust
 	// (or report when everything is empty); task (+context, +effort) = delegate to
-	// the strong reasoning model.
+	// a deep-thinking sub-agent on the session's model.
 	ReasoningInput struct {
 		Task    string `json:"task,omitempty"`
 		Context string `json:"context,omitempty"`
@@ -136,7 +136,7 @@ type (
 		Fields map[string]any `json:"fields,omitempty"`
 		Scope  string         `json:"scope,omitempty"`
 	}
-	// AgentInput drives the first-class agent tool: run a self-contained task on a chosen tier,
+	// AgentInput drives the first-class agent tool: run a self-contained task on the session's model,
 	// read-only or mutating, and get the result back.
 	AgentInput struct {
 		Task       string `json:"task"`                 // the self-contained instruction for the sub-agent
@@ -849,9 +849,9 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        Reasoning,
-			Description: "Match thinking depth to task difficulty. SELF: pass only `effort` (off | medium | high | auto) to set your own depth for the rest of this turn (no arguments = report current). Raise it when stuck or weighing real tradeoffs; drop it for mechanical batches; never switches models. DELEGATE: pass `task` (+ `context`) to hand ONE hard, self-contained sub-problem to the strong reasoning model — it starts fresh, reads the repo but can't edit, and returns its conclusion. For when raising your own effort wasn't enough; slower and costlier, never routine.",
+			Description: "Match thinking depth to task difficulty. SELF: pass only `effort` (off | medium | high | auto) to set your own depth for the rest of this turn (no arguments = report current). Raise it when stuck or weighing real tradeoffs; drop it for mechanical batches; never switches models. DELEGATE: pass `task` (+ `context`) to hand ONE hard, self-contained sub-problem to a fresh sub-agent on the session's model thinking at high effort — it starts fresh, reads the repo but can't edit, and returns its conclusion. For when raising your own effort wasn't enough; slower and costlier, never routine.",
 			InputSchema: obj(map[string]any{
-				"task":    str("a hard, self-contained sub-problem for the strong reasoning model (omit to adjust your own depth instead)"),
+				"task":    str("a hard, self-contained sub-problem for a deep-thinking delegate (omit to adjust your own depth instead)"),
 				"context": str("background the delegate needs — it does not see this conversation"),
 				"effort":  enum("thinking depth: off | medium | high | auto (self-adjust default: report; delegate default: high)", []string{"off", "medium", "high", "auto"}),
 			}),
@@ -876,7 +876,7 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        Agent,
-			Description: "Hand a self-contained sub-task to a fresh sub-agent and get its RESULT back as the tool result (it reports to you — unlike dispatch). Use it to run work on a stronger model (tier:\"strong\" for writing/docs/design reasoning/hard debugging/non-code) or to offload a chunk so your context stays focused. The sub-agent starts fresh — put everything it needs in `task`/`context`. readonly:true = investigate only; background:true = detached, result reported back when done. For parallel read-only repo investigation prefer `explore`.",
+			Description: "Hand a self-contained sub-task to a fresh sub-agent and get its RESULT back as the tool result (it reports to you — unlike dispatch). Use it to offload a chunk of work so your context stays focused; it runs on the session's model. The sub-agent starts fresh — put everything it needs in `task`/`context`. readonly:true = investigate only; background:true = detached, result reported back when done. For parallel read-only repo investigation prefer `explore`.",
 			InputSchema: obj(map[string]any{
 				"task":       str("the complete, self-contained instruction for the sub-agent (it has no memory of this conversation)"),
 				"context":    str("optional background the sub-agent needs to do the task well"),

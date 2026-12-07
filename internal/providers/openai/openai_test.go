@@ -393,3 +393,49 @@ func TestOpenAIWebSearchSideChannelCountsSearches(t *testing.T) {
 		t.Errorf("Backend = %q, want openai", usage.Backend)
 	}
 }
+
+// response.failed carries the response object with its usage: the failed turn
+// consumed (and was billed for) those tokens, so they must reach the meter
+// instead of reporting 0. Reasoning tokens are reported as part of output.
+func TestOpenAIStreamFailedKeepsUsage(t *testing.T) {
+	const sse = `event: response.failed
+data: {"type":"response.failed","response":{"id":"resp_f","status":"failed","error":{"code":"invalid_prompt","message":"boom"},"output":[],"usage":{"input_tokens":900,"output_tokens":30,"total_tokens":930,"input_tokens_details":{"cached_tokens":800},"output_tokens_details":{"reasoning_tokens":25}}}}
+
+`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		w.Write([]byte(sse))
+	}))
+	defer srv.Close()
+	c := NewOpenAI("sk-test")
+	c.baseURL = srv.URL
+	resp, err := c.Stream(context.Background(), wire.Request{Model: catalog.ModelTerra}, wire.StreamHandler{})
+	if err == nil {
+		t.Fatal("want the failure surfaced")
+	}
+	if resp.InputTokens != 100 || resp.CacheReadTokens != 800 || resp.OutputTokens != 30 || resp.ReasoningTokens != 25 {
+		t.Fatalf("partial usage = in %d cache %d out %d reasoning %d, want 100/800/30/25",
+			resp.InputTokens, resp.CacheReadTokens, resp.OutputTokens, resp.ReasoningTokens)
+	}
+}
+
+// Reasoning tokens from output_tokens_details ride the response, as a subset of
+// output (never added to it).
+func TestOpenAIStreamReasoningTokens(t *testing.T) {
+	sse := strings.Replace(sampleOpenAISSE, `"input_tokens_details":{"cached_tokens":5}`,
+		`"input_tokens_details":{"cached_tokens":5},"output_tokens_details":{"reasoning_tokens":30}`, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		w.Write([]byte(sse))
+	}))
+	defer srv.Close()
+	c := NewOpenAI("sk-test")
+	c.baseURL = srv.URL
+	resp, err := c.Stream(context.Background(), wire.Request{Model: catalog.ModelTerra}, wire.StreamHandler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.OutputTokens != 42 || resp.ReasoningTokens != 30 {
+		t.Fatalf("out=%d reasoning=%d, want 42/30", resp.OutputTokens, resp.ReasoningTokens)
+	}
+}

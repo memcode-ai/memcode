@@ -533,7 +533,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 	reasoningItems := map[string]*strings.Builder{}
 	var reasoningOrder []string
 	reasoningEncrypted := map[string]string{}
-	var inTok, outTok, cacheRead int
+	var inTok, outTok, cacheRead, reasoningTok int
 	// searchCount: completed web_search_call output items — the native web_search
 	// built-in's per-request fee counter. Counts for grok too (the embedded
 	// adapter serves xAI's Responses-compatible Agent Tools, which bill the same
@@ -638,6 +638,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			inTok = int(u.InputTokens)
 			outTok = int(u.OutputTokens)
 			cacheRead = int(u.InputTokensDetails.CachedTokens)
+			reasoningTok = int(u.OutputTokensDetails.ReasoningTokens)
 			// Stop reason: infer from the output. The Responses API doesn't put a single
 			// stop_reason on the completed event; we derive it from the output items below.
 			notifyUsage()
@@ -651,6 +652,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			inTok = int(u.InputTokens)
 			outTok = int(u.OutputTokens)
 			cacheRead = int(u.InputTokensDetails.CachedTokens)
+			reasoningTok = int(u.OutputTokensDetails.ReasoningTokens)
 			stopReason = "max_tokens"
 			notifyUsage()
 
@@ -666,12 +668,22 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			if msg == "" && evt.Response.Error.Message != "" {
 				msg = evt.Response.Error.Message
 			}
+			// response.failed carries the response object, usage included: the
+			// tokens the failed turn consumed are billed, so read them (they
+			// were metered as 0 before).
+			if u := evt.Response.Usage; u.InputTokens > 0 || u.OutputTokens > 0 {
+				inTok = int(u.InputTokens)
+				outTok = int(u.OutputTokens)
+				cacheRead = int(u.InputTokensDetails.CachedTokens)
+				reasoningTok = int(u.OutputTokensDetails.ReasoningTokens)
+			}
 			// Preserve partial usage so a failed stream is still billed for the
 			// tokens consumed before the error (mirrors the Anthropic path).
 			partial := wire.Response{
 				InputTokens:     inTok - cacheRead,
 				CacheReadTokens: cacheRead,
 				OutputTokens:    outTok,
+				ReasoningTokens: reasoningTok,
 				SearchCount:     searchCount,
 				Model:           r.Model,
 				Backend:         o.backend,
@@ -699,6 +711,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			InputTokens:     inTok - cacheRead,
 			CacheReadTokens: cacheRead,
 			OutputTokens:    outTok,
+			ReasoningTokens: reasoningTok,
 			SearchCount:     searchCount,
 			Model:           r.Model,
 			Backend:         o.backend,
@@ -779,6 +792,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		InputTokens:     inTok - cacheRead, // disjoint: uncached prompt only (matches the oaClient convention)
 		CacheReadTokens: cacheRead,
 		OutputTokens:    outTok,
+		ReasoningTokens: reasoningTok,
 		SearchCount:     searchCount,
 		Model:           r.Model,
 		Backend:         o.backend,
@@ -838,12 +852,15 @@ func (o *OpenAI) sideUsage(resp *responses.Response, model string) wire.Response
 			searches++
 		}
 	}
+	cached := int(resp.Usage.InputTokensDetails.CachedTokens)
 	return wire.Response{
-		Model:        model,
-		Backend:      o.backend,
-		InputTokens:  int(resp.Usage.InputTokens),
-		OutputTokens: int(resp.Usage.OutputTokens),
-		SearchCount:  searches,
+		Model:           model,
+		Backend:         o.backend,
+		InputTokens:     int(resp.Usage.InputTokens) - cached, // disjoint, as on the turn path
+		CacheReadTokens: cached,
+		OutputTokens:    int(resp.Usage.OutputTokens),
+		ReasoningTokens: int(resp.Usage.OutputTokensDetails.ReasoningTokens),
+		SearchCount:     searches,
 	}
 }
 

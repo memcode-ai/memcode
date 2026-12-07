@@ -756,11 +756,14 @@ func (a *Anthropic) sideSystem(prompt string) []anthropicsdk.TextBlockParam {
 // not counted in web_search_requests.
 func anthropicSideUsage(msg *anthropicsdk.Message, model string) wire.Response {
 	return wire.Response{
-		Model:        model,
-		Backend:      "anthropic",
-		InputTokens:  int(msg.Usage.InputTokens),
-		OutputTokens: int(msg.Usage.OutputTokens),
-		SearchCount:  int(msg.Usage.ServerToolUse.WebSearchRequests),
+		Model:            model,
+		Backend:          "anthropic",
+		InputTokens:      int(msg.Usage.InputTokens),
+		OutputTokens:     int(msg.Usage.OutputTokens),
+		CacheReadTokens:  int(msg.Usage.CacheReadInputTokens),
+		CacheWriteTokens: int(msg.Usage.CacheCreationInputTokens),
+		ReasoningTokens:  int(msg.Usage.OutputTokensDetails.ThinkingTokens),
+		SearchCount:      int(msg.Usage.ServerToolUse.WebSearchRequests),
 	}
 }
 
@@ -914,7 +917,7 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 
 	builders := map[int]*blockAccum{}
 	var order []int
-	var inTok, outTok, cacheWrite, cacheRead int
+	var inTok, outTok, cacheWrite, cacheRead, thinkTok int
 	// searchCount: usage.server_tool_use.web_search_requests — the native
 	// web_search_20250305 tool's per-request fee counter (a serving turn with
 	// NativeWebSearch can run up to MaxUses searches, each billed upstream).
@@ -1007,6 +1010,22 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 				stopReason = string(evt.Delta.StopReason)
 			}
 			outTok = int(evt.Usage.OutputTokens)
+			// message_delta usage is CUMULATIVE for the whole message. Input and
+			// cache counts were frozen at message_start, which under-reports a
+			// turn whose server tools (web search) add input mid-message; take
+			// the delta's value whenever it is larger (never lower a count).
+			if n := int(evt.Usage.InputTokens); n > inTok {
+				inTok = n
+			}
+			if n := int(evt.Usage.CacheCreationInputTokens); n > cacheWrite {
+				cacheWrite = n
+			}
+			if n := int(evt.Usage.CacheReadInputTokens); n > cacheRead {
+				cacheRead = n
+			}
+			if n := int(evt.Usage.OutputTokensDetails.ThinkingTokens); n > 0 {
+				thinkTok = n
+			}
 			// Cumulative count — searches run mid-turn, so the delta event's
 			// value supersedes message_start's (usually 0 there).
 			if n := int(evt.Usage.ServerToolUse.WebSearchRequests); n > searchCount {
@@ -1022,8 +1041,9 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		partial := wire.Response{
 			InputTokens: inTok, OutputTokens: outTok,
 			CacheWriteTokens: cacheWrite, CacheReadTokens: cacheRead,
-			SearchCount: searchCount,
-			Model:       r.Model, Backend: "anthropic",
+			ReasoningTokens: thinkTok,
+			SearchCount:     searchCount,
+			Model:           r.Model, Backend: "anthropic",
 		}
 		if ctx.Err() != nil {
 			return partial, emitted, ctx.Err()
@@ -1066,7 +1086,8 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		StopReason: stopReason, Blocks: blocks,
 		InputTokens: inTok, OutputTokens: outTok,
 		CacheWriteTokens: cacheWrite, CacheReadTokens: cacheRead,
-		SearchCount: searchCount,
-		Model:       r.Model, Backend: "anthropic",
+		ReasoningTokens: thinkTok,
+		SearchCount:     searchCount,
+		Model:           r.Model, Backend: "anthropic",
 	}, emitted, nil
 }

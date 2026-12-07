@@ -276,11 +276,22 @@ type Usage struct {
 	CompletionTokens    int                  `json:"completion_tokens"`
 	TotalTokens         int                  `json:"total_tokens"`
 	PromptTokensDetails *PromptTokensDetails `json:"prompt_tokens_details,omitempty"`
+	// CompletionTokensDetails carries the reasoning subset of completion_tokens
+	// (OpenAI chat completions; many compatible servers echo it).
+	CompletionTokensDetails *CompletionTokensDetails `json:"completion_tokens_details,omitempty"`
 }
 
-// PromptTokensDetails carries the cached-token subset of prompt_tokens.
+// PromptTokensDetails carries the cached subsets of prompt_tokens: cache reads
+// (cached_tokens, standard) and cache writes (cache_write_tokens — reported by
+// OpenRouter and other routers for explicit-caching models; absent elsewhere).
 type PromptTokensDetails struct {
-	CachedTokens int `json:"cached_tokens"`
+	CachedTokens     int `json:"cached_tokens"`
+	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
+}
+
+// CompletionTokensDetails carries the reasoning subset of completion_tokens.
+type CompletionTokensDetails struct {
+	ReasoningTokens int `json:"reasoning_tokens,omitempty"`
 }
 
 // MemcodeExt is extension (4): the response metadata the CLI footer/compaction

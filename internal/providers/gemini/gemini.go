@@ -506,7 +506,7 @@ func (g *Gemini) Stream(ctx context.Context, r wire.Request, h wire.StreamHandle
 func (g *Gemini) streamOnce(ctx context.Context, cl *genai.Client, model string, contents []*genai.Content, cfg *genai.GenerateContentConfig, r wire.Request, h wire.StreamHandler) (_ wire.Response, emitted bool, _ error) {
 	var text strings.Builder
 	var blocks []wire.Block
-	var inTok, outTok, cacheRead int
+	var inTok, outTok, cacheRead, thinkTok int
 	var stopReason string
 	var fnCalls []wire.Block
 
@@ -524,6 +524,7 @@ func (g *Gemini) streamOnce(ctx context.Context, cl *genai.Client, model string,
 				InputTokens:     inTok - cacheRead,
 				CacheReadTokens: cacheRead,
 				OutputTokens:    outTok,
+				ReasoningTokens: thinkTok,
 				Model:           model,
 				Backend:         "gemini",
 			}
@@ -540,12 +541,7 @@ func (g *Gemini) streamOnce(ctx context.Context, cl *genai.Client, model string,
 		}
 		// Usage metadata (arrives on each chunk; the final is authoritative).
 		if u := result.UsageMetadata; u != nil {
-			inTok = int(u.PromptTokenCount)
-			// Thinking tokens are billed by Google as output but reported separately
-			// from CandidatesTokenCount — include them or a reasoning-heavy turn
-			// under-meters output by a large multiple (up to the 24576 thinking budget).
-			outTok = int(u.CandidatesTokenCount) + int(u.ThoughtsTokenCount)
-			cacheRead = int(u.CachedContentTokenCount)
+			inTok, cacheRead, outTok, thinkTok = geminiUsage(u)
 			if h.Usage != nil {
 				h.Usage(inTok, outTok)
 			}
@@ -607,6 +603,7 @@ func (g *Gemini) streamOnce(ctx context.Context, cl *genai.Client, model string,
 		InputTokens:     inTok - cacheRead,
 		CacheReadTokens: cacheRead,
 		OutputTokens:    outTok,
+		ReasoningTokens: thinkTok,
 		Model:           model,
 		Backend:         "gemini",
 	}
@@ -678,10 +675,24 @@ func (g *Gemini) WebSearch(ctx context.Context, model, query string) (string, wi
 func geminiSideUsage(resp *genai.GenerateContentResponse, model string) wire.Response {
 	out := wire.Response{Model: model, Backend: "gemini"}
 	if u := resp.UsageMetadata; u != nil {
-		out.InputTokens = int(u.PromptTokenCount)
-		out.OutputTokens = int(u.CandidatesTokenCount)
+		in, cached, o, think := geminiUsage(u)
+		out.InputTokens, out.CacheReadTokens = in-cached, cached
+		out.OutputTokens, out.ReasoningTokens = o, think
 	}
 	return out
+}
+
+// geminiUsage reads one usage block: total input (prompt plus the tool-use
+// prompt Google adds for grounding/search results — billed as input), the
+// cached part of it, output INCLUDING thinking (Google bills thoughts as output
+// but reports them apart from CandidatesTokenCount; leaving them out
+// under-metered reasoning-heavy turns by a large multiple), and thinking alone.
+func geminiUsage(u *genai.GenerateContentResponseUsageMetadata) (in, cached, out, thinking int) {
+	in = int(u.PromptTokenCount) + int(u.ToolUsePromptTokenCount)
+	cached = int(u.CachedContentTokenCount)
+	thinking = int(u.ThoughtsTokenCount)
+	out = int(u.CandidatesTokenCount) + thinking
+	return in, cached, out, thinking
 }
 
 // WebFetch retrieves a URL using Gemini's GoogleSearch tool with the URL in the

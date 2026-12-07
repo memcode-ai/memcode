@@ -242,3 +242,25 @@ func TestClassifyMalformedReset(t *testing.T) {
 		t.Fatalf("anthropic malformed: %+v", l)
 	}
 }
+
+// Usage billed on an attempt that was retried away is carried into the final
+// response, once — never dropped with the discarded attempt.
+func TestStreamWithRetryCarriesRetriedUsage(t *testing.T) {
+	prev := retrySleep
+	retrySleep = func(context.Context, time.Duration) error { return nil }
+	t.Cleanup(func() { retrySleep = prev })
+	calls := 0
+	resp, err := StreamWithRetry(context.Background(), func() (wire.Response, bool, error) {
+		calls++
+		if calls == 1 {
+			return wire.Response{InputTokens: 40, OutputTokens: 2}, false, &HTTPError{Status: 503, Typed: true}
+		}
+		return wire.Response{InputTokens: 100, OutputTokens: 10, CacheReadTokens: 5, ReasoningTokens: 3}, false, nil
+	})
+	if err != nil || calls != 2 {
+		t.Fatalf("calls=%d err=%v", calls, err)
+	}
+	if resp.InputTokens != 140 || resp.OutputTokens != 12 || resp.CacheReadTokens != 5 || resp.ReasoningTokens != 3 {
+		t.Fatalf("resp usage = %+v, want both attempts summed once", resp)
+	}
+}

@@ -100,6 +100,18 @@ type WebFetcher interface {
 	WebFetch(ctx context.Context, url string) (string, error)
 }
 
+// MeteredWebSearcher / MeteredWebFetcher are WebSearcher/WebFetcher that also
+// return the usage the serving vendor reported for the side call (tokens and
+// billed searches), so the runtime can meter it. Usage is zero when the call
+// went through the hosted gateway, which meters it server-side.
+type MeteredWebSearcher interface {
+	WebSearchMetered(ctx context.Context, query string) (string, wire.Response, error)
+}
+
+type MeteredWebFetcher interface {
+	WebFetchMetered(ctx context.Context, url string) (string, wire.Response, error)
+}
+
 // ModelProvider performs reasoning/generation calls (Claude in v1).
 type ModelProvider interface {
 	Complete(ctx context.Context, r wire.Request) (wire.Response, error)
@@ -375,33 +387,47 @@ func (l *Lazy) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler)
 }
 
 func (l *Lazy) WebSearch(ctx context.Context, query string) (string, error) {
+	ans, _, err := l.WebSearchMetered(ctx, query)
+	return ans, err
+}
+
+// WebSearchMetered is WebSearch plus the vendor-reported usage of a search
+// served directly on an attached source (the gateway path meters server-side
+// and reports none).
+func (l *Lazy) WebSearchMetered(ctx context.Context, query string) (string, wire.Response, error) {
 	if b, ok := BindingFrom(ctx); ok {
 		w, c, model, err := l.boundSide(b, "web search")
 		if err != nil {
-			return "", err
+			return "", wire.Response{}, err
 		}
 		if w != nil {
-			ans, _, err := w.WebSearch(outboundCtx(ctx, b, "web_search"), model, query)
-			return ans, err
+			return w.WebSearch(outboundCtx(ctx, b, "web_search"), model, query)
 		}
-		return c.side.WebSearchModel(ctx, query, b)
+		ans, err := c.side.WebSearchModel(ctx, query, b)
+		return ans, wire.Response{}, err
 	}
-	return "", l.unboundSideErr()
+	return "", wire.Response{}, l.unboundSideErr()
 }
 
 func (l *Lazy) WebFetch(ctx context.Context, url string) (string, error) {
+	doc, _, err := l.WebFetchMetered(ctx, url)
+	return doc, err
+}
+
+// WebFetchMetered is WebFetch plus the vendor-reported usage (see WebSearchMetered).
+func (l *Lazy) WebFetchMetered(ctx context.Context, url string) (string, wire.Response, error) {
 	if b, ok := BindingFrom(ctx); ok {
 		w, c, model, err := l.boundSide(b, "web fetch")
 		if err != nil {
-			return "", err
+			return "", wire.Response{}, err
 		}
 		if w != nil {
-			doc, _, err := w.WebFetch(outboundCtx(ctx, b, "web_fetch"), model, url)
-			return doc, err
+			return w.WebFetch(outboundCtx(ctx, b, "web_fetch"), model, url)
 		}
-		return c.side.WebFetchModel(ctx, url, b)
+		doc, err := c.side.WebFetchModel(ctx, url, b)
+		return doc, wire.Response{}, err
 	}
-	return "", l.unboundSideErr()
+	return "", wire.Response{}, l.unboundSideErr()
 }
 
 // unboundSideErr is why an unbound side-channel call cannot run: signed out,

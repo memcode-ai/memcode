@@ -214,3 +214,32 @@ func TestStreamParsesTextToolAndUsage(t *testing.T) {
 		t.Errorf("usage in=%d out=%d lastOut=%d", resp.InputTokens, resp.OutputTokens, lastOut)
 	}
 }
+
+// message_delta usage is cumulative for the whole message. A server-tool turn
+// (native web search) adds input after message_start, so the delta's larger
+// input/cache counts supersede the start event's; thinking tokens are
+// reported as a subset of output. A delta that omits them never lowers them.
+func TestStreamMessageDeltaRefreshesInputAndCache(t *testing.T) {
+	sse := strings.Replace(sampleSSE,
+		`{"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":1}}}`,
+		`{"type":"message_start","message":{"usage":{"input_tokens":12,"output_tokens":1,"cache_read_input_tokens":100,"cache_creation_input_tokens":7}}}`, 1)
+	sse = strings.Replace(sse,
+		`"usage":{"output_tokens":42}}`,
+		`"usage":{"output_tokens":42,"input_tokens":3012,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens_details":{"thinking_tokens":30},"server_tool_use":{"web_search_requests":2}}}`, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("content-type", "text/event-stream")
+		w.Write([]byte(sse))
+	}))
+	defer srv.Close()
+	c := NewAnthropic("test-key")
+	c.baseURL = srv.URL
+	resp, err := c.Stream(context.Background(), wire.Request{Model: "m"}, wire.StreamHandler{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.InputTokens != 3012 || resp.CacheReadTokens != 100 || resp.CacheWriteTokens != 7 ||
+		resp.OutputTokens != 42 || resp.ReasoningTokens != 30 || resp.SearchCount != 2 {
+		t.Fatalf("usage = in %d cr %d cw %d out %d think %d search %d",
+			resp.InputTokens, resp.CacheReadTokens, resp.CacheWriteTokens, resp.OutputTokens, resp.ReasoningTokens, resp.SearchCount)
+	}
+}

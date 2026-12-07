@@ -76,29 +76,45 @@ func WithRetry[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 // 5xx via the registered extractors) retry up to 5 attempts with Backoff,
 // honoring Retry-After when the vendor's error carries a header. The failing
 // attempt's response is returned alongside the error so partial usage still
-// reaches the meter.
+// reaches the meter. Usage billed on attempts that were retried away is
+// carried into the returned response, so it reaches the meter too instead of
+// vanishing with the discarded attempt.
 func StreamWithRetry(ctx context.Context, once func() (wire.Response, bool, error)) (wire.Response, error) {
 	const maxAttempts = 5
+	var carried wire.Response
 	for attempt := 1; ; attempt++ {
 		resp, emitted, err := once()
 		if err == nil {
-			return resp, nil
+			return AddUsage(resp, carried), nil
 		}
 		code, _, isAPI := APIErrorInfo(err)
 		if emitted || ctx.Err() != nil || !isAPI || attempt >= maxAttempts {
-			return resp, err
+			return AddUsage(resp, carried), err
 		}
 		delay, retry := inlineRetry(err, code)
 		if !retry {
-			return resp, err
+			return AddUsage(resp, carried), err
 		}
+		carried = AddUsage(carried, resp)
 		if delay == 0 {
 			delay = Backoff(attempt)
 		}
 		if serr := retrySleep(ctx, delay); serr != nil {
-			return resp, serr
+			return carried, serr
 		}
 	}
+}
+
+// AddUsage returns resp with extra's billed usage (tokens and searches) added
+// to it. Every other field is resp's.
+func AddUsage(resp, extra wire.Response) wire.Response {
+	resp.InputTokens += extra.InputTokens
+	resp.OutputTokens += extra.OutputTokens
+	resp.CacheReadTokens += extra.CacheReadTokens
+	resp.CacheWriteTokens += extra.CacheWriteTokens
+	resp.ReasoningTokens += extra.ReasoningTokens
+	resp.SearchCount += extra.SearchCount
+	return resp
 }
 
 // MaxInlineRetryWait is the longest wait a transport absorbs silently. A
