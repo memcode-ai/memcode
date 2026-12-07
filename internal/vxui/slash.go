@@ -46,6 +46,7 @@ var slashCommands = []slashCmd{
 	{"/websites", "your AI-built websites (manage with `memcode websites` — pull, dev, publish, assets, …)", false},
 	{"/artifacts", "your published artifact pages", false},
 	{"/cost", "session spend", true},
+	{"/context", "what fills the context window (--detail: the per-request trail)", true},
 	{"/costp", "spend by purpose", true},
 	{"/costby", "spend by purpose", true},
 	{"/todos", "show active task checklist", true},
@@ -92,7 +93,7 @@ var slashAliases = map[string]string{
 var adminSlash = map[string]bool{
 	"/help": true, "/login": true, "/logout": true, "/whoami": true, "/doctor": true,
 	"/status": true, "/mode": true, "/theme": true, "/personality": true,
-	"/effort": true, "/model": true, "/apikeys": true, "/cost": true,
+	"/effort": true, "/model": true, "/apikeys": true, "/cost": true, "/context": true,
 	"/costp": true, "/costby": true, "/debug": true, "/compact": true,
 	"/clear": true, "/resume": true, "/fork": true, "/quit": true,
 }

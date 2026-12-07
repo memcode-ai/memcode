@@ -149,6 +149,15 @@ func (s *appState) runSlash(line string) (quit bool) {
 		s.planStart(args, true)
 	case "/cost", "/costp", "/costby":
 		s.sysln(s.costDetail(cmd != "/cost"))
+	case "/context":
+		// Mid-turn the conversation is being written; show the ledger and
+		// window only, not the per-component breakdown.
+		busy := s.busy()
+		out := s.w.sess.ContextReport(s.w.ctx, !busy, strings.Contains(args, "--detail"))
+		if busy {
+			out += "\n(mid-turn: composition breakdown skipped — run /context again when the turn ends)"
+		}
+		s.sysln(out)
 	case "/goal":
 		if strings.TrimSpace(args) == "" {
 			s.sysln("usage: /goal <what you're trying to do>")

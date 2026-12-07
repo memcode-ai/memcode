@@ -1302,3 +1302,22 @@ func TestSlashGoalDoesNotRepeatInput(t *testing.T) {
 		t.Fatalf("goal text appeared %d times in scrollback, want 1.\nrecorded=%q", got, rec)
 	}
 }
+
+// TestSlashContextReport: /context prints the window line, the estimated
+// composition of the next request, and the compaction/eviction history —
+// synchronously, without a model call.
+func TestSlashContextReport(t *testing.T) {
+	_, be, runner := newRecRunner(t)
+	now := time.Now()
+	typeSlash(runner, "/context", now)
+	_ = runner.HandleFrame(now)
+	rec := be.recorded()
+	for _, want := range []string{"window", "composition of the next request (estimates", "tool schemas", "compactions:"} {
+		if !strings.Contains(rec, want) {
+			t.Fatalf("/context missing %q.\nrecorded=%q", want, rec)
+		}
+	}
+	if strings.Contains(rec, "unknown command") {
+		t.Fatalf("/context did not dispatch.\nrecorded=%q", rec)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/memcode-ai/memcode/internal/agent/ledger"
@@ -82,5 +83,12 @@ func TestSessionUsageNotDoubleCountedAndLogged(t *testing.T) {
 	}
 	if purposes[string(llm.Explore)] == 0 || purposes[string(llm.Agent)] == 0 {
 		t.Fatalf("purposes = %v, want explore and agent attributed", purposes)
+	}
+
+	rep := s.ContextReport(ctx, false, true)
+	for _, want := range []string{"requests: ", "sub-agents", "per agent (usage.jsonl", "last ", "explore"} {
+		if !strings.Contains(rep, want) {
+			t.Fatalf("/context --detail missing %q:\n%s", want, rep)
+		}
 	}
 }
