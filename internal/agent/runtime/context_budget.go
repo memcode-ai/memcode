@@ -298,6 +298,7 @@ func (s *Session) recordSteerConstraint(steers []string) {
 		st = strings.TrimSpace(st)
 		if st != "" {
 			s.steeredHistory = append(s.steeredHistory, st)
+			s.auth.addSteer(st) // the judge weighs the user's mid-task notes too
 		}
 	}
 	if len(s.steeredHistory) > 20 {

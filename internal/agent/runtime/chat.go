@@ -3,6 +3,7 @@ package runtime
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"time"
@@ -230,6 +231,7 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 	// editing tests is the WORK; if not, weakening a test is gated as a self-heal cheat.
 	s.testEditIntent = userIntendsTestChange(dec.Bundle.Text)
 	s.lastUserText = dec.Bundle.Text // ground truth for the authorization judge
+	s.auth.beginTurn(dec.Bundle.Text)
 
 	// `$` direct-shell lane: run the command verbatim and stop. NOT an agent turn —
 	// no model, no mood/room scoring, no objective steering. The user typed a command;
@@ -338,6 +340,7 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 	switch dec.Route {
 	case input.Interrupt:
 		st.queued = nil
+		s.auth.revokeAll("cancelled: the user interrupted the task", time.Now())
 		s.emit(ctx, events.KindInputInterrupted, nil)
 		s.printf("  cleared %s pending.\n", "all")
 		s.notifyQueue(st)
@@ -533,6 +536,7 @@ const applyExecuteInstruction = "Begin implementing the approved plan now, worki
 func (s *Session) scoreTurn(ctx context.Context, text string) {
 	s.testEditIntent = userIntendsTestChange(text)
 	s.lastUserText = text
+	s.auth.beginTurn(text)
 	reading := s.mood.Observe(mood.Score(text), text)
 	cad := s.cadence.Observe(text, reading.Frustration >= 0.4)
 	if cad.RapidCorrection {
@@ -557,6 +561,14 @@ func (s *Session) scoreTurn(ctx context.Context, text string) {
 func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transaction) {
 	ctx, endSleep := s.BeginSleepWork(ctx, "transaction")
 	defer endSleep()
+	// A transaction is cancelled only by the user (Esc, Ctrl+C, leaving plan
+	// mode). Cancelling the task ends the authorizations given for it; a
+	// session teardown (bgCtx done) is not a user cancellation.
+	defer func() {
+		if errors.Is(ctx.Err(), context.Canceled) && (s.bgCtx == nil || s.bgCtx.Err() == nil) {
+			s.auth.revokeAll("cancelled: the user stopped the task", time.Now())
+		}
+	}()
 	if s.observer != nil {
 		s.observer.Busy(true)
 		defer s.observer.Busy(false)

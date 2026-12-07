@@ -144,6 +144,7 @@ type Session struct {
 	bgWork          sync.WaitGroup                    // turn-boundary background work (task-shape classification) — EndChat joins on it
 	testEditIntent  bool                              // user explicitly asked to change tests/specs/behavior this turn
 	lastUserText    string                            // the user's most recent request (ground truth for the authorization judge)
+	auth            authLedger                        // explicit authorizations the user gave, for the authorization judge (authgrant.go)
 	redactor        *secrets.Redactor
 	sharedAudience  bool                   // the reply is read by a group (SetSharedAudience): publishing refused
 	approvals       []permissions.Approval // remembered allow-rules
@@ -536,6 +537,9 @@ func (s *Session) SetSkillRoots(roots []string) { s.extraSkillRoots = roots }
 func (s *Session) SetTaskAttachments(atts []input.Attachment) { s.taskAttachments = atts }
 
 func (s *Session) setSessionID(id string) {
+	if id != s.sessionID {
+		s.auth.reset() // a new session starts with no authorization
+	}
 	s.sessionID = id
 	s.ckpt = checkpoint.New(s.root, id) // rewind points live per session id
 	if s.runner != nil {
@@ -552,7 +556,8 @@ func (s *Session) Run(ctx context.Context, task string) (Result, error) {
 	s.bgCtx = ctx                                  // long-lived: background jobs survive the agent's turns
 	s.testEditIntent = userIntendsTestChange(task) // did the task authorize changing tests/specs?
 	s.lastUserText = task                          // ground truth for the authorization judge
-	defer s.KillAllJobs()                          // a one-shot headless run must not leave a server orphaned
+	s.auth.beginTurn(task)
+	defer s.KillAllJobs() // a one-shot headless run must not leave a server orphaned
 	s.approvals = s.loadApprovals(ctx)
 
 	// Clean baseline: record HEAD and the already-dirty files so we can attribute
@@ -720,6 +725,7 @@ func (s *Session) askApproval(ctx context.Context, req ApprovalRequest) Approval
 	s.logApproval(req, d) // crisp "what did the user approve/deny" trail
 	if d.Interrupt {
 		s.turn.interrupted = true
+		s.auth.revokeAll("cancelled: the user stopped the task", time.Now())
 		s.emit(ctx, events.KindInputInterrupted, map[string]any{"during": req.Label})
 	}
 	if d.Redirect {
@@ -874,7 +880,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 	// Only catastrophic commands (force push, rm outside the repo, dropping a DB,
 	// publishing a site) and an unavailable classifier fall through to a prompt.
 	if s.effectiveMode() == permissions.ModeAuto && base == permissions.NeedPrompt && !catastrophic && interactive {
-		switch d, why := s.authorizeCommand(ctx, command, s.lastUserText, cwd); d {
+		switch d, why := s.authorizeCommand(ctx, command, s.auth.request(s.lastUserText), cwd); d {
 		case "allow":
 			s.allowNote("auto-reviewed")
 			return true, command, ""
@@ -889,7 +895,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 	// Plan APPLY is exempt: the approved plan IS the authorization.
 	if s.effectiveMode() == permissions.ModeAsk && base == permissions.NeedPrompt && !catastrophic &&
 		risk >= permissions.Medium && interactive {
-		switch d, why := s.authorizeCommand(ctx, command, s.lastUserText, cwd); d {
+		switch d, why := s.authorizeCommand(ctx, command, s.auth.request(s.lastUserText), cwd); d {
 		case "block":
 			return false, "", "not authorized: " + orEmpty(why, "the user did not authorize this action")
 		case "ask":
