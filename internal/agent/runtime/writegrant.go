@@ -50,7 +50,7 @@ func (g *writeGrants) list() []string {
 func (s *Session) persistentWriteGrants() []string {
 	var out []string
 	for _, a := range s.approvals {
-		if p, ok := strings.CutPrefix(a.Pattern, writeGrantPrefix); ok && filepath.IsAbs(p) {
+		if p, ok := strings.CutPrefix(a.Pattern, writeGrantPrefix); ok && filepath.IsAbs(p) && !protectedName(p) {
 			out = append(out, p)
 		}
 	}
@@ -129,7 +129,8 @@ func (s *Session) gateWrites(ctx context.Context, paths []string, command, cwd s
 		if why := writeGrantRefusal(p); why != "" {
 			return nil, fmt.Sprintf("denied: allow_write can't grant %s (%s); request a narrower directory", p, why)
 		}
-		if sandbox.Writable(pol, p) {
+		protected := sandbox.Protected(pol, p)
+		if sandbox.Writable(pol, p) && !protected {
 			continue // already writable (or granted earlier)
 		}
 		switch s.effectiveMode() {
@@ -150,7 +151,7 @@ func (s *Session) gateWrites(ctx context.Context, paths []string, command, cwd s
 		if !s.interactiveGate() {
 			return nil, fmt.Sprintf("denied: writing %s needs the user's approval, which isn't available here", p)
 		}
-		d := s.askApproval(ctx, ApprovalRequest{
+		req := ApprovalRequest{
 			Title:  fmt.Sprintf("Allow writes to %s (stays sandboxed)", p),
 			Label:  "Write access",
 			Detail: command,
@@ -160,7 +161,15 @@ func (s *Session) gateWrites(ctx context.Context, paths []string, command, cwd s
 				{Key: "session", Label: "Yes, for this session"},
 				{Key: "always", Label: fmt.Sprintf("Yes, and don't ask again for writes to %s (this repo, saved)", p)},
 			},
-		})
+		}
+		if protected {
+			// A repo's config and hooks are code that later git commands run,
+			// outside any sandbox: grantable for this command or session,
+			// never saved.
+			req.Reason = "changes protected git configuration or hooks (later git commands can run what it sets): " + p
+			req.RememberScopes = req.RememberScopes[:1] // Execute (this command) or this session
+		}
+		d := s.askApproval(ctx, req)
 		if !d.Allow {
 			return nil, "denied: " + orEmpty(d.Reason, "the user declined write access to "+p)
 		}
@@ -169,6 +178,10 @@ func (s *Session) gateWrites(ctx context.Context, paths []string, command, cwd s
 			s.writes.add(p)
 			s.printf("  ✓ writes to %s allowed for this session (still sandboxed)\n", p)
 		case "always":
+			if protected {
+				once = append(once, p) // never persisted, whatever the client sent
+				continue
+			}
 			s.rememberWriteGrant(ctx, p)
 		default:
 			once = append(once, p)
@@ -185,7 +198,7 @@ func (s *Session) rememberWriteGrant(ctx context.Context, p string) {
 		return
 	}
 	s.approvals = s.loadApprovals(ctx)
-	if !sandbox.Writable(s.shellPolicy(), p) {
+	if pol := s.shellPolicy(); !sandbox.Writable(pol, p) || sandbox.Protected(pol, p) {
 		s.writes.add(p)
 		s.printf("  ⚠ saved write:%s but it didn't reload — allowed for this session only\n", p)
 		return
@@ -213,15 +226,39 @@ func writeRequestFrom(ctx context.Context) string {
 // sandboxDenial matches the ways a blocked write reports itself.
 var sandboxDenial = regexp.MustCompile(`(?i)operation not permitted|read-only file system|permission denied|EPERM`)
 
+// gitConfigDenial is git failing to write a protected config file.
+var gitConfigDenial = regexp.MustCompile(`could not (?:write|lock) config file ([^:\n]+):`)
+
+// protectedName: a persistent write grant never targets a repo's hooks or
+// config or a shell startup file (those are granted per command or session).
+func protectedName(p string) bool {
+	if strings.Contains(p, "/.git/hooks") || strings.HasSuffix(p, "/.git/config") || strings.HasSuffix(p, "/config") && strings.Contains(p, "/.git/") {
+		return true
+	}
+	switch filepath.Base(p) {
+	case ".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin":
+		return true
+	}
+	return false
+}
+
 // pathToken finds absolute or ~ paths in tool output.
 var pathToken = regexp.MustCompile(`(?:~|/)[^\s'"():,;]*`)
 
 // sandboxDenialHint explains a failed contained command whose output names a
 // path outside the writable roots. It is advice for the model: the command is
 // never retried automatically, inside or outside the sandbox.
-func sandboxDenialHint(output string, pol sandbox.Policy) string {
+func sandboxDenialHint(output string, pol sandbox.Policy, dir string) string {
 	if !sandboxDenial.MatchString(output) {
 		return ""
+	}
+	if m := gitConfigDenial.FindStringSubmatch(output); m != nil {
+		cfg := m[1]
+		if !filepath.IsAbs(cfg) {
+			cfg = filepath.Join(dir, cfg)
+		}
+		cfg = sandbox.Canon(cfg)
+		return fmt.Sprintf("the sandbox protects %s (git config can make later git commands run code); if this change is needed (git push -u, git remote add, git config), rerun with allow_write: [%q] — the user is asked, it applies to this command or session only, and it stays sandboxed", cfg, cfg)
 	}
 	for _, line := range strings.Split(output, "\n") {
 		if !sandboxDenial.MatchString(line) {

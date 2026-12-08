@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -157,7 +158,7 @@ func TestAllowWritePromptAndPersistence(t *testing.T) {
 		t.Fatalf("prompt must name the specific capability: %+v", got)
 	}
 	if len(got.RememberScopes) != 2 {
-		t.Fatalf("prompt must offer once / session / always: %+v", got.RememberScopes)
+		t.Fatalf("prompt must offer session / always (Execute is once): %+v", got.RememberScopes)
 	}
 	b, _ := os.ReadFile(permissions.FilePath(s.root))
 	if !strings.Contains(string(b), "write:"+sandbox.Canon(target)) {
@@ -222,14 +223,14 @@ func TestAllowWriteScopes(t *testing.T) {
 func TestSandboxDenialHint(t *testing.T) {
 	pol := sandbox.Policy{Mode: sandbox.Workspace, Root: t.TempDir()}
 	out := "touch: /opt/memcode-denied/x: Operation not permitted"
-	h := sandboxDenialHint(out, pol)
+	h := sandboxDenialHint(out, pol, "/")
 	if !strings.Contains(h, "allow_write") || !strings.Contains(h, `["/opt/memcode-denied"]`) || !strings.Contains(h, "don't use outside_sandbox") {
 		t.Fatalf("hint = %q", h)
 	}
-	if h := sandboxDenialHint("touch: /tmp/x: Operation not permitted", pol); h != "" {
+	if h := sandboxDenialHint("touch: /tmp/x: Operation not permitted", pol, "/"); h != "" {
 		t.Fatalf("a writable path is not a sandbox denial: %q", h)
 	}
-	if h := sandboxDenialHint("FAIL: expected 3 got 4", pol); h != "" {
+	if h := sandboxDenialHint("FAIL: expected 3 got 4", pol, "/"); h != "" {
 		t.Fatalf("ordinary failure got a hint: %q", h)
 	}
 }
@@ -297,5 +298,42 @@ func TestPermissionDecisionLayers(t *testing.T) {
 	}
 	if !strings.Contains(s.ContextReport(ctx, false, true), "permissions: ") {
 		t.Fatal("/context --detail must show the permissions line")
+	}
+}
+
+// git config is protected: the hint names the exact file, an explicit
+// allow_write of it prompts with a reason, and it can't be saved.
+func TestGitConfigGrantIsScoped(t *testing.T) {
+	s, _, _ := containedSession(t, permissions.ModeAsk)
+	repo := filepath.Join(s.root, "r")
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Skipf("git: %v %s", err, out)
+	}
+	pol := s.shellPolicy()
+	h := sandboxDenialHint("error: could not write config file .git/config: Operation not permitted", pol, repo)
+	cfg := sandbox.Canon(filepath.Join(repo, ".git", "config"))
+	if !strings.Contains(h, `allow_write: ["`+cfg+`"]`) {
+		t.Fatalf("hint = %q", h)
+	}
+	var req ApprovalRequest
+	s.approve = func(_ context.Context, r ApprovalRequest) ApprovalDecision {
+		req = r
+		return ApprovalDecision{Allow: true, RememberScope: "always"} // a client sending a scope it wasn't offered
+	}
+	once, d := s.gateWrites(context.Background(), []string{cfg}, "git push -u origin main", "r")
+	if d != "" || len(once) != 1 {
+		t.Fatalf("once=%v denial=%q", once, d)
+	}
+	if !strings.Contains(req.Reason, "protected git configuration") || len(req.RememberScopes) != 1 || req.RememberScopes[0].Key != "session" {
+		t.Fatalf("request = %+v", req)
+	}
+	if b, _ := os.ReadFile(permissions.FilePath(s.root)); strings.Contains(string(b), "write:") {
+		t.Fatalf("a protected grant must never be saved:\n%s", b)
+	}
+	if sandbox.Protected(s.shellPolicyWith(once), cfg) == true {
+		t.Fatal("the one-off grant must lift the protection for this command")
+	}
+	if !sandbox.Protected(s.shellPolicy(), cfg) {
+		t.Fatal("protection must stand for later commands")
 	}
 }

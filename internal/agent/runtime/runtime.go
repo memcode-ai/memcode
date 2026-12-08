@@ -198,7 +198,13 @@ type Session struct {
 	taskAttachments   []input.Attachment   // caller-resolved attachments for the next submitted turn (gateway channel media); consumed by Submit
 	writes            writeGrants          // session-scoped allow_write grants (writegrant.go)
 	perms             permStats            // permission decisions this session (permdecision.go)
-	editsAllowed      bool                 // user said "don't ask again for edits" this session (scoped: edits only, not commands; never catastrophic)
+	// outsideRules are "don't ask again" approvals of OUTSIDE-sandbox runs.
+	// Session-scoped by design: an outside run executes agent-reachable code
+	// unconfined (a test suite compiles the repo; a script imports modules
+	// the agent can edit), and no saved rule can pin all of that. Saved
+	// permission-file rules never cover an outside run.
+	outsideRules []permissions.Approval
+	editsAllowed bool // user said "don't ask again for edits" this session (scoped: edits only, not commands; never catastrophic)
 
 	lastCompactSummary string // most recent in-session compaction summary (the warm layer)
 
@@ -985,9 +991,12 @@ func (s *Session) gateCommandInner(ctx context.Context, risk permissions.Risk, c
 		}
 		return true, command, ""
 	case permissions.NeedPrompt:
-		rules, subjects := permissions.RulesFor(command, s.approvals, s.matchOptions(ctx, cwd))
 		label := ""
-		if len(rules) > 0 {
+		if outsideSandboxFrom(ctx) {
+			if rules, subjects := permissions.RulesFor(command, s.outsideRules, s.matchOptions(ctx, cwd)); len(rules) > 0 {
+				label = outsideLabel(rules, subjects)
+			}
+		} else if rules, subjects := permissions.RulesFor(command, s.approvals, s.matchOptions(ctx, cwd)); len(rules) > 0 {
 			label = rememberLabels(rules, subjects)
 		}
 		d := s.askApproval(ctx, ApprovalRequest{
@@ -1032,6 +1041,21 @@ func (s *Session) gateCommandInner(ctx context.Context, risk permissions.Risk, c
 // approve a future catastrophic compound.
 func (s *Session) rememberApproval(ctx context.Context, command, cwd string, trusted bool) {
 	opt := s.matchOptions(ctx, cwd)
+	if opt.Outside {
+		rules, subjects := permissions.RulesFor(command, s.outsideRules, opt)
+		for _, rule := range rules {
+			rule.Trusted = rule.Trusted || (trusted && len(rules) == 1)
+			s.outsideRules = append(s.outsideRules, rule)
+		}
+		if r := s.matchRules(ctx, command, cwd, trusted); !r.OK {
+			s.printf("  ⚠ couldn't derive a rule that covers this command — you'll be asked again\n")
+			return
+		}
+		if len(rules) > 0 {
+			s.printf("  ✓ won't ask again for %s\n", outsideLabel(rules, subjects))
+		}
+		return
+	}
 	rules, subjects := permissions.RulesFor(command, s.approvals, opt)
 	for _, rule := range rules {
 		rule.Trusted = rule.Trusted || (trusted && len(rules) == 1)
@@ -1053,6 +1077,21 @@ func (s *Session) rememberApproval(ctx context.Context, command, cwd string, tru
 		return // already covered
 	}
 	s.printf("  ✓ won't ask again for %s\n", rememberLabels(rules, subjects))
+}
+
+// outsideLabel is the remember label for an outside-sandbox approval.
+func outsideLabel(rules []permissions.Approval, subjects []string) string {
+	q := make([]string, len(subjects))
+	for i, sub := range subjects {
+		q[i] = "`" + sub + "`"
+	}
+	l := strings.Join(q, ", ") + " outside the sandbox (this session only"
+	for _, r := range rules {
+		if r.Digest != "" {
+			return l + "; agent-editable scripts only while unchanged)"
+		}
+	}
+	return l + ")"
 }
 
 // rememberLabels is rememberLabel for every rule a remember saves.
@@ -1107,13 +1146,21 @@ func (s *Session) matchOptions(ctx context.Context, cwd string) permissions.Matc
 // matchRules checks the remembered rules (catastrophic → trusted rules only).
 func (s *Session) matchRules(ctx context.Context, command, cwd string, catastrophic bool) permissions.MatchResult {
 	rules := s.approvals
+	if outsideSandboxFrom(ctx) {
+		rules = s.outsideRules
+	} else if len(s.outsideRules) > 0 {
+		// An approval to run something OUTSIDE the sandbox covers running it
+		// inside, for the same session (strictly less power).
+		rules = append(append([]permissions.Approval(nil), s.approvals...), s.outsideRules...)
+	}
 	// MatchCompound already demands a trusted rule for each catastrophic PART
 	// (so the untrusted mkdir/cp rules saved beside a trusted rm still count).
 	// Only when the gate calls the command catastrophic and no part explains
 	// it (a fork bomb) is the whole match restricted to trusted rules.
 	if catastrophic && !permissions.Analyze(command).Catastrophic {
+		all := rules
 		rules = nil
-		for _, a := range s.approvals {
+		for _, a := range all {
 			if a.Trusted {
 				rules = append(rules, a)
 			}

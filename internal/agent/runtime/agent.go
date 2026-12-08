@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/mood"
+	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/room"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/store"
@@ -133,6 +134,7 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 	// (and the approved plan): it sees them through the session ledger, and a
 	// cancel anywhere revokes them for every agent.
 	sub.auth.inherit(&s.auth)
+	sub.outsideRules = append([]permissions.Approval(nil), s.outsideRules...) // this session's outside approvals
 
 	ctx, endSleep := s.BeginSleepWork(ctx, "subagent")
 	defer endSleep()

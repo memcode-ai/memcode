@@ -2301,7 +2301,7 @@ func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, descr
 	if sandboxed && exitCode != 0 && sandbox.NestingFailure(o+"\n"+e) {
 		fmt.Fprintf(&b, "(this command can't run inside memcode's sandbox: it starts its own sandbox or needs sudo. If it is needed, run it again with outside_sandbox: true — the user is asked first.)\n")
 	} else if sandboxed && exitCode != 0 && !s.readOnly && !s.chatReadOnly {
-		if hint := sandboxDenialHint(o+"\n"+e, pol); hint != "" {
+		if hint := sandboxDenialHint(o+"\n"+e, pol, dir); hint != "" {
 			fmt.Fprintf(&b, "(%s)\n", hint)
 		}
 	}
