@@ -182,10 +182,7 @@ func diagnosticsLang(root, path string) string {
 // `go build` over the package (compile errors). Returns a clean report or the diagnostics.
 func (s *Session) goDiagnostics(ctx context.Context, path string) toolResult {
 	if _, err := exec.LookPath("gopls"); err == nil && path != "" && strings.HasSuffix(path, ".go") {
-		cmd := exec.CommandContext(ctx, "gopls", "check", path)
-		cmd.Dir = s.root
-		out, _ := cmd.CombinedOutput()
-		return s.diagResult("go", strings.TrimSpace(string(out)))
+		return s.runOneShotDiagnostics(ctx, "go", "gopls", "check", path)
 	}
 	// Fallback (no gopls, or a dir/whole-repo scope): `go build` surfaces compile errors.
 	pkg := "./..."
@@ -195,10 +192,7 @@ func (s *Session) goDiagnostics(ctx context.Context, path string) toolResult {
 			pkg = "./" + filepath.Dir(path)
 		}
 	}
-	cmd := exec.CommandContext(ctx, "go", "build", "-o", os.DevNull, pkg)
-	cmd.Dir = s.root
-	out, _ := cmd.CombinedOutput()
-	return s.diagResult("go", strings.TrimSpace(string(out)))
+	return s.runOneShotDiagnostics(ctx, "go", "go", "build", "-o", os.DevNull, pkg)
 }
 
 // tsDiagnostics runs `tsc --noEmit` (type errors without emitting) via a local or npx tsc.
@@ -215,10 +209,20 @@ func (s *Session) tsDiagnostics(ctx context.Context, path string) toolResult {
 	if strings.HasSuffix(path, ".ts") || strings.HasSuffix(path, ".tsx") {
 		args = append(args, path)
 	}
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = s.root
-	out, _ := cmd.CombinedOutput()
-	return s.diagResult("ts", strings.TrimSpace(string(out)))
+	return s.runOneShotDiagnostics(ctx, "ts", bin, args...)
+}
+
+func (s *Session) runOneShotDiagnostics(ctx context.Context, lang, bin string, args ...string) toolResult {
+	out, err := s.runToolProcess(ctx, s.root, bin, args...)
+	text := strings.TrimSpace(string(out))
+	if err != nil {
+		if text == "" {
+			text = err.Error()
+		} else {
+			text = err.Error() + "\n" + text
+		}
+	}
+	return s.diagResult(lang, text)
 }
 
 // maxDiagPreviewLines caps the ⎿ preview shown under a Diagnostics marker — generous
@@ -237,6 +241,7 @@ func (s *Session) diagResult(lang, out string) toolResult {
 	}
 	n := strings.Count(out, "\n") + 1
 	s.toolLine(true, "Diagnostics", lang, strconv.Itoa(n)+" line(s)", true)
+	out = s.redactor.Redact(out)
 	s.toolResult(linesPreview(out, maxDiagPreviewLines))
-	return errResult(s.redactor.Redact(truncate(out, maxToolOutput)))
+	return errResult(truncate(out, maxToolOutput))
 }

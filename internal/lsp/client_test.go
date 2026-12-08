@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/sandbox"
 )
 
 // TestMain re-routes into a minimal in-binary LSP server when LSP_TEST_SERVER=1, so the
@@ -15,6 +18,9 @@ import (
 // (the same pattern the MCP e2e test uses).
 func TestMain(m *testing.M) {
 	if os.Getenv("LSP_TEST_SERVER") == "1" {
+		if os.Getenv("LSP_TEST_REQUIRE_MARKER") == "1" && os.Getenv(sandbox.MarkerEnv) == "" {
+			os.Exit(2)
+		}
 		runStubServer()
 		os.Exit(0)
 	}
@@ -84,9 +90,18 @@ func runStubServer() {
 	}
 }
 
+// Direct transport tests are independent of OS sandbox availability. This
+// test-only launcher is never selected by a production Manager.
+func launchTestStub(ctx context.Context, dir string, env []string, name string, args ...string) (*Client, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(cmd.Environ(), env...)
+	return startClient(cmd)
+}
+
 func newStubClientWithEnv(t *testing.T) *Client {
 	t.Helper()
-	c, err := newClient(context.Background(), t.TempDir(), []string{"LSP_TEST_SERVER=1"}, os.Args[0], "-test.run=TestNoSuchTest")
+	c, err := launchTestStub(context.Background(), t.TempDir(), []string{"LSP_TEST_SERVER=1"}, os.Args[0], "-test.run=TestNoSuchTest")
 	if err != nil {
 		t.Fatal(err)
 	}

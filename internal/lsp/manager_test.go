@@ -17,6 +17,7 @@ func TestManagerRoutesByPath(t *testing.T) {
 	}
 	m := NewManager(root)
 	// Point Go at the in-binary stub server instead of gopls.
+	m.launch = launchTestStub
 	m.servers["go"] = serverSpec{bin: os.Args[0], args: []string{"-test.run=TestNoSuchTest"}, languageID: "go", env: []string{"LSP_TEST_SERVER=1"}}
 	defer m.Close()
 	ctx := context.Background()

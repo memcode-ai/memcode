@@ -341,6 +341,7 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 	switch dec.Route {
 	case input.Interrupt:
 		st.queued = nil
+		s.credGrants.clear()
 		s.auth.revokeAll("cancelled: the user interrupted the task", time.Now())
 		s.emit(ctx, events.KindInputInterrupted, nil)
 		s.printf("  cleared %s pending.\n", "all")
@@ -586,6 +587,7 @@ func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transac
 	// session teardown (bgCtx done) is not a user cancellation.
 	defer func() {
 		if errors.Is(ctx.Err(), context.Canceled) && (s.bgCtx == nil || s.bgCtx.Err() == nil) {
+			s.credGrants.clear()
 			s.auth.revokeAll("cancelled: the user stopped the task", time.Now())
 		}
 	}()

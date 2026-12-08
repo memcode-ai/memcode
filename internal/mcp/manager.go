@@ -40,9 +40,8 @@ var (
 type Options struct {
 	Version    string // memcode version reported to servers
 	AllowOAuth bool   // attach the interactive OAuth flow to remote servers that need auth (interactive sessions only)
-	// Root is the project the session runs in. When set, stdio servers run
-	// inside memcode's OS shield (internal/sandbox): a third-party server can't
-	// read memcode's credentials or rewrite its settings.
+	// Root is the project the session runs in. When set, configured MCP subprocesses
+	// (stdio servers and headers helpers) use the base OS shield where supported.
 	Root string
 }
 
@@ -259,14 +258,14 @@ func (a *interactiveAuth) Authorize(ctx context.Context, req *http.Request, resp
 // transportFor builds the SDK transport for a server: a subprocess for stdio, or the streamable
 // HTTP / SSE transport for remote servers. Remote transports get a client that injects static +
 // helper-minted headers; and, in interactive sessions, an OAuth handler when the server needs
-// auth (no static auth header). Returns an optional cleanup for any OAuth listener.
+// auth. Returns an optional cleanup for any OAuth listener.
 func transportFor(sc ServerConfig, opts Options) (mcpsdk.Transport, func(), error) {
 	switch sc.kind() {
 	case "sse": // deprecated transport, still supported for older servers (no OAuth wiring)
 		if sc.URL == "" {
 			return nil, nil, fmt.Errorf("sse server has no url")
 		}
-		headers, err := resolveHeaders(sc)
+		headers, err := resolveHeaders(sc, opts.Root)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -275,7 +274,7 @@ func transportFor(sc ServerConfig, opts Options) (mcpsdk.Transport, func(), erro
 		if sc.URL == "" {
 			return nil, nil, fmt.Errorf("http server has no url")
 		}
-		headers, err := resolveHeaders(sc)
+		headers, err := resolveHeaders(sc, opts.Root)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -294,16 +293,12 @@ func transportFor(sc ServerConfig, opts Options) (mcpsdk.Transport, func(), erro
 		if sc.Command == "" {
 			return nil, nil, fmt.Errorf("stdio server has no command")
 		}
-		cmd := exec.Command(sc.Command, sc.Args...)
-		if opts.Root != "" {
-			if err := sandbox.Blocked(sandbox.ShieldOnly(opts.Root)); err != nil {
-				return nil, nil, fmt.Errorf("not starting stdio server %q unshielded: %w", sc.Command, err)
-			}
-			if line, ok := sandbox.WrapArgv(append([]string{sc.Command}, sc.Args...), sandbox.ShieldOnly(opts.Root)); ok {
-				cmd = exec.Command("/bin/sh", "-c", line)
-			}
+		argv, err := configuredProcessArgv(opts.Root, append([]string{sc.Command}, sc.Args...)...)
+		if err != nil {
+			return nil, nil, fmt.Errorf("not starting stdio server %q unshielded: %w", sc.Command, err)
 		}
-		cmd.Env = secrets.ChildEnv(nil) // a third-party server never gets memcode's own credentials
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.Env = secrets.ChildEnv(nil) // omit inherited memcode credentials; keep explicit config below
 		for k, v := range sc.Env {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
@@ -311,9 +306,26 @@ func transportFor(sc ServerConfig, opts Options) (mcpsdk.Transport, func(), erro
 	}
 }
 
+// configuredProcessArgv applies the base shield to commands the user configured.
+// Unlike agent-authored commands, these can deliberately use the user's auth.
+// Preserve unwrapped execution when there is no project root or Wrap does not apply,
+// but never fall back unshielded when the sandbox reports a nested refusal.
+func configuredProcessArgv(root string, argv ...string) ([]string, error) {
+	if root != "" {
+		policy := sandbox.ShieldOnly(root)
+		if err := sandbox.Blocked(policy); err != nil {
+			return nil, err
+		}
+		if line, ok := sandbox.WrapArgv(argv, policy); ok {
+			return []string{"/bin/sh", "-c", line}, nil
+		}
+	}
+	return argv, nil
+}
+
 // wantOAuth reports whether to attach the interactive OAuth flow: the session must allow it, the
-// server must not opt out ("none"), and either it explicitly asks ("oauth") or it has no static
-// Authorization header to authenticate with.
+// server must not opt out ("none"), and either it explicitly asks ("oauth") or it has no
+// Authorization header from static config or the helper.
 func wantOAuth(sc ServerConfig, opts Options, headers map[string]string) bool {
 	if !opts.AllowOAuth || strings.EqualFold(sc.Auth, "none") {
 		return false

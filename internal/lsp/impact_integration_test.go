@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/sandbox"
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
 )
 
 // TestEnclosingSymbolAgainstGopls drives the REAL gopls (skipped when it isn't installed, so
@@ -25,6 +28,8 @@ func TestEnclosingSymbolAgainstGopls(t *testing.T) {
 		t.Skip("gopls not installed; skipping live LSP integration test")
 	}
 
+	t.Setenv(sandbox.EnvVar, "1")
+	sandboxtest.Require(t)
 	root := t.TempDir()
 	write(t, filepath.Join(root, "go.mod"), "module p\n\ngo 1.22\n")
 	// A small call graph: A() and B() both call Target(); B() also calls A().

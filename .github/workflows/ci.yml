@@ -33,7 +33,19 @@ jobs:
           go-version: "1.26"
           check-latest: true
           cache-dependency-path: go.sum
-      - run: MEMCODE_TEST_REQUIRE_SANDBOX=1 scripts/test-host.sh ./internal/sandbox/... ./internal/agent/runtime ./internal/mcp ./tools/testreport
+      - run: MEMCODE_TEST_REQUIRE_SANDBOX=1 scripts/test-host.sh ./internal/sandbox/... ./internal/agent/runtime ./internal/lsp ./internal/mcp ./tools/testreport
+
+  sandbox-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+          check-latest: true
+          cache-dependency-path: go.sum
+      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - run: MEMCODE_TEST_REQUIRE_SANDBOX=1 scripts/test-host.sh ./internal/sandbox -run '^TestLinuxGPGAgent'
 
   # Real-Chrome browser suite: launches headless Chrome and drives every
   # browser tool against local test pages. Ubuntu runners ship Chrome.

@@ -11,6 +11,8 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/sandbox"
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
 	"github.com/memcode-ai/memcode/internal/store"
 )
 
@@ -20,6 +22,7 @@ func TestRunTestsGoStructured(t *testing.T) {
 	if testing.Short() {
 		t.Skip("nested go test")
 	}
+	sandboxtest.Require(t)
 	root := t.TempDir()
 	must := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
@@ -63,6 +66,91 @@ func TestFails(t *testing.T) { t.Fatal("boom-marker") }
 	}
 	if !strings.Contains(r2.text(), "1 passed, 0 failed") {
 		t.Fatalf("filtered run wrong: %q", r2.text())
+	}
+}
+
+func TestRunTestsProcessPolicy(t *testing.T) {
+	t.Setenv(sandbox.EnvVar, "")
+	s := &Session{root: t.TempDir()}
+	s.credGrants.add("npm")
+	s.writes.add(t.TempDir())
+	for _, tc := range []struct {
+		name                   string
+		readOnly, chatReadOnly bool
+		mode                   sandbox.Mode
+	}{
+		{"workspace", false, false, sandbox.Workspace},
+		{"explorer", true, false, sandbox.ReadOnly},
+		{"read-only chat", false, true, sandbox.ReadOnly},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s.readOnly, s.chatReadOnly = tc.readOnly, tc.chatReadOnly
+			p := s.toolProcessPolicy()
+			if p.Mode != tc.mode || p.Root != s.root || p.Shield == nil || !p.Shield.Creds || p.DenyNetwork != (tc.mode == sandbox.ReadOnly) {
+				t.Fatalf("incorrect process policy: %+v", p)
+			}
+			if len(p.Credentials) != 0 || len(p.AllowWrite) != 0 {
+				t.Fatalf("unexpected Bash grants: %+v", p)
+			}
+			got := sandbox.ScrubbedEnv(p, []string{"NPM_TOKEN=synthetic", "PATH=/usr/bin", "GO_ENV=ordinary"})
+			if len(got) != 1 || got[0] != "NPM_TOKEN" {
+				t.Fatalf("scrubbed names = %v; want NPM_TOKEN only", got)
+			}
+		})
+	}
+}
+
+func TestRunTestsRefusesWithoutShield(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting, want string
+		availability        sandbox.Availability
+	}{
+		{"disabled", "off", "credential shielding is disabled", sandbox.Availability{OK: true}},
+		{"missing", "", "synthetic unavailable backend", sandbox.Availability{Reason: "synthetic unavailable backend"}},
+		{"nested", "", "synthetic nested backend", sandbox.Availability{Nested: true, Reason: "synthetic nested backend"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(sandbox.EnvVar, tc.setting)
+			t.Cleanup(sandbox.SetProbeForTesting(tc.availability))
+			s := newSess(nil, captureProviderNil{}, t.TempDir(), "auto", permissions.ModeAuto, io.Discard)
+			s.metrics.toolCalls = 1
+			results := []toolResult{
+				s.runGoTests(context.Background(), s.root, tools.RunTestsInput{}),
+				s.runGenericTests(context.Background(), s.root, "echo", []string{"unexpected runner output"}, tools.RunTestsInput{}),
+			}
+			for _, r := range results {
+				if !r.isError || !strings.Contains(r.text(), tc.want) || strings.Contains(r.text(), "\nunexpected runner output") {
+					t.Errorf("expected refusal without subprocess output, got %q", r.text())
+				}
+			}
+			if s.metrics.lastVerifyOKSeq != 0 {
+				t.Fatal("refused test run marked verification successful")
+			}
+		})
+	}
+}
+
+func TestRunTestsGoPartialPassIsFailure(t *testing.T) {
+	sandboxtest.Require(t)
+	root := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":        "module example.com/partial\n\ngo 1.22\n",
+		"x_test.go":     "package partial\nimport \"testing\"\nfunc TestOK(t *testing.T) {}\n",
+		"broken/bad.go": "package broken\nvar X int = \"not an int\"\n",
+	} {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := newSess(nil, captureProviderNil{}, root, "auto", permissions.ModeAuto, io.Discard)
+	s.metrics.toolCalls = 1
+	r := s.runTestsTool(context.Background(), json.RawMessage(`{}`))
+	if !r.isError || !strings.Contains(r.text(), "1 passed") || !strings.Contains(r.text(), "broken/bad.go") || s.metrics.lastVerifyOKSeq != 0 {
+		t.Fatalf("partial pass should report the compile error and not verify: %s", r.text())
 	}
 }
 
@@ -190,16 +278,20 @@ func TestRunTestsMultiRepoAndNestedResolution(t *testing.T) {
 	defer st.Close()
 	s := newSess(st, captureProviderNil{}, parent, "auto", permissions.ModeAuto, io.Discard)
 
-	in, _ := json.Marshal(tools.RunTestsInput{Path: "app-go/internal/core"})
-	res := s.runTestsTool(context.Background(), in)
-	if res.isError {
-		t.Fatalf("RunTests Go under multi-repo parent failed: %s", res.text())
-	}
-	for _, want := range []string{"project_root: " + goProj, "runner: go", "working_dir: " + goProj, "command: go test -json ./internal/core", "1 passed, 0 failed"} {
-		if !strings.Contains(res.text(), want) {
-			t.Errorf("missing %q in output:\n%s", want, res.text())
+	t.Run("execution", func(t *testing.T) {
+		sandboxtest.Require(t)
+		in, _ := json.Marshal(tools.RunTestsInput{Path: "app-go/internal/core"})
+		res := s.runTestsTool(context.Background(), in)
+		if res.isError {
+			t.Fatalf("RunTests Go under multi-repo parent failed: %s", res.text())
 		}
-	}
+		for _, want := range []string{"project_root: " + goProj, "runner: go", "working_dir: " + goProj, "command: go test -json ./internal/core", "1 passed, 0 failed"} {
+			if !strings.Contains(res.text(), want) {
+				t.Errorf("missing %q in output:\n%s", want, res.text())
+			}
+		}
+
+	})
 
 	// 7. No-target RunTests under ambiguous multi-repo parent reports ambiguity.
 	emptyIn, _ := json.Marshal(tools.RunTestsInput{})

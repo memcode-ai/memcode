@@ -49,10 +49,17 @@ func ServerBins() map[string]string {
 type Manager struct {
 	root    string
 	servers map[string]serverSpec
+	launch  func(context.Context, string, []string, string, ...string) (*Client, error)
 
+	startup sync.Mutex // serializes start/initialize with other starts and Close
 	mu      sync.Mutex
-	clients map[string]*Client // language → resident client (nil = tried, unavailable)
-	opened  map[string]int     // uri → last document version sent (0 = never opened)
+	clients map[string]serverResult // language → resident client or cached failure
+	opened  map[string]int          // uri → last document version sent (0 = never opened)
+}
+
+type serverResult struct {
+	client *Client
+	err    error
 }
 
 // NewManager returns a Manager rooted at the workspace. Servers are started on first use.
@@ -60,7 +67,8 @@ func NewManager(root string) *Manager {
 	return &Manager{
 		root:    root,
 		servers: defaultServers(),
-		clients: map[string]*Client{},
+		launch:  newClient,
+		clients: map[string]serverResult{},
 		opened:  map[string]int{},
 	}
 }
@@ -93,44 +101,38 @@ func (m *Manager) InstallHint(path string) string {
 }
 
 // clientFor lazily starts and initializes the server for a language, caching the result
-// (including a nil for "unavailable" so we don't re-probe every call). Returns nil when
-// the language is unknown or the binary isn't on PATH.
-func (m *Manager) clientFor(ctx context.Context, lang string) *Client {
-	m.mu.Lock()
-	if c, tried := m.clients[lang]; tried {
-		m.mu.Unlock()
-		return c
+// (including an error so repeated queries don't relaunch an unavailable server).
+// An unknown language or a missing binary is not an error.
+func (m *Manager) clientFor(ctx context.Context, lang string) (*Client, error) {
+	m.startup.Lock()
+	defer m.startup.Unlock()
+	if result, tried := m.clients[lang]; tried {
+		return result.client, result.err
 	}
 	spec, ok := m.servers[lang]
-	m.mu.Unlock()
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	if _, err := exec.LookPath(spec.bin); err != nil {
-		m.setClient(lang, nil)
-		return nil
+		return m.cacheServer(lang, serverResult{})
 	}
 	// Start with a fresh (background) context so the server outlives one turn's ctx.
-	c, err := newClient(context.Background(), m.root, spec.env, spec.bin, spec.args...)
+	c, err := m.launch(context.Background(), m.root, spec.env, spec.bin, spec.args...)
 	if err != nil {
-		m.setClient(lang, nil)
-		return nil
+		return m.cacheServer(lang, serverResult{err: err})
 	}
 	ictx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	if err := c.Initialize(ictx, m.root); err != nil {
 		c.Close()
-		m.setClient(lang, nil)
-		return nil
+		return m.cacheServer(lang, serverResult{err: fmt.Errorf("initialize sandboxed language server %s: %w", spec.bin, err)})
 	}
-	m.setClient(lang, c)
-	return c
+	return m.cacheServer(lang, serverResult{client: c})
 }
 
-func (m *Manager) setClient(lang string, c *Client) {
-	m.mu.Lock()
-	m.clients[lang] = c
-	m.mu.Unlock()
+func (m *Manager) cacheServer(lang string, result serverResult) (*Client, error) {
+	m.clients[lang] = result
+	return result.client, result.err
 }
 
 // open reads the file and sends didOpen once per uri, so the server has the content for
@@ -181,9 +183,9 @@ func (m *Manager) FileSymbols(ctx context.Context, path string) ([]FileSymbol, b
 		return nil, false, nil
 	}
 	lang := langForExt(path)
-	c := m.clientFor(ctx, lang)
+	c, err := m.clientFor(ctx, lang)
 	if c == nil {
-		return nil, false, nil
+		return nil, false, err
 	}
 	uri, err := m.open(c, lang, path)
 	if err != nil {
@@ -223,9 +225,9 @@ func (m *Manager) FileSymbols(ctx context.Context, path string) ([]FileSymbol, b
 // ok=false when no resident server serves the file.
 func (m *Manager) DiagnoseAfterEdit(ctx context.Context, path string) (diags []Diagnostic, ok bool, err error) {
 	lang := langForExt(path)
-	c := m.clientFor(ctx, lang)
+	c, err := m.clientFor(ctx, lang)
 	if c == nil {
-		return nil, false, nil
+		return nil, false, err
 	}
 	abs := path
 	if !filepath.IsAbs(abs) {
@@ -259,9 +261,9 @@ func (m *Manager) DiagnoseAfterEdit(ctx context.Context, path string) (diags []D
 // Diagnostics returns the resident server's diagnostics for a file (opening it first and
 // waiting briefly for the async push). ok=false means no server is available for it.
 func (m *Manager) Diagnostics(ctx context.Context, path string) (diags []Diagnostic, ok bool, err error) {
-	c := m.clientFor(ctx, langForExt(path))
+	c, err := m.clientFor(ctx, langForExt(path))
 	if c == nil {
-		return nil, false, nil
+		return nil, false, err
 	}
 	uri, err := m.open(c, langForExt(path), path)
 	if err != nil {
@@ -281,9 +283,9 @@ func (m *Manager) References(ctx context.Context, path string, line, col int) ([
 }
 
 func (m *Manager) locQuery(ctx context.Context, path string, line, col int, fn func(*Client, context.Context, string, Position) ([]Location, error)) ([]Location, bool, error) {
-	c := m.clientFor(ctx, langForExt(path))
+	c, err := m.clientFor(ctx, langForExt(path))
 	if c == nil {
-		return nil, false, nil
+		return nil, false, err
 	}
 	uri, err := m.open(c, langForExt(path), path)
 	if err != nil {
@@ -295,9 +297,9 @@ func (m *Manager) locQuery(ctx context.Context, path string, line, col int, fn f
 
 // Hover returns the type/signature/doc at a 1-based line/col.
 func (m *Manager) Hover(ctx context.Context, path string, line, col int) (string, bool, error) {
-	c := m.clientFor(ctx, langForExt(path))
+	c, err := m.clientFor(ctx, langForExt(path))
 	if c == nil {
-		return "", false, nil
+		return "", false, err
 	}
 	uri, err := m.open(c, langForExt(path), path)
 	if err != nil {
@@ -320,9 +322,9 @@ type EnclosingSymbol struct {
 // EnclosingSymbol resolves the most-specific symbol containing a 1-based line/col. ok=false
 // when no resident server serves the file or nothing encloses the position.
 func (m *Manager) EnclosingSymbol(ctx context.Context, path string, line, col int) (EnclosingSymbol, bool, error) {
-	c := m.clientFor(ctx, langForExt(path))
+	c, err := m.clientFor(ctx, langForExt(path))
 	if c == nil {
-		return EnclosingSymbol{}, false, nil
+		return EnclosingSymbol{}, false, err
 	}
 	uri, err := m.open(c, langForExt(path), path)
 	if err != nil {
@@ -396,14 +398,17 @@ func (m *Manager) Close() {
 	if m == nil {
 		return
 	}
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for _, c := range m.clients {
-		if c != nil {
-			c.Close()
+	m.startup.Lock()
+	defer m.startup.Unlock()
+	for _, result := range m.clients {
+		if result.client != nil {
+			result.client.Close()
 		}
 	}
-	m.clients = map[string]*Client{}
+	m.clients = map[string]serverResult{}
+	m.mu.Lock()
+	m.opened = map[string]int{}
+	m.mu.Unlock()
 }
 
 // langForExt maps a file extension to our internal language key.

@@ -46,6 +46,12 @@ func (g *writeGrants) list() []string {
 	return append([]string(nil), g.paths...)
 }
 
+func (g *writeGrants) clear() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.paths = nil
+}
+
 // persistentWriteGrants are the "write:" rules in the permissions file.
 func (s *Session) persistentWriteGrants() []string {
 	var out []string
@@ -73,7 +79,7 @@ func (s *Session) shellPolicyFor(rs *shellRun) sandbox.Policy {
 	if p.Mode == sandbox.Workspace {
 		p.AllowWrite = append(append(append([]string(nil), s.persistentWriteGrants()...), s.writes.list()...), rs.writes...)
 	}
-	if p.Shield != nil {
+	if p.Shield != nil && !s.readOnly && !s.chatReadOnly {
 		p.Credentials = append(append([]string(nil), s.credGrants.list()...), rs.creds...)
 	}
 	return p

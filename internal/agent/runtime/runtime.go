@@ -751,6 +751,7 @@ func (s *Session) askApproval(ctx context.Context, req ApprovalRequest) Approval
 	s.logApproval(req, d) // crisp "what did the user approve/deny" trail
 	if d.Interrupt {
 		s.turn.interrupted = true
+		s.credGrants.clear()
 		s.auth.revokeAll("cancelled: the user stopped the task", time.Now())
 		s.emit(ctx, events.KindInputInterrupted, map[string]any{"during": req.Label})
 	}
@@ -1187,9 +1188,6 @@ func (s *Session) promptReason(ctx context.Context, command string, catastrophic
 	v := permissions.Analyze(command)
 	if r := v.Reason(); r != "" {
 		parts = append(parts, r)
-	}
-	if ids, _ := permissions.CredentialPlan(command); len(ids) > 0 && !outsideSandboxFrom(ctx) {
-		parts = append(parts, "if approved, runs with your "+strings.Join(ids, ", ")+" credentials")
 	}
 	if catastrophic {
 		parts = append(parts, "can't be undone: "+clip(permissions.RiskSegment(command), 80))

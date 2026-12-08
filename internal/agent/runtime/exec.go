@@ -1988,16 +1988,11 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 // outside-sandbox run, apply the read-only rules, then gateCommand. On refusal
 // denial reads "denied: <why>" for the model.
 func (s *Session) gateShell(ctx context.Context, command, cwd string, outside bool) (ok bool, run, denial string) {
-	return s.gateShellWith(ctx, command, cwd, outside, nil)
+	return s.gateShellRun(ctx, command, cwd, outside, &shellRun{})
 }
 
-// gateShellWith is gateShell for a command carrying one-off write grants.
-func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outside bool, grants []string) (ok bool, run, denial string) {
-	return s.gateShellRun(ctx, command, cwd, outside, &shellRun{writes: grants})
-}
-
-// gateShellRun decides the command and fills rs with the credentials it
-// will run with (lift) and those its tools need but won't get (missing).
+// gateShellRun decides whether the command may run. It records likely missing
+// credentials for failure guidance, but never widens the credential grant.
 func (s *Session) gateShellRun(ctx context.Context, command, cwd string, outside bool, rs *shellRun) (ok bool, run, denial string) {
 	grants := rs.writes
 	risk, catastrophic := permissions.ClassifyBash(command)
@@ -2020,7 +2015,7 @@ func (s *Session) gateShellRun(ctx context.Context, command, cwd string, outside
 			return false, "", "denied: this run's capabilities do not include: " + matched
 		}
 		s.allowNote("read-only sandbox")
-		s.liftCredentials(command, cwd, "", rs)
+		s.noteMissingCredentials(command, rs)
 		return true, command, ""
 	}
 	if !catastrophic && readOnly {
@@ -2038,14 +2033,12 @@ func (s *Session) gateShellRun(ctx context.Context, command, cwd string, outside
 	if !outside {
 		gctx = withContained(gctx, sandbox.Contains(s.shellPolicyWith(grants)))
 	}
-	pd := &permDecision{}
-	gctx = withDecision(gctx, pd)
 	ok, run, reason := s.gateCommand(gctx, risk, catastrophic, command, cwd)
 	if !ok {
 		return false, "", "denied: " + reason
 	}
 	if !outside {
-		s.liftCredentials(run, cwd, pd.Layer, rs)
+		s.noteMissingCredentials(run, rs)
 	}
 	if ro, changed := permissions.ReadonlySQLite(run); changed {
 		run = ro // a read stays a read even if the query was misjudged

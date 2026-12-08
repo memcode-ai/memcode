@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -219,6 +220,69 @@ func TestCredentialAgentSocketDenied(t *testing.T) {
 	if out := connect(lift, sock); !strings.Contains(out, "SYNTH-AGENT") {
 		t.Errorf("lifting ssh must allow the agent: %s", out)
 	}
+}
+
+func TestLinuxGPGAgentSocketEnforcement(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux bubblewrap mount enforcement")
+	}
+	requireSandbox(t)
+	if !have("python3") {
+		t.Fatal("python3 is needed for the socket fixture")
+	}
+	_, ws := credFixture(t)
+	gpgDir := filepath.Join(ws, "gnupg")
+	if err := os.Mkdir(gpgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GNUPGHOME", gpgDir)
+	p := Policy{Mode: Workspace, Root: ws, Shield: &Shield{Root: ws, Creds: true}}
+	sock := filepath.Join(gpgDir, "S.gpg-agent")
+	py := "import os,socket; assert os.environ['MEMCODE_SANDBOX_ACTIVE'] == 'bwrap'; s=socket.socket(socket.AF_UNIX); s.settimeout(2); " +
+		"\ntry: s.connect(" + pyq(sock) + ")\nexcept OSError: print('blocked')\nelse: print(s.recv(20).decode())"
+	// Generate the wrapped command before the socket exists. The directory
+	// mount must hide sockets created later, not just sockets seen by Stat.
+	denied := mustWrap(t, "python3 -c "+shq(py), p)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Write([]byte("SYNTH-GPG-AGENT"))
+			_ = conn.Close()
+		}
+	}()
+	p.Credentials = []string{"gpg"}
+	allowed := mustWrap(t, "python3 -c "+shq(py), p)
+	for _, tc := range []struct{ line, want string }{{denied, "blocked"}, {allowed, "SYNTH-GPG-AGENT"}} {
+		out, err := exec.Command("sh", "-c", tc.line).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != tc.want {
+			t.Errorf("want %q, got %q (%v)", tc.want, out, err)
+		}
+	}
+}
+
+func TestLinuxGPGAgentRuntimeDirectoryShielded(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux runtime directory")
+	}
+	credFixture(t)
+	p := Policy{Shield: &Shield{Creds: true}}
+	want := filepath.Join("/run/user", strconv.Itoa(os.Getuid()), "gnupg")
+	for _, c := range resolveCreds(p) {
+		for _, dir := range c.dirs {
+			if dir == want {
+				return
+			}
+		}
+	}
+	t.Fatalf("GPG runtime directory %s is not shielded", want)
 }
 
 // MCP servers (ShieldOnly) keep the base shield only.

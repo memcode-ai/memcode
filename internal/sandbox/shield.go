@@ -25,9 +25,8 @@ import (
 //     (transcripts, checkpoints) is unreadable.
 //
 // For agent commands the shield also hides the user's other stored
-// credentials, agent sockets and secret env vars (credentials.go), lifted by
-// class for a command that is only the tool using them or that was
-// explicitly authorized. The network stays available.
+// credentials, agent sockets and secret env vars (credentials.go). A policy
+// can restore only explicitly granted classes or variables. The network stays available.
 type Shield struct {
 	Root         string   // the working tree (may itself live under ~/.memcode, e.g. a task worktree)
 	ProjectState string   // this project's state dir

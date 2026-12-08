@@ -18,12 +18,15 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/secrets"
+	"github.com/memcode-ai/memcode/internal/sandbox"
 )
 
 // Client is a JSON-RPC 2.0 client over one language server's stdio. It is created by the
@@ -83,14 +86,62 @@ type rpcError struct {
 
 func (e *rpcError) Error() string { return fmt.Sprintf("lsp error %d: %s", e.Code, e.Message) }
 
-// newClient starts the server command in dir (the workspace root) and begins reading its
-// output. It does NOT initialize — the manager drives the initialize handshake so it can
-// pass the workspace root. extraEnv (nil in production) is appended to the environment;
-// tests use it to re-route into the in-binary stub server. Errors if the binary can't start.
+// newClient starts a sandboxed server. The manager drives initialization separately.
 func newClient(ctx context.Context, dir string, extraEnv []string, name string, args ...string) (*Client, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd, err := serverCommand(ctx, dir, extraEnv, name, args, sandbox.WrapArgv)
+	if err != nil {
+		return nil, err
+	}
+	c, err := startClient(cmd)
+	if err != nil {
+		return nil, fmt.Errorf("start sandboxed language server %s: %w", name, err)
+	}
+	return c, nil
+}
+
+func serverCommand(ctx context.Context, dir string, extraEnv []string, name string, args []string, wrap func([]string, sandbox.Policy) (string, bool)) (*exec.Cmd, error) {
+	// A shared, resident server can inspect the workspace, but needs neither
+	// workspace writes nor network egress. Never inherit per-tool grants.
+	p := sandbox.PolicyFor(true, dir)
+	p.DenyNetwork = true
+	if p.Shield == nil {
+		return nil, fmt.Errorf("language server %s not run: enable the memcode sandbox (credential shielding is disabled)", name)
+	}
+	if err := sandbox.Blocked(p); err != nil {
+		return nil, fmt.Errorf("language server %s not run: %w; start memcode outside the other sandbox", name, err)
+	}
+	if a := sandbox.Probe(); !a.OK {
+		return nil, fmt.Errorf("language server %s not run: requires a working OS sandbox: %s", name, a.Reason)
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return nil, err
+	}
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	line, ok := wrap(append([]string{path}, args...), p)
+	if !ok || strings.TrimSpace(line) == "" {
+		return nil, fmt.Errorf("language server %s not run: could not apply the sandbox", name)
+	}
+	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", line)
 	cmd.Dir = dir
-	cmd.Env = append(secrets.ChildEnv(nil), extraEnv...)
+	// Filter the final environment before even the wrapper shell starts,
+	// including any extra keys that WrapArgv's shell unsets would miss.
+	env := append(secrets.ChildEnv(nil), extraEnv...)
+	scrub := sandbox.ScrubbedEnv(p, env)
+	cmd.Env = slices.DeleteFunc(env, func(kv string) bool {
+		name, _, _ := strings.Cut(kv, "=")
+		_, found := slices.BinarySearch(scrub, name)
+		return found
+	})
+	isolateServerProcess(cmd)
+	return cmd, nil
+}
+
+// startClient attaches the existing stdio transport to a prepared command.
+func startClient(cmd *exec.Cmd) (*Client, error) {
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
@@ -99,7 +150,8 @@ func newClient(ctx context.Context, dir string, extraEnv []string, name string, 
 	if err != nil {
 		return nil, err
 	}
-	cmd.Stderr = io.Discard // servers are chatty on stderr; the protocol is on stdout
+	// Leave stderr on the null device. A Go copy goroutine would make Wait
+	// depend on EOF from stderr that descendants may still hold open.
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
@@ -236,14 +288,16 @@ func (c *Client) Close() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		_, _ = c.call(ctx, "shutdown", nil)
-		_ = c.notify("exit", nil)
+		_ = c.write(ctx, rpcNotify{JSONRPC: "2.0", Method: "exit"})
 		_ = c.stdin.Close()
 		select {
 		case <-c.exited:
 			return
 		case <-time.After(time.Second):
 		}
-		if c.cmd.Process != nil {
+		if c.cmd.Cancel != nil {
+			_ = c.cmd.Cancel()
+		} else {
 			_ = c.cmd.Process.Kill()
 		}
 		select {

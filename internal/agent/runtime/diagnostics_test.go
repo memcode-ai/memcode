@@ -12,6 +12,8 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/sandbox"
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
 	"github.com/memcode-ai/memcode/internal/store"
 )
 
@@ -21,6 +23,7 @@ func TestGoDiagnostics(t *testing.T) {
 	if testing.Short() {
 		t.Skip("invokes go build")
 	}
+	sandboxtest.Require(t)
 	root := t.TempDir()
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
@@ -53,6 +56,26 @@ func TestGoDiagnostics(t *testing.T) {
 	}
 }
 
+func TestOneShotDiagnosticsRefusesWithoutShield(t *testing.T) {
+	t.Setenv(sandbox.EnvVar, "")
+	t.Cleanup(sandbox.SetProbeForTesting(sandbox.Availability{Reason: "synthetic unavailable backend"}))
+	s := newSess(nil, captureProviderNil{}, t.TempDir(), "auto", permissions.ModeAuto, io.Discard)
+	r := s.goDiagnostics(context.Background(), "")
+	if !r.isError || !strings.Contains(r.text(), "synthetic unavailable backend") {
+		t.Fatalf("expected refusal, got %q", r.text())
+	}
+}
+
+func TestOneShotDiagnosticsSilentFailure(t *testing.T) {
+	sandboxtest.Require(t)
+	var printed bytes.Buffer
+	s := newSess(nil, captureProviderNil{}, t.TempDir(), "auto", permissions.ModeAuto, &printed)
+	r := s.runOneShotDiagnostics(context.Background(), "test", "/usr/bin/false")
+	if !r.isError || !strings.Contains(r.text(), "exit status 1") || !strings.Contains(printed.String(), "exit status 1") {
+		t.Fatalf("silent failure should be reported to model and user: result=%q, printed=%q", r.text(), printed.String())
+	}
+}
+
 func TestDiagnosticsAdvertised(t *testing.T) {
 	st, _ := store.Open(context.Background(), filepath.Join(t.TempDir(), "state.db"))
 	defer st.Close()
@@ -71,6 +94,7 @@ func TestDiagnosticsMarkerShowsActualErrors(t *testing.T) {
 	if testing.Short() {
 		t.Skip("invokes go build")
 	}
+	sandboxtest.Require(t)
 	root := t.TempDir()
 	write := func(name, body string) {
 		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {

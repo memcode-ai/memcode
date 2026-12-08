@@ -3,7 +3,6 @@ package runtime
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,13 +18,11 @@ func liftFor(s *Session, cmd string) *shellRun {
 	return rs
 }
 
-// Contained auto-allowed work gets no credentials unless it is only the tool;
-// an explicitly approved command gets its tools' credentials; memcode's own
-// are never handed out.
+// Both automatic and interactive command approvals leave credentials shielded.
 func TestCredentialLifting(t *testing.T) {
 	s, _, _ := containedSession(t, permissions.ModeAuto)
-	if rs := liftFor(s, "gh run view 1 --log | tail -20"); !contains(rs.creds, "github") {
-		t.Fatalf("a clean gh read must get the GitHub login: %+v", rs)
+	if rs := liftFor(s, "gh run view 1 --log | tail -20"); len(rs.creds) != 0 || !contains(rs.missing, "github") {
+		t.Fatalf("a clean gh read must remain shielded: %+v", rs)
 	}
 	rs := liftFor(s, "npm install && npm test")
 	if len(rs.creds) != 0 || !contains(rs.missing, "npm") {
@@ -37,15 +34,19 @@ func TestCredentialLifting(t *testing.T) {
 	if rs := liftFor(s, "python3 x.py && cat ~/.aws/credentials"); len(rs.creds) != 0 {
 		t.Fatalf("no tool, no credentials: %+v", rs)
 	}
-	// Ask mode: the user approves `npm install` → it runs with the npm token.
+	// Ask mode: command approval is not approval to use the npm token.
 	a, _, _ := containedSession(t, permissions.ModeAsk)
 	var req ApprovalRequest
 	a.approve = func(_ context.Context, r ApprovalRequest) ApprovalDecision { req = r; return Allowed() }
-	if rs := liftFor(a, "npm install"); !contains(rs.creds, "npm") {
-		t.Fatalf("an approved command gets its tool's credentials: %+v", rs)
+	if rs := liftFor(a, "npm install"); len(rs.creds) != 0 || !contains(rs.missing, "npm") {
+		t.Fatalf("an approved command must remain shielded: %+v", rs)
 	}
-	if !strings.Contains(req.Reason, "runs with your npm credentials") {
-		t.Fatalf("the prompt must say which credentials it hands over: %q", req.Reason)
+	if req.Title == "" || strings.Contains(req.Reason, "credentials") {
+		t.Fatalf("expected a command-only prompt: %+v", req)
+	}
+	all, _, _ := containedSession(t, permissions.ModeAllowAll)
+	if rs := liftFor(all, "git fetch origin"); len(rs.creds) != 0 || !contains(rs.missing, "ssh") {
+		t.Fatalf("allow-all command mode must not lift the shield: %+v", rs)
 	}
 }
 
@@ -80,30 +81,21 @@ func TestAllowCredentials(t *testing.T) {
 		t.Fatalf("credential grants are never saved:\n%s", b)
 	}
 	s.chatReadOnly = true
+	if p := s.shellPolicy(); len(p.Credentials) != 0 {
+		t.Fatalf("read-only mode must not use existing grants: %v", p.Credentials)
+	}
 	if _, d := s.gateCredentials(context.Background(), []string{"aws"}, "x", ""); !strings.Contains(d, "read-only") {
 		t.Fatalf("read-only: %q", d)
 	}
+	s.chatReadOnly = false
+	s.approve = func(context.Context, ApprovalRequest) ApprovalDecision {
+		return ApprovalDecision{Interrupt: true}
+	}
+	s.askApproval(context.Background(), ApprovalRequest{Title: "stop task"})
+	if p := s.shellPolicy(); len(p.Credentials) != 0 {
+		t.Fatalf("interrupt must clear credential grants: %v", p.Credentials)
+	}
 	if why := writeGrantRefusal(filepath.Join(os.Getenv("HOME"), ".aws")); why == "" {
 		t.Fatal("allow_write must not grant a credential dir")
-	}
-}
-
-// git with hooks the agent can edit (husky's in-repo hooksPath) doesn't get
-// the SSH key automatically.
-func TestGitHooksInWorkspaceBlockAutoLift(t *testing.T) {
-	s, _, _ := containedSession(t, permissions.ModeAuto)
-	os.RemoveAll(filepath.Join(s.root, ".git"))
-	if out, err := exec.Command("git", "init", "-q", s.root).CombinedOutput(); err != nil {
-		t.Skip(string(out))
-	}
-	if rs := liftFor(s, "git fetch origin"); !contains(rs.creds, "ssh") {
-		t.Fatalf("protected .git/hooks: git fetch gets its credentials: %+v", rs)
-	}
-	exec.Command("git", "-C", s.root, "config", "core.hooksPath", ".husky/_").Run()
-	hooksMu.Lock()
-	hooksCache = map[string]bool{}
-	hooksMu.Unlock()
-	if rs := liftFor(s, "git fetch origin"); contains(rs.creds, "ssh") {
-		t.Fatalf("in-repo hooksPath: git must not get the key automatically: %+v", rs)
 	}
 }

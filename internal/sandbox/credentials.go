@@ -257,6 +257,11 @@ func resolveCreds(p Policy) []credPaths {
 		if c.ID == "gpg" && runtime.GOOS == "darwin" {
 			cp.socketRegex = append(cp.socketRegex, "^"+regexp.QuoteMeta(h)+`/\.gnupg/S\.`)
 		}
+		if c.ID == "gpg" && runtime.GOOS == "linux" {
+			// bubblewrap cannot apply socket regexes; mask the runtime agent
+			// directory, including sockets created after the command starts.
+			cp.dirs = append(cp.dirs, filepath.Join("/run/user", fmt.Sprint(os.Getuid()), "gnupg"))
+		}
 		out = append(out, cp)
 	}
 	return out

@@ -23,8 +23,14 @@ and credentials, not about data leaving the machine.
 |---|---|---|---|
 | Writable | root + git common dir of every repo under it (linked worktrees, nested repos), `/tmp`, `$TMPDIR` (canonical; the command's `TMPDIR` points there), memcode's private sandbox cache, toolchain-reported stores, `allow_write` grants | tmp + private cache + toolchain stores | the session scratchpad only |
 | Write-protected inside | `.git/hooks`, `.git/config`, the root's shell startup files (liftable only by an explicit grant of that path, per command or session) | — | — |
-| Stored credentials, agent sockets, secret env vars | hidden; lifted by class per command (below) | hidden; lifted for clean reads | hidden, never lifted |
+| Stored credentials, agent sockets, secret env vars | hidden unless explicitly granted (below) | hidden, never lifted | hidden, never lifted |
 | Network | on | on for Safe commands; **off** for a contained Medium command | off |
+
+`run_tests` and one-shot `diagnostics` use the same OS sandbox and full
+credential shield, without Bash credential or write grants. In Read Only
+sessions they also deny network access. They report an error rather than run
+unwrapped if shielding is disabled, unavailable, or cannot be applied. This
+policy does not change resident language-server diagnostics or navigation.
 
 ### Caches
 
@@ -59,14 +65,15 @@ these are the shared surfaces left.
 ### Credentials
 
 One catalog (`internal/sandbox/credentials.go`) drives every mechanism: Seatbelt
-rules / bubblewrap mounts for files, unix-socket connect denies for agents, and
+rules / bubblewrap mounts for files, Seatbelt Unix-socket connection rules or
+Linux mounts for agent sockets, and
 removal of secret variables from the command's environment (in the wrapper
 shell, so the command and all its children start without them).
 
 | class | hidden | stays readable |
 |---|---|---|
 | `ssh` | `~/.ssh`, `$SSH_AUTH_SOCK`, the macOS launchd agent socket, 1Password/Secretive agent sockets | `known_hosts`, `config`, `*.pub` |
-| `gpg` | `~/.gnupg` and its agent sockets, `$GNUPGHOME` | — |
+| `gpg` | `~/.gnupg`, `$GNUPGHOME`, and the standard Linux runtime agent directory when present at sandbox startup | — |
 | `keychain` | `~/Library/Keychains` (macOS login keychain; HTTPS trust still works) | — |
 | `git` | `~/.git-credentials`, `~/.config/git/credentials` | `~/.gitconfig` |
 | `github` | `~/.config/gh/hosts.yml`, hub/glab logins, `GH_TOKEN`, `GITHUB_TOKEN` | `~/.config/gh/config.yml` |
@@ -85,39 +92,31 @@ shell, so the command and all its children start without them).
 
 Paths are resolved by the kernel, so symlinks and `..` traversal don't get
 around them. memcode itself (its providers, the gateway) runs outside the
-sandbox and keeps its credentials.
+sandbox and keeps its credentials. On Linux, socket directories that already
+exist when the wrapper is generated are masked as a whole, including later
+socket creation. If the GPG runtime directory does not yet exist, this mount
+policy cannot hide a directory created on the host later.
 
-**Getting a credential back** (`internal/agent/runtime/credgrant.go`), always
-by class, for one command:
+**Approving a command does not approve credential access.** Command approval,
+remembered rules and Allow All do not lift the shield. Shell classification is
+used only to suggest which credential a failed command might need. Nothing is
+retried automatically.
 
-1. **Credential-clean commands** get their own tool's classes: the command is
-   only that tool (`gh run view 3 --log | tail -50`, `git fetch && git status`,
-   `aws s3 ls`, `kubectl get pods | jq .`), with nothing else that runs or reads
-   files. Allowed beside it: `cd`/`echo`, and stdin filters with no file
-   operands (`grep pattern`, `jq filter`, `head`, `tail`, `sort`, `wc`, …).
-   A tool invocation that runs other code is never clean: `git -c …`,
-   `--upload-pack`, `submodule`, `rebase`; git whose `core.hooksPath` points
-   into a writable dir (husky); `npm install`/`run`/`test`, `cargo build`,
-   `pip install` (only Safe reads like `npm view` are clean); `terraform`,
-   `pulumi`; `docker run`/`build`; `gh extension`; `ssh`.
-2. **Explicitly authorized commands** (the user approved the prompt, the judge
-   allowed it citing your words or a grant, a remembered rule, allow-all mode)
-   get their tools' classes. The prompt says so: "if approved, runs with your
-   npm credentials". A contained auto-allow, which nobody looked at, never
-   does.
-3. **`allow_credentials`**: the agent asks for a class (`["npm"]`) or one
-   variable (`["env:OPENAI_API_KEY"]`). The user sees "Let this command use
-   your npm/yarn registry tokens (stays sandboxed)" with this command / this
-   session; never saved. In Auto an active standing authorization can cover it
-   through the judge.
+For an authenticated step the agent requests `allow_credentials`, naming a
+class (`["npm"]`) or a variable (`["env:OPENAI_API_KEY"]`). This is a separate
+approval for the command and its children. The user can grant access for one
+command or for the session; cancellation clears session grants for future
+commands. Grants also expire when the session ends and are never saved as
+command rules. In Auto, an active authorization can cover an
+explicit request through the judge. Memcode's own credentials cannot be granted.
 
-A failed command that ran without credentials its tools use gets one line:
-"this command ran without your npm/yarn registry tokens …; run the
-authenticated step on its own, or rerun with `allow_credentials: ["npm"]`". It
-is never retried.
-
-MCP servers are user-configured and authenticate on purpose: they keep the base
-shield (memcode's and the AI logins) but not the full catalog.
+Test runners, one-shot diagnostics, and resident language servers require
+working credential shielding and do not inherit shell grants. Resident
+language servers run read-only, without network access. MCP servers and
+header helpers are user-configured and may authenticate on purpose: in a
+workspace with sandboxing available, they get the base shield, not the full
+credential catalog. Agent-authored Python scripts using the MCP bridge use
+the full credential catalog.
 
 ### The shield
 

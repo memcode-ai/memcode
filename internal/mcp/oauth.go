@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/agent/secrets"
+
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/oauthex"
 )
@@ -187,7 +189,7 @@ func openBrowser(url string) error {
 // resolveHeaders runs a server's HeadersHelper (if any) and merges its output over the static
 // headers, so a connection can mint a fresh token at connect time. The helper's stdout may be a
 // JSON object of name→value, or "Name: value" lines.
-func resolveHeaders(sc ServerConfig) (map[string]string, error) {
+func resolveHeaders(sc ServerConfig, root string) (map[string]string, error) {
 	headers := map[string]string{}
 	for k, v := range sc.Headers {
 		headers[k] = v
@@ -195,9 +197,15 @@ func resolveHeaders(sc ServerConfig) (map[string]string, error) {
 	if strings.TrimSpace(sc.HeadersHelper) == "" {
 		return headers, nil
 	}
+	argv, err := configuredProcessArgv(root, "sh", "-c", sc.HeadersHelper)
+	if err != nil {
+		return nil, fmt.Errorf("not starting headersHelper unshielded: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "sh", "-c", sc.HeadersHelper).Output()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = secrets.ChildEnv(nil)
+	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("headersHelper failed: %w", err)
 	}

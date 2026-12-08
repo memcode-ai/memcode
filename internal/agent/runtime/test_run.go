@@ -512,9 +512,7 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 	}
 	args = append(args, pkg)
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, "go", args...)
-	cmd.Dir = dir
-	out, _ := cmd.CombinedOutput() // non-zero exit on failure is expected; we parse the stream
+	out, runErr := s.runToolProcess(ctx, dir, "go", args...)
 	dur := time.Since(start).Round(time.Millisecond)
 	cmdStr := "go " + strings.Join(args, " ")
 	metaHeader := fmt.Sprintf("project_root: %s\nrunner: go\nworking_dir: %s\ncommand: %s\n", dir, dir, cmdStr)
@@ -565,16 +563,23 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 		}
 	}
 
-	// A build failure (no JSON test events) — surface the raw compiler error.
 	if pass+fail+skip == 0 {
-		raw := strings.TrimSpace(string(out))
 		s.markVerified(false)
 		s.toolLine(true, "RunTests", "go", displayTarget, true)
-		s.toolResult([]string{fmt.Sprintf("FAIL (build) · %s", dur)})
-		return errResult(metaHeader + "go test produced no results (likely a build error):\n" + truncate(raw, 4000))
+		msg := "go test produced no test results"
+		if runErr != nil {
+			msg = runErr.Error()
+		}
+		msg = s.redactor.Redact(msg)
+		s.toolResult([]string{msg})
+		if raw := strings.TrimSpace(string(out)); raw != "" {
+			msg += "\n" + truncate(s.redactor.Redact(raw), 4000)
+		}
+		return errResult(metaHeader + msg)
 	}
 
-	s.markVerified(fail == 0)
+	failed := fail > 0 || runErr != nil
+	s.markVerified(!failed)
 	var b strings.Builder
 	b.WriteString(metaHeader)
 	fmt.Fprintf(&b, "go test: %d passed, %d failed, %d skipped\n", pass, fail, skip)
@@ -598,10 +603,17 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 			fmt.Fprintf(&b, "\n%s\n%s", strings.TrimPrefix(key, "."), truncate(strings.TrimSpace(body), 1500))
 		}
 	}
-	s.toolLine(true, "RunTests", "go", displayTarget, fail > 0)
-	if fail > 0 {
+	if runErr != nil {
+		fmt.Fprintln(&b, "\n"+runErr.Error())
+		// Some packages can pass while another fails to build or the run is canceled.
+		if fail == 0 {
+			fmt.Fprintln(&b, truncate(s.redactor.Redact(lastLines(strings.TrimSpace(string(out)), 40)), 4000))
+		}
+	}
+	s.toolLine(true, "RunTests", "go", displayTarget, failed)
+	if failed {
 		s.toolResult([]string{fmt.Sprintf("FAIL (%d/%d pass) · %s", pass, pass+fail, dur)})
-		return errResult(strings.TrimRight(b.String(), "\n"))
+		return errResult(s.redactor.Redact(strings.TrimRight(b.String(), "\n")))
 	}
 	s.toolResult([]string{fmt.Sprintf("PASS · %s", dur)})
 	return textResult(strings.TrimRight(b.String(), "\n"))
@@ -610,13 +622,8 @@ func (s *Session) runGoTests(ctx context.Context, dir string, in tools.RunTestsI
 // runGenericTests runs pytest/jest and returns the summary line plus the failing tail —
 // less structured than Go, but still the signal (counts + what failed), not the full log.
 func (s *Session) runGenericTests(ctx context.Context, dir, bin string, args []string, in tools.RunTestsInput) toolResult {
-	if _, err := exec.LookPath(bin); err != nil {
-		return errResult(bin + " isn't on PATH — run the project's test command via bash instead.")
-	}
 	start := time.Now()
-	cmd := exec.CommandContext(ctx, bin, args...)
-	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
+	out, err := s.runToolProcess(ctx, dir, bin, args...)
 	dur := time.Since(start).Round(time.Millisecond)
 	text := strings.TrimSpace(string(out))
 	s.markVerified(err == nil)
@@ -635,8 +642,12 @@ func (s *Session) runGenericTests(ctx context.Context, dir, bin string, args []s
 	summary := lastLines(text, 40)
 	s.toolLine(true, "RunTests", bin, displayTarget, err != nil)
 	if err != nil {
-		s.toolResult([]string{fmt.Sprintf("FAIL · %s", dur)})
-		return errResult(metaHeader + s.spillToolOutput("run-tests", s.redactor.Redact(summary), maxToolOutput))
+		msg := s.redactor.Redact(err.Error())
+		s.toolResult([]string{fmt.Sprintf("FAIL · %s · %s", dur, msg)})
+		if summary != "" {
+			msg += "\n" + s.spillToolOutput("run-tests", s.redactor.Redact(summary), maxToolOutput)
+		}
+		return errResult(metaHeader + msg)
 	}
 	s.toolResult([]string{fmt.Sprintf("PASS · %s", dur)})
 	return textResult(metaHeader + s.spillToolOutput("run-tests", s.redactor.Redact(summary), maxToolOutput))

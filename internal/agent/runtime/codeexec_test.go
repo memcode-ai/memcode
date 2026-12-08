@@ -192,6 +192,19 @@ func TestCodeExecPersistentWorkspace(t *testing.T) {
 	}
 }
 
+func TestCodeExecCredentialShield(t *testing.T) {
+	sandboxtest.Require(t)
+	s := codeExecTestSession(t, permissions.ModeAllowAll)
+	t.Setenv("NPM_TOKEN", "synthetic-test-token")
+	t.Setenv("MEMCODE_TEST_BRIDGE_CONTROL", "visible")
+	tr := s.codeExec(context.Background(), codeExecInput(t, map[string]any{
+		"script": "import os\nassert 'NPM_TOKEN' not in os.environ\nprint(os.environ['MEMCODE_TEST_BRIDGE_CONTROL'])",
+	}))
+	if tr.isError || tr.text() != "visible" {
+		t.Fatalf("expected ordinary environment only; got %q", tr.text())
+	}
+}
+
 // TestCodeExecWhitelistOnly: the bridge surface is MCP-ONLY. Mutating tools AND
 // the standard read-only repo tools (read_file, ripgrep, ...) are refused — the
 // repo tools live on the direct path; bridging them turned mcp_code_exec into a

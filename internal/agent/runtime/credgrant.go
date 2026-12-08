@@ -3,27 +3,14 @@ package runtime
 import (
 	"context"
 	"fmt"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"sync"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/sandbox"
 )
 
-// credgrant.go — when an agent command gets stored credentials back from the
-// shield (sandbox/credentials.go). Three ways, each narrow:
-//
-//   - a credential-clean command (only the tool itself: `gh run view`,
-//     `git fetch`, `aws s3 ls | jq …`) gets that tool's own credentials;
-//   - a command the user or the judge explicitly authorized (prompt, judge
-//     allow, remembered rule, allow-all) gets its tools' credentials — never
-//     a contained auto-allow, which no one looked at;
-//   - allow_credentials asks for a class by id, for this command or the
-//     session, never saved.
-//
-// Anything else runs without them; a failure then says how to ask.
+// Command approval and credential access are independent. Only grants from
+// allow_credentials restore shielded credentials; classification supplies hints.
 
 // shellRun is what one shell command runs with.
 type shellRun struct {
@@ -32,32 +19,12 @@ type shellRun struct {
 	missing []string // classes its tools use that it doesn't get
 }
 
-// explicitLayers are gate layers where a person or the judge looked at the
-// command.
-var explicitLayers = map[string]bool{"prompt": true, "judge": true, "rule": true}
-
-// liftCredentials fills rs.creds / rs.missing for an approved command.
-func (s *Session) liftCredentials(command, cwd, layer string, rs *shellRun) {
-	ids, clean := permissions.CredentialPlan(command)
-	if len(ids) == 0 {
-		return
-	}
-	if clean && contains(ids, "ssh") && strings.Contains(command, "git") && !s.gitHooksTrusted(cwd) {
-		clean = false // git would run hooks the agent can edit, with the keys
-	}
-	explicit := explicitLayers[layer] || (layer == "mode" && s.effectiveMode() == permissions.ModeAllowAll)
-	var lift []string
+// noteMissingCredentials records likely credential needs without granting access.
+func (s *Session) noteMissingCredentials(command string, rs *shellRun) {
+	ids, _ := permissions.CredentialPlan(command)
+	grants := s.credGrants.list()
 	for _, id := range ids {
-		if sandbox.Liftable(id) {
-			lift = append(lift, id)
-		}
-	}
-	if clean || explicit {
-		rs.creds = append(rs.creds, lift...)
-		return
-	}
-	for _, id := range lift {
-		if !contains(rs.creds, id) && !contains(s.credGrants.list(), id) {
+		if sandbox.Liftable(id) && !contains(rs.creds, id) && !contains(grants, id) {
 			rs.missing = append(rs.missing, id)
 		}
 	}
@@ -70,46 +37,6 @@ func contains(xs []string, x string) bool {
 		}
 	}
 	return false
-}
-
-var (
-	hooksMu    sync.Mutex
-	hooksCache = map[string]bool{}
-)
-
-// gitHooksTrusted reports whether git in dir runs only hooks the agent can't
-// edit: core.hooksPath unset (hooks live in the protected .git/hooks) or
-// pointing outside every writable root (husky's in-repo .husky/_ is not).
-func (s *Session) gitHooksTrusted(cwd string) bool {
-	dir := s.root
-	if cwd != "" {
-		if filepath.IsAbs(cwd) {
-			dir = cwd
-		} else {
-			dir = filepath.Join(s.root, cwd)
-		}
-	}
-	hooksMu.Lock()
-	v, ok := hooksCache[dir]
-	hooksMu.Unlock()
-	if ok {
-		return v
-	}
-	trusted := true
-	if out, err := exec.Command("git", "-C", dir, "config", "--get", "core.hooksPath").Output(); err == nil {
-		hp := strings.TrimSpace(string(out))
-		if hp != "" {
-			if !filepath.IsAbs(hp) {
-				hp = filepath.Join(dir, hp)
-			}
-			pol := s.shellPolicy()
-			trusted = !sandbox.Writable(pol, hp) || sandbox.Protected(pol, hp)
-		}
-	}
-	hooksMu.Lock()
-	hooksCache[dir] = trusted
-	hooksMu.Unlock()
-	return trusted
 }
 
 // gateCredentials decides an allow_credentials request: ids lifted for this
@@ -146,9 +73,6 @@ func (s *Session) gateCredentials(ctx context.Context, ids []string, command, cw
 			continue
 		}
 		switch s.effectiveMode() {
-		case permissions.ModeAllowAll:
-			once = append(once, id)
-			continue
 		case permissions.ModeAuto:
 			if len(s.auth.active()) > 0 && s.interactiveGate() {
 				if d, _ := s.authorizeCommand(withCredRequest(ctx, desc), command, s.auth.request(s.lastUserText), cwd); d == "allow" {
@@ -211,6 +135,6 @@ func credentialHint(missing []string) string {
 	for i, id := range missing {
 		q[i] = fmt.Sprintf("%q", id)
 	}
-	return fmt.Sprintf("this command ran without %s (the sandbox hides stored credentials from commands that run other code); if it needs them, run the authenticated step on its own, or rerun with allow_credentials: [%s] — the user is asked",
+	return fmt.Sprintf("this command ran without %s (the sandbox hides stored credentials by default); if it needs them, request allow_credentials: [%s] for the authenticated step",
 		strings.Join(descs, ", "), strings.Join(q, ", "))
 }

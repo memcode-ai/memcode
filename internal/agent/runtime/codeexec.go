@@ -147,8 +147,8 @@ func (s *Session) codeExec(ctx context.Context, input json.RawMessage) toolResul
 	// same blast radius as an edit, so Medium (auto-runs in auto mode).
 	// No platform sandbox (or MEMCODE_SANDBOX=0) = arbitrary code with read +
 	// egress on the host: Dangerous, like browser_eval.
-	policy := codeExecPolicy(s.readOnly, s.root)
-	if err := sandbox.Blocked(s.codeExecWrapPolicy()); err != nil {
+	policy := s.codeExecWrapPolicy()
+	if err := sandbox.Blocked(policy); err != nil {
 		return errResult("mcp_code_exec " + sandbox.NestedRefusal(err) + " (for scripted MCP work, call the mcp tools directly instead)")
 	}
 	risk, containment := permissions.Dangerous, "UNSANDBOXED (no platform sandbox) — arbitrary code"
@@ -247,8 +247,17 @@ func (s *Session) runBridgedScript(ctx context.Context, python, script string) b
 	// CPU is capped kernel-side (ulimit -t, inside the sandbox wrapper) so runaway compute
 	// dies deterministically without a wall clock — the wall clock must stay generous
 	// because it also covers human approval waits on bridged MCP calls.
-	line := fmt.Sprintf("ulimit -t %d; %s %s", codeExecCPULimit, python, shq(path))
-	if wrapped, ok := sandbox.Wrap(line, s.codeExecWrapPolicy()); ok {
+	line := fmt.Sprintf("ulimit -t %d; %s %s", codeExecCPULimit, shq(python), shq(path))
+	policy := s.codeExecWrapPolicy()
+	if err := sandbox.Blocked(policy); err != nil {
+		reqR.Close()
+		reqW.Close()
+		respR.Close()
+		respW.Close()
+		res.err = err
+		return res
+	}
+	if wrapped, ok := sandbox.Wrap(line, policy); ok {
 		line = wrapped
 	}
 	cmd := shellCmd(line)
@@ -452,13 +461,16 @@ func codeExecPolicy(readOnly bool, root string) sandbox.Policy {
 	case "0", "off", "false":
 		return sandbox.Policy{Mode: sandbox.Off}
 	}
+	mode := sandbox.Workspace
 	if readOnly {
-		return sandbox.Policy{Mode: sandbox.ReadOnly, Root: root, DenyNetwork: true}
+		mode = sandbox.ReadOnly
 	}
-	return sandbox.Policy{Mode: sandbox.Workspace, Root: root, DenyNetwork: true}
+	return sandbox.Policy{Mode: mode, Root: root, DenyNetwork: true, Shield: sandbox.ShieldFor(root)}
 }
 
-func (s *Session) codeExecWrapPolicy() sandbox.Policy { return codeExecPolicy(s.readOnly, s.root) }
+func (s *Session) codeExecWrapPolicy() sandbox.Policy {
+	return codeExecPolicy(s.readOnly || s.chatReadOnly, s.root)
+}
 
 var skillSlugRe = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 

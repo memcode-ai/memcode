@@ -1,12 +1,19 @@
 package mcp
 
 import (
+	"errors"
+	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/sandbox"
+	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 func TestExpand(t *testing.T) {
@@ -207,6 +214,116 @@ func TestCallGrants(t *testing.T) {
 	}
 	if LoadApprovals(root).CallAllowed("x", sc, "get_issue") {
 		t.Errorf("rejection must drop grants")
+	}
+}
+
+func TestStdioConfiguredEnvironment(t *testing.T) {
+	t.Setenv("MEMCODE_API_TOKEN", "inherited-test-value")
+	t.Setenv("MEMCODE_ENDPOINT_KEY", "inherited-test-value")
+	t.Setenv("MCP_TEST_SERVICE_TOKEN", "ambient-test-value")
+	tr, _, err := transportFor(ServerConfig{
+		Command: os.Args[0],
+		Env:     map[string]string{"MCP_TEST_SERVICE_TOKEN": "configured-test-value"},
+	}, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{}
+	for _, entry := range tr.(*mcpsdk.CommandTransport).Command.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		env[key] = value
+	}
+	for _, key := range []string{"MEMCODE_API_TOKEN", "MEMCODE_ENDPOINT_KEY"} {
+		if _, ok := env[key]; ok {
+			t.Errorf("stdio inherited %s", key)
+		}
+	}
+	if env["MCP_TEST_SERVICE_TOKEN"] != "configured-test-value" {
+		t.Error("explicit stdio environment did not override inherited environment")
+	}
+}
+
+func TestHeadersHelperTransport(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("headersHelper requires sh")
+	}
+	t.Setenv("MEMCODE_API_TOKEN", "inherited-test-value")
+	t.Setenv("MEMCODE_ENDPOINT_KEY", "inherited-test-value")
+	t.Setenv("MCP_TEST_SERVICE_TOKEN", "service-test-value")
+	t.Setenv(sandbox.MarkerEnv, "")
+	for _, mode := range []string{"no root", "disabled", "shielded"} {
+		t.Run(mode, func(t *testing.T) {
+			var root, backend string
+			switch mode {
+			case "disabled":
+				t.Setenv(sandbox.EnvVar, "0")
+				root = t.TempDir()
+			case "shielded":
+				if sandbox.Disabled() {
+					t.Skip("sandbox explicitly disabled")
+				}
+				sandboxtest.Require(t)
+				root, backend = t.TempDir(), sandbox.Probe().Backend
+			}
+			for _, kind := range []string{"http", "sse"} {
+				t.Run(kind, func(t *testing.T) {
+					sc := ServerConfig{
+						Type: kind, URL: "https://example.test/mcp",
+						Headers: map[string]string{"X-Shield": "static-test-value", "X-Static": "keep"},
+						HeadersHelper: `test -z "${MEMCODE_API_TOKEN+x}${MEMCODE_ENDPOINT_KEY+x}" || exit 1
+printf 'Authorization: Bearer %s\nX-Shield: %s\n' "$MCP_TEST_SERVICE_TOKEN" "$MEMCODE_SANDBOX_ACTIVE"`,
+					}
+					tr, stop, err := transportFor(sc, Options{Root: root, AllowOAuth: true})
+					if stop != nil {
+						defer stop()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					var client *http.Client
+					switch tr := tr.(type) {
+					case *mcpsdk.StreamableClientTransport:
+						if tr.OAuthHandler != nil {
+							t.Error("helper-provided authorization should suppress automatic OAuth")
+						}
+						client = tr.HTTPClient
+					case *mcpsdk.SSEClientTransport:
+						client = tr.HTTPClient
+					default:
+						t.Fatalf("unexpected transport %T", tr)
+					}
+					headers := client.Transport.(*headerRoundTripper).headers
+					if headers["Authorization"] != "Bearer service-test-value" || headers["X-Static"] != "keep" {
+						t.Error("helper authorization missing or unrelated static header dropped")
+					}
+					if got := headers["X-Shield"]; got != backend {
+						t.Errorf("helper shield marker = %q, want %q", got, backend)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestConfiguredMCPProcessesRefuseNestedShield(t *testing.T) {
+	if sandbox.Disabled() || !sandbox.Probe().Nested {
+		t.Skip("requires an active nested-sandbox refusal")
+	}
+	opts := Options{Root: t.TempDir()}
+	for _, sc := range []ServerConfig{
+		{Command: os.Args[0]},
+		{Type: "http", URL: "https://example.test/mcp", HeadersHelper: `printf 'X-Test: ok\n'`},
+		{Type: "sse", URL: "https://example.test/mcp", HeadersHelper: `printf 'X-Test: ok\n'`},
+	} {
+		t.Run(sc.kind(), func(t *testing.T) {
+			tr, stop, err := transportFor(sc, opts)
+			if stop != nil {
+				defer stop()
+			}
+			if tr != nil || !errors.Is(err, sandbox.ErrNested) {
+				t.Fatalf("expected nested shield refusal, got transport %T, error %v", tr, err)
+			}
+		})
 	}
 }
 
