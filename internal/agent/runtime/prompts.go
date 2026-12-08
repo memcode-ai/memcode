@@ -9,8 +9,8 @@ package runtime
 
 import (
 	"math/rand"
-	"strings"
 	stdruntime "runtime"
+	"strings"
 
 	"github.com/memcode-ai/memcode/internal/doctrine"
 	"github.com/memcode-ai/memcode/internal/wire"
