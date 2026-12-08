@@ -378,7 +378,8 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 	}
 
 	// Shell command monitor: apply the exact same ClassifyBash + denyCommands + gateCommand + OS sandbox rules as Bash.
-	ok, approvedCmd, denial := s.gateShell(ctx, in.Command, in.Cwd, in.OutsideSandbox)
+	rs := &shellRun{}
+	ok, approvedCmd, denial := s.gateShellRun(ctx, in.Command, in.Cwd, in.OutsideSandbox, rs)
 	if !ok {
 		return errResult("monitor command " + denial)
 	}
@@ -401,7 +402,7 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 
 	execCmd := approvedCmd
 	if !in.OutsideSandbox {
-		pol := s.shellPolicy()
+		pol := s.shellPolicyFor(rs)
 		if (s.readOnly || s.chatReadOnly) && pol.Mode == sandbox.ReadOnly {
 			if r, _ := permissions.ClassifyBash(approvedCmd); r > permissions.Safe {
 				pol.DenyNetwork = true // same rule as bash: a contained read-only run gets no network

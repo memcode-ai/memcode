@@ -197,6 +197,7 @@ type Session struct {
 	extraSkillRoots   []string             // caller-supplied extra skill roots (a gateway agent's skills dir); empty for the CLI/Desktop
 	taskAttachments   []input.Attachment   // caller-resolved attachments for the next submitted turn (gateway channel media); consumed by Submit
 	writes            writeGrants          // session-scoped allow_write grants (writegrant.go)
+	credGrants        writeGrants          // session-scoped allow_credentials grants (credgrant.go)
 	perms             permStats            // permission decisions this session (permdecision.go)
 	// outsideRules are "don't ask again" approvals of OUTSIDE-sandbox runs.
 	// Session-scoped by design: an outside run executes agent-reachable code
@@ -862,8 +863,12 @@ func (s *Session) flushAllowNote() {
 // the command to actually run (the user may substitute a safer one), and a deny
 // reason for the model when refused.
 func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catastrophic bool, command, cwd string) (bool, string, string) {
-	d := &permDecision{Risk: risk.String(), Catastrophic: catastrophic, Head: permissions.RiskHead(command),
-		Outside: outsideSandboxFrom(ctx), Contained: containedFrom(ctx)}
+	d := decisionFrom(ctx) // a caller that wants the layer (gateShellRun) supplies it
+	if d == nil {
+		d = &permDecision{}
+	}
+	d.Risk, d.Catastrophic, d.Head = risk.String(), catastrophic, permissions.RiskHead(command)
+	d.Outside, d.Contained = outsideSandboxFrom(ctx), containedFrom(ctx)
 	for _, c := range permissions.Analyze(command).Caps {
 		d.Caps = append(d.Caps, string(c))
 	}
@@ -1182,6 +1187,9 @@ func (s *Session) promptReason(ctx context.Context, command string, catastrophic
 	v := permissions.Analyze(command)
 	if r := v.Reason(); r != "" {
 		parts = append(parts, r)
+	}
+	if ids, _ := permissions.CredentialPlan(command); len(ids) > 0 && !outsideSandboxFrom(ctx) {
+		parts = append(parts, "if approved, runs with your "+strings.Join(ids, ", ")+" credentials")
 	}
 	if catastrophic {
 		parts = append(parts, "can't be undone: "+clip(permissions.RiskSegment(command), 80))

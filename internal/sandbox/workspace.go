@@ -67,6 +67,28 @@ func TempDir() string {
 	return c
 }
 
+// PrivateCacheRoot is where sandboxed commands keep the caches that would be
+// unsafe to share with the user's own (unsandboxed) builds: an agent command
+// that could write the user's Go build cache could plant an object file the
+// user's next `go build` links without checking. Canonical; created lazily.
+func PrivateCacheRoot() string {
+	c, err := os.UserCacheDir()
+	if err != nil {
+		return ""
+	}
+	return canon(filepath.Join(c, "memcode-sandbox"))
+}
+
+// PrivateCacheEnv redirects the unverified caches to PrivateCacheRoot.
+func PrivateCacheEnv() []string {
+	r := PrivateCacheRoot()
+	if r == "" {
+		return nil
+	}
+	_ = os.MkdirAll(r, 0o700)
+	return []string{"GOCACHE=" + filepath.Join(r, "go-build"), "PIP_CACHE_DIR=" + filepath.Join(r, "pip")}
+}
+
 // baseWritable is the temp set, independent of the workspace. The user cache
 // dirs (~/Library/Caches, ~/.cache) are NOT here: they also hold tokens (e.g.
 // ~/.cache/huggingface/token) and app updater payloads. Caches a command
@@ -75,6 +97,9 @@ func baseWritable() []string {
 	paths := []string{"/tmp", "/private/tmp", "/dev"}
 	if t := TempDir(); t != "" {
 		paths = append(paths, t)
+	}
+	if r := PrivateCacheRoot(); r != "" {
+		paths = append(paths, r)
 	}
 	return paths
 }
@@ -295,7 +320,10 @@ type toolchain struct {
 
 var toolchains = []toolchain{
 	{[]string{"go.mod", "go.work"}, func(dir string) []string {
-		out, _ := query(dir, "go", "env", "GOMODCACHE", "GOCACHE")
+		// The module cache only: modules are verified against go.sum when
+		// downloaded and extracted read-only. The BUILD cache is not
+		// verified, so sandboxed commands get a private one (PrivateCacheEnv).
+		out, _ := query(dir, "go", "env", "GOMODCACHE")
 		return strings.Split(out, "\n")
 	}},
 	{[]string{"package.json"}, func(dir string) []string {
@@ -320,10 +348,8 @@ var toolchains = []toolchain{
 		}
 		return []string{filepath.Join(h, "registry"), filepath.Join(h, "git")}
 	}},
-	{[]string{"pyproject.toml", "requirements.txt", "requirements-dev.txt"}, func(dir string) []string {
-		out, _ := query(dir, "pip3", "cache", "dir")
-		return []string{out}
-	}},
+	// Python: no shared store — pip's wheel cache isn't hash-verified on
+	// reuse, so sandboxed commands use a private one (PrivateCacheEnv).
 }
 
 var (

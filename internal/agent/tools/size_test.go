@@ -65,13 +65,17 @@ import (
 // 2026-12-01: +1.1KB (38_100 -> 39_200) for the first-class `monitor` tool
 // (start/status/cancel over line-delimited shell scripts and optional WebSocket
 // streams with timeout + dedup controls), trimmed to dense field descriptions.
+//
+// 2026-12-08: +100B (39_200 -> 39_300) for bash's allow_write and
+// allow_credentials: the narrow, sandbox-preserving alternatives to
+// outside_sandbox (all three descriptions trimmed to fit).
 func TestToolDefsWireBudget(t *testing.T) {
 	core, err := json.Marshal(Defs())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(core) > 39_200 {
-		t.Errorf("core tool defs = %dB (~%d tokens) on the wire — over the 39.2KB budget; trim descriptions/schemas or raise deliberately", len(core), len(core)/4)
+	if len(core) > 39_300 {
+		t.Errorf("core tool defs = %dB (~%d tokens) on the wire — over the 39.3KB budget; trim descriptions/schemas or raise deliberately", len(core), len(core)/4)
 	}
 	browser, err := json.Marshal(BrowserDefs())
 	if err != nil {

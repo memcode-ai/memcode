@@ -63,7 +63,7 @@ func Check(ctx context.Context, st store.Store, root string, prov provider.Model
 	} else if !sandbox.Supported(pol) {
 		add("sandbox", Warn, "no sandbox on this system — install bubblewrap (bwrap) so agent commands can't read memcode's credentials")
 	} else {
-		add("sandbox", OK, "agent commands write only to the workspace, tmp and caches, and can't read memcode's credentials or change its settings")
+		add("sandbox", OK, "agent commands write only to the workspace, tmp and toolchain stores, can't read stored credentials or secret env vars, and can't change memcode's settings")
 	}
 
 	// 3. Backend connection — hosted (cli → gateway → llms) or a custom

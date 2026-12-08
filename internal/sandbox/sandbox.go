@@ -70,6 +70,9 @@ type Policy struct {
 	// tool's allow_write capability). Workspace mode only; the command stays
 	// sandboxed.
 	AllowWrite []string
+	// Credentials are catalog classes (or "env:NAME" variables) lifted from
+	// the credential shield for this command.
+	Credentials []string
 	// Shield keeps memcode's own credentials and authority out of the command's
 	// reach, in every mode including Off: see shield.go. Set by PolicyFor unless
 	// sandboxing is force-disabled.
@@ -163,13 +166,13 @@ func Wrap(command string, p Policy) (string, bool) {
 		if _, err := os.Stat(seatbeltBin); err != nil {
 			return command, false
 		}
-		return MarkerEnv + "=seatbelt " + tmpEnv(p) + seatbeltBin + " -p " + shq(seatbeltProfile(p)) + " /bin/sh -c " + shq(command), true
+		return unsetPrefix(p) + MarkerEnv + "=seatbelt " + tmpEnv(p) + seatbeltBin + " -p " + shq(seatbeltProfile(p)) + " /bin/sh -c " + shq(command), true
 	case "linux":
 		bwrap, err := exec.LookPath("bwrap")
 		if err != nil || !bwrapWorks() {
 			return command, false
 		}
-		return MarkerEnv + "=bwrap " + tmpEnv(p) + bwrapLine(bwrap, command, p), true
+		return unsetPrefix(p) + MarkerEnv + "=bwrap " + tmpEnv(p) + bwrapLine(bwrap, command, p), true
 	default:
 		return command, false
 	}
@@ -182,10 +185,15 @@ func tmpEnv(p Policy) string {
 	if p.Mode == Off || p.StrictScratchpad {
 		return ""
 	}
+	var b strings.Builder
 	if t := TempDir(); t != "" {
-		return "TMPDIR=" + shq(t+"/") + " "
+		b.WriteString("TMPDIR=" + shq(t+"/") + " ")
 	}
-	return ""
+	for _, kv := range PrivateCacheEnv() {
+		k, v, _ := strings.Cut(kv, "=")
+		b.WriteString(k + "=" + shq(v) + " ")
+	}
+	return b.String()
 }
 
 // seatbeltProfile builds the macOS sandbox profile: allow everything, then
@@ -224,6 +232,7 @@ func seatbeltProfile(p Policy) string {
 			profile += fmt.Sprintf("\n(deny file-write* (literal %q))", f)
 		}
 	}
+	profile += credSeatbelt(p)
 	if p.DenyNetwork || p.StrictScratchpad {
 		// Last rule wins in SBPL: this overrides the (allow default) for every
 		// network operation. Inherited pipes are unaffected (they're fds, not
@@ -272,6 +281,7 @@ func bwrapLine(bwrap, command string, p Policy) string {
 			args = append(args, "--ro-bind", shq(d), shq(d))
 		}
 	}
+	args = append(args, credBwrap(p)...)
 	args = append(args, "/bin/sh", "-c", shq(command))
 	return strings.Join(args, " ")
 }

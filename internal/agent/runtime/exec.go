@@ -1949,6 +1949,16 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 		return s.runAnalyticalBash(ctx, pol, in, risk, catastrophic)
 	}
 	var once []string
+	rs := &shellRun{}
+	if len(in.AllowCredentials) > 0 {
+		if in.OutsideSandbox {
+			return errResult("allow_credentials and outside_sandbox don't combine: outside the sandbox nothing is hidden. Use allow_credentials and stay sandboxed.")
+		}
+		var denial string
+		if rs.creds, denial = s.gateCredentials(ctx, in.AllowCredentials, in.Command, in.Cwd); denial != "" {
+			return errResult("command " + denial)
+		}
+	}
 	if len(in.AllowWrite) > 0 {
 		if in.OutsideSandbox {
 			return errResult("allow_write and outside_sandbox don't combine: allow_write widens the sandbox, outside_sandbox leaves it. Use allow_write for a blocked write.")
@@ -1958,11 +1968,12 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 			return errResult("command " + denial)
 		}
 	}
-	ok, command, denial := s.gateShellWith(ctx, in.Command, in.Cwd, in.OutsideSandbox, once)
+	rs.writes = once
+	ok, command, denial := s.gateShellRun(ctx, in.Command, in.Cwd, in.OutsideSandbox, rs)
 	if !ok {
 		return errResult("command " + denial)
 	}
-	return s.runGatedCommandWrites(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox, once)
+	return s.runGatedCommandRun(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox, rs)
 }
 
 // gateShell is the whole permission decision for a shell command the agent
@@ -1976,6 +1987,13 @@ func (s *Session) gateShell(ctx context.Context, command, cwd string, outside bo
 
 // gateShellWith is gateShell for a command carrying one-off write grants.
 func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outside bool, grants []string) (ok bool, run, denial string) {
+	return s.gateShellRun(ctx, command, cwd, outside, &shellRun{writes: grants})
+}
+
+// gateShellRun decides the command and fills rs with the credentials it
+// will run with (lift) and those its tools need but won't get (missing).
+func (s *Session) gateShellRun(ctx context.Context, command, cwd string, outside bool, rs *shellRun) (ok bool, run, denial string) {
+	grants := rs.writes
 	risk, catastrophic := permissions.ClassifyBash(command)
 	if outside && risk < permissions.Dangerous {
 		// Leaving the sandbox exposes memcode's credentials and authority to the
@@ -1996,6 +2014,7 @@ func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outsid
 			return false, "", "denied: this run's capabilities do not include: " + matched
 		}
 		s.allowNote("read-only sandbox")
+		s.liftCredentials(command, cwd, "", rs)
 		return true, command, ""
 	}
 	if !catastrophic && readOnly {
@@ -2013,9 +2032,14 @@ func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outsid
 	if !outside {
 		gctx = withContained(gctx, sandbox.Contains(s.shellPolicyWith(grants)))
 	}
+	pd := &permDecision{}
+	gctx = withDecision(gctx, pd)
 	ok, run, reason := s.gateCommand(gctx, risk, catastrophic, command, cwd)
 	if !ok {
 		return false, "", "denied: " + reason
+	}
+	if !outside {
+		s.liftCredentials(run, cwd, pd.Layer, rs)
 	}
 	if ro, changed := permissions.ReadonlySQLite(run); changed {
 		run = ro // a read stays a read even if the query was misjudged
@@ -2141,12 +2165,12 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 }
 
 func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, description string, background, outside bool) toolResult {
-	return s.runGatedCommandWrites(ctx, command, cwd, description, background, outside, nil)
+	return s.runGatedCommandRun(ctx, command, cwd, description, background, outside, &shellRun{})
 }
 
 // runGatedCommandWrites runs an approved command with this command's one-off
 // write grants added to its containment.
-func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, description string, background, outside bool, grants []string) toolResult {
+func (s *Session) runGatedCommandRun(ctx context.Context, command, cwd, description string, background, outside bool, rs *shellRun) toolResult {
 	dir := s.root
 	if cwd != "" {
 		if pol := s.analysisPolicy(ctx); pol != nil && pol.AllowScratchpad {
@@ -2181,7 +2205,7 @@ func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, descr
 	// the user-visible command.
 	execCommand := command
 	sandboxed := false
-	pol := s.shellPolicyWith(grants)
+	pol := s.shellPolicyFor(rs)
 	if (s.readOnly || s.chatReadOnly) && pol.Mode == sandbox.ReadOnly {
 		// A read-only context's non-Safe command ran on the strength of its
 		// containment: cut the network too, so it can't send anything out.
@@ -2302,6 +2326,8 @@ func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, descr
 		fmt.Fprintf(&b, "(this command can't run inside memcode's sandbox: it starts its own sandbox or needs sudo. If it is needed, run it again with outside_sandbox: true — the user is asked first.)\n")
 	} else if sandboxed && exitCode != 0 && !s.readOnly && !s.chatReadOnly {
 		if hint := sandboxDenialHint(o+"\n"+e, pol, dir); hint != "" {
+			fmt.Fprintf(&b, "(%s)\n", hint)
+		} else if hint := credentialHint(rs.missing); hint != "" {
 			fmt.Fprintf(&b, "(%s)\n", hint)
 		}
 	}

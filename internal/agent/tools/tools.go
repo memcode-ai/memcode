@@ -181,6 +181,9 @@ type (
 		// it STAYS sandboxed (a capability grant, asked of the user like a
 		// command). Preferred over outside_sandbox for "needs one more dir".
 		AllowWrite []string `json:"allow_write,omitempty"`
+		// AllowCredentials asks for stored credentials the sandbox hides
+		// (catalog ids like "npm", or "env:NAME") for this command.
+		AllowCredentials []string `json:"allow_credentials,omitempty"`
 	}
 	MonitorWSInput struct {
 		URL       string   `json:"url"`
@@ -553,13 +556,14 @@ func Defs() []wire.ToolDef {
 			Name:        Bash,
 			Description: "Run a shell command (sh -c) for ACTIONS: builds, tests, installs, git, and live/external lookups (cloud CLIs, DB queries). Not for reading/searching repo files — use read_file/glob/ripgrep/git_diff; for DB inspection prefer one SQL query (psql -c, supabase db query) over probing a REST API table-by-table. Non-exiting commands (dev servers, watchers, log tails) MUST set background:true (/jobs, /tail, /kill); never foreground them. Exclude hidden/ignored dirs (.git, .memcode, node_modules) unless asked. Subject to permission approval.",
 			InputSchema: obj(map[string]any{
-				"command":         str("the shell command to run"),
-				"cwd":             str("optional working directory relative to the repo root"),
-				"context":         enum("optional: \"scratchpad\" for isolated analytical experiments in plan/research mode", []string{"scratchpad"}),
-				"description":     str("optional short 3-6 word summary of what the command does"),
-				"background":      boolean("run as a detached background job (long-running commands); returns immediately and hands its exit result back as a new turn"),
-				"allow_write":     arr("extra dirs this command must write (e.g. [\"~/.gradle\"]); stays sandboxed, asks the user. Use for a blocked write, not outside_sandbox", str("path")),
-				"outside_sandbox": boolean("only if the command can't run sandboxed (own sandbox, credentials, sudo): run outside it (asks the user)"),
+				"command":           str("the shell command to run"),
+				"cwd":               str("optional working directory relative to the repo root"),
+				"context":           enum("optional: \"scratchpad\" for isolated analytical experiments in plan/research mode", []string{"scratchpad"}),
+				"description":       str("optional short 3-6 word summary of what the command does"),
+				"background":        boolean("run as a detached background job (long-running commands); returns immediately and hands its exit result back as a new turn"),
+				"allow_credentials": arr("hidden credentials it needs ([\"npm\"], [\"env:X\"]); asks user", str("")),
+				"allow_write":       arr("dirs it must write beyond the sandbox ([\"~/.gradle\"]); asks user", str("")),
+				"outside_sandbox":   boolean("only if it can't run sandboxed (own sandbox, sudo); asks user"),
 			}, "command"),
 		},
 		{

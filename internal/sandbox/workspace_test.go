@@ -96,7 +96,7 @@ func TestWrapSetsCanonicalTMPDIR(t *testing.T) {
 	if !ok {
 		t.Skip("no seatbelt binary")
 	}
-	if !strings.Contains(line, "=seatbelt TMPDIR='/private/var/folders/xx/T/' ") {
+	if !strings.Contains(line, "=seatbelt TMPDIR='/private/var/folders/xx/T/' GOCACHE=") {
 		t.Fatalf("TMPDIR not canonicalized: %.120s", line)
 	}
 }
@@ -360,5 +360,26 @@ func TestGitConfigGrantEnforces(t *testing.T) {
 	}
 	if err := run(granted, "echo x > .git/hooks/pre-commit"); err == nil {
 		t.Fatal("the config grant must not open the hooks")
+	}
+}
+
+// Sandboxed commands build with a private Go build cache and pip cache; the
+// user's own build cache isn't writable (it isn't verified on reuse).
+func TestPrivateBuildCache(t *testing.T) {
+	requireSandbox(t)
+	ws := real(t.TempDir())
+	pol := Policy{Mode: Workspace, Root: ws, Shield: &Shield{Root: ws}}
+	out, err := exec.Command("sh", "-c", mustWrap(t, "echo $GOCACHE; echo $PIP_CACHE_DIR", pol)).CombinedOutput()
+	if err != nil || !strings.Contains(string(out), PrivateCacheRoot()+"/go-build") || !strings.Contains(string(out), PrivateCacheRoot()+"/pip") {
+		t.Fatalf("private caches not set: %v %s", err, out)
+	}
+	if gc, ok := query(ws, "go", "env", "GOCACHE"); ok {
+		user := strings.TrimSpace(gc)
+		if user != "" && Writable(pol, filepath.Join(user, "x")) {
+			t.Fatalf("the user's Go build cache %s must not be writable", user)
+		}
+	}
+	if err := exec.Command("sh", "-c", mustWrap(t, "mkdir -p \"$GOCACHE\" && touch \"$GOCACHE/probe\"", pol)).Run(); err != nil {
+		t.Fatalf("the private cache must be writable: %v", err)
 	}
 }

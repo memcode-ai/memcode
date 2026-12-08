@@ -158,6 +158,10 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 			"(e.g. it starts its own sandbox). Unconfined, it can read memcode's credentials. Allow only if the user " +
 			"authorized running this kind of command outside the sandbox; otherwise ask."
 	}
+	if c := credRequestFrom(ctx); c != "" {
+		payload += "\n\nREQUEST: let this command read " + c + ", which memcode's sandbox otherwise hides from commands. " +
+			"Allow only if a standing authorization or the user's request covers using those credentials for this; otherwise ask."
+	}
 	if w := writeRequestFrom(ctx); w != "" {
 		payload += "\n\nREQUEST: write access to " + w + " for this command, which otherwise stays inside memcode's OS sandbox. " +
 			"Allow only if a standing authorization or the user's request covers writing there; otherwise ask."

@@ -24,9 +24,10 @@ import (
 //     hook or an MCP server, or rewrite memory; other projects' state
 //     (transcripts, checkpoints) is unreadable.
 //
-// Everything else (the repo, ~/.ssh for git, cloud CLI configs for deploys,
-// the network) stays as available as before: Auto mode keeps working for
-// ordinary development.
+// For agent commands the shield also hides the user's other stored
+// credentials, agent sockets and secret env vars (credentials.go), lifted by
+// class for a command that is only the tool using them or that was
+// explicitly authorized. The network stays available.
 type Shield struct {
 	Root         string   // the working tree (may itself live under ~/.memcode, e.g. a task worktree)
 	ProjectState string   // this project's state dir
@@ -40,6 +41,10 @@ type Shield struct {
 	// data must not need an outside-sandbox run). Directories and files.
 	StateRead     []string
 	StateReadFile []string
+	// Creds applies the credential catalog (credentials.go): stored
+	// credentials, agent sockets and secret env vars, minus the classes a
+	// policy lifts. On for agent commands; off for MCP servers.
+	Creds bool
 }
 
 // ShieldFor builds the shield for a session rooted at root.
@@ -47,7 +52,7 @@ func ShieldFor(root string) *Shield {
 	home, _ := os.UserHomeDir()
 	state := statedir.Home()
 	proj := statedir.For(root)
-	sh := &Shield{Root: real(root), ProjectState: real(proj), StateHome: real(state)}
+	sh := &Shield{Root: real(root), ProjectState: real(proj), StateHome: real(state), Creds: true}
 	if home != "" {
 		sh.NoAccess = append(sh.NoAccess, real(filepath.Join(home, ".config", "memcode")))
 		sh.NoAccessFile = append(sh.NoAccessFile,
@@ -198,7 +203,9 @@ func ShieldOnly(root string) Policy {
 	if PolicyFor(false, root).Shield == nil {
 		return Policy{Mode: Off}
 	}
-	return Policy{Mode: Off, Root: root, Shield: ShieldFor(root)}
+	sh := ShieldFor(root)
+	sh.Creds = false // a user-configured server authenticates on purpose
+	return Policy{Mode: Off, Root: root, Shield: sh}
 }
 
 // WrapArgv is Wrap for a program and its arguments, quoted for the shell.
@@ -210,17 +217,8 @@ func WrapArgv(argv []string, p Policy) (string, bool) {
 	return Wrap("exec "+strings.Join(q, " "), p)
 }
 
-// ForAnalytical returns a Shield that additionally blocks common SSH/cloud/GPG
-// credential directories for analytical scratchpad execution.
+// ForAnalytical is the shield for plan/research scratchpad execution: the
+// full credential catalog, never lifted.
 func ForAnalytical(root string) *Shield {
-	sh := ShieldFor(root)
-	if sh == nil {
-		sh = &Shield{}
-	}
-	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		for _, sub := range []string{".ssh", ".aws", ".gnupg"} {
-			sh.NoAccess = append(sh.NoAccess, filepath.Join(home, sub))
-		}
-	}
-	return sh
+	return ShieldFor(root)
 }

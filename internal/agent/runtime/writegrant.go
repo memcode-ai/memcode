@@ -63,9 +63,18 @@ func (s *Session) shellPolicy() sandbox.Policy { return s.shellPolicyWith(nil) }
 
 // shellPolicyWith adds this command's one-off grants.
 func (s *Session) shellPolicyWith(extra []string) sandbox.Policy {
+	return s.shellPolicyFor(&shellRun{writes: extra})
+}
+
+// shellPolicyFor is the policy for one command: one-off write grants and the
+// credentials lifted for it, plus every session grant.
+func (s *Session) shellPolicyFor(rs *shellRun) sandbox.Policy {
 	p := sandbox.PolicyFor(s.readOnly || s.chatReadOnly, s.root)
 	if p.Mode == sandbox.Workspace {
-		p.AllowWrite = append(append(append([]string(nil), s.persistentWriteGrants()...), s.writes.list()...), extra...)
+		p.AllowWrite = append(append(append([]string(nil), s.persistentWriteGrants()...), s.writes.list()...), rs.writes...)
+	}
+	if p.Shield != nil {
+		p.Credentials = append(append([]string(nil), s.credGrants.list()...), rs.creds...)
 	}
 	return p
 }
@@ -106,6 +115,9 @@ func writeGrantRefusal(p string) string {
 	}
 	if st := sandbox.Canon(statedir.Home()); p == st || strings.HasPrefix(p, st+"/") {
 		return "memcode's own state (it holds approvals and credentials)"
+	}
+	if sandbox.CredentialPath(sandbox.PolicyFor(false, "/"), p) {
+		return "a stored credential"
 	}
 	return ""
 }
