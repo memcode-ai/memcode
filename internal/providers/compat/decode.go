@@ -291,6 +291,19 @@ func streamErr(body ErrorBody) error {
 		return wire.ErrAccountLocked
 	case wire.CodeByokKeyFailed:
 		return wire.ErrByokKeyFailed
+	case codeUpstreamInvalid, codeModelCapability:
+		// The gateway's terminal request-shape verdict (an upstream 4xx such as
+		// "project does not have access to model"). Sent mid-stream it used to
+		// become a bare error the recovery loop read as transport trouble and
+		// retried twice; as a typed 400 it stops at once, like the HTTP path.
+		return &provcore.HTTPError{Backend: "compat", Status: http.StatusBadRequest, Typed: true,
+			Body: body.Message, Msg: "memcode api: " + body.Message}
 	}
 	return fmt.Errorf("memcode api: %s", body.Message)
 }
+
+// The gateway's terminal error codes (gateway-cloud server/compat.go).
+const (
+	codeUpstreamInvalid = "upstream_request_invalid"
+	codeModelCapability = "model_capability"
+)

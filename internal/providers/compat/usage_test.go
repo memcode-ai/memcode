@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -47,5 +48,15 @@ func TestEncodeSessionSystemOrder(t *testing.T) {
 	}
 	if len(got) != 3 || got[0] != `"S"` || got[1] != `"SESS"` || got[2] != `"V"` {
 		t.Fatalf("system messages = %v", got)
+	}
+}
+
+// A terminal gateway verdict sent mid-stream is a terminal 4xx, not a bare
+// error the recovery loop retries (a 403 "no access to model" was retried
+// twice in the live benchmark).
+func TestStreamErrUpstreamInvalidIsTerminal(t *testing.T) {
+	err := streamErr(ErrorBody{Message: "openai 403: no access to model", Code: "upstream_request_invalid"})
+	if code, _, ok := provcore.APIErrorInfo(err); !ok || code != 400 {
+		t.Fatalf("APIErrorInfo = %d %v, want a typed 400", code, ok)
 	}
 }
