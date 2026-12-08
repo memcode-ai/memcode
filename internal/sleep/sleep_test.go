@@ -175,10 +175,12 @@ func TestControllerPowerModesAndDynamicBatteryTransitions(t *testing.T) {
 		t.Fatalf("plugging into AC mid-task should acquire assertion: active=%v acquires=%d", ctrl.Active(), fake.AcquireCount())
 	}
 
-	// Unplugging back to battery mid-task automatically releases.
+	// Unplugging back to battery mid-task automatically releases. The poller
+	// clears the hold under the lock and calls Release just after unlocking, so
+	// wait for the release itself, not only for Active to drop.
 	power.Store(int32(PowerBattery))
 	deadline = time.Now().Add(500 * time.Millisecond)
-	for ctrl.Active() && time.Now().Before(deadline) {
+	for (ctrl.Active() || fake.ReleaseCount() < 1) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	if ctrl.Active() || fake.ReleaseCount() != 1 {
