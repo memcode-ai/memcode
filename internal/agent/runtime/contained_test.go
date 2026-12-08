@@ -256,3 +256,46 @@ func TestReadOnlyContainedIsDeterministic(t *testing.T) {
 		t.Fatalf("Read Only runs under ReadOnly containment, got %v", pol.Mode)
 	}
 }
+
+// Each decision names its layer; /context --detail tallies them; the note
+// carries the command head, never its arguments.
+func TestPermissionDecisionLayers(t *testing.T) {
+	s, _, _ := containedSession(t, permissions.ModeAuto)
+	s.sessionID = "sess_perm"
+	ctx := context.Background()
+	gateAs(s, withContained(ctx, true), "python3 gen.py --token SECRETVALUE")
+	gateAs(s, ctx, "git push origin main") // judge (answers ask → blocked)
+	s.approvals = []permissions.Approval{{Pattern: "make *"}}
+	gateAs(s, ctx, "make build")
+	line := s.perms.line()
+	for _, want := range []string{"0 prompts", "1 judge calls", "1 refused", "rule 1", "sandboxed 1"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("permissions line missing %q: %s", want, line)
+		}
+	}
+	evs, err := s.store.ListEvents(ctx, store.EventFilter{Kinds: []string{"note"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var layers []string
+	for _, ev := range evs {
+		p := string(ev.Payload)
+		if !strings.Contains(p, "permission_decision") {
+			continue
+		}
+		if strings.Contains(p, "SECRETVALUE") || strings.Contains(p, "gen.py") {
+			t.Fatalf("decision note leaked arguments: %s", p)
+		}
+		for _, l := range []string{`"layer":"sandboxed"`, `"layer":"judge"`, `"layer":"rule"`} {
+			if strings.Contains(p, l) {
+				layers = append(layers, l)
+			}
+		}
+	}
+	if len(layers) != 3 {
+		t.Fatalf("decision notes = %v", layers)
+	}
+	if !strings.Contains(s.ContextReport(ctx, false, true), "permissions: ") {
+		t.Fatal("/context --detail must show the permissions line")
+	}
+}

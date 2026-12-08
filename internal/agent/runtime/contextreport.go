@@ -161,6 +161,7 @@ func (s *Session) ContextReport(ctx context.Context, components, detail bool) st
 		compactions, spilled, thousands(spilledBytes))
 
 	if detail {
+		b.WriteString("\n" + s.perms.line())
 		b.WriteString(s.usageDetail(20))
 	}
 	return strings.TrimRight(b.String(), "\n")

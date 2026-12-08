@@ -142,3 +142,29 @@ func TestCompositionSplitsProseToolsAndReasoning(t *testing.T) {
 		t.Fatalf("composition = %v", c)
 	}
 }
+
+// The authorization judge is its own line (purpose authorize, or a classify
+// record whose mode is authorize), and prompts are counted by cause.
+func TestJudgeAndPromptCauses(t *testing.T) {
+	dir := t.TempDir()
+	usage := `{"ts":"2026-12-08T00:00:00Z","purpose":"authorize","mode":"authorize","input":300,"output":20,"latency_ms":900,"status":"ok"}
+{"ts":"2026-12-08T00:00:01Z","purpose":"classify","mode":"authorize","input":200,"output":10,"latency_ms":700,"status":"ok"}
+{"ts":"2026-12-08T00:00:02Z","purpose":"classify","mode":"turn_intent","input":100,"output":5,"latency_ms":300,"status":"ok"}
+`
+	evs := `{"ts":"2026-12-08T00:00:00Z","kind":"approval","text":"git push origin main","decision":"approved"}
+{"ts":"2026-12-08T00:00:01Z","kind":"approval","text":"rm -rf /tmp/x","decision":"denied"}
+{"ts":"2026-12-08T00:00:02Z","kind":"approval","text":"go build ./...","decision":"approved"}
+`
+	os.WriteFile(filepath.Join(dir, "usage.jsonl"), []byte(usage), 0o644)
+	os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(evs), 0o644)
+	r, err := Analyze(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.JudgeCalls != 2 || r.JudgeTokens != 530 || r.JudgeLatencyMS != 1600 {
+		t.Errorf("judge calls %d tokens %d latency %d", r.JudgeCalls, r.JudgeTokens, r.JudgeLatencyMS)
+	}
+	if r.Prompts != 3 || r.PromptCauses["vcsRemote"] != 1 || r.PromptCauses["catastrophic"] != 1 || r.PromptCauses["medium"] != 1 {
+		t.Errorf("prompts %d causes %v", r.Prompts, r.PromptCauses)
+	}
+}

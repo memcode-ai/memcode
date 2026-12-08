@@ -169,6 +169,9 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 		GrantID    int    `json:"grant_id"`
 		RevokeIDs  []int  `json:"revoke_ids"`
 	}
+	if d := decisionFrom(ctx); d != nil {
+		d.Judge = true
+	}
 	if s.classifyToolCall(ctx, "authorize", recordAuthorizationTool, payload, shellJudgeTimeout, &v) != nil {
 		return "", "" // no-op — the deterministic gate stands unchanged
 	}
@@ -196,6 +199,9 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 		g, ok := s.auth.grantActive(v.GrantID)
 		if !ok {
 			return "ask", "the cited earlier authorization is not active"
+		}
+		if d := decisionFrom(ctx); d != nil {
+			d.Grant = g.ID
 		}
 		s.allowNote(fmt.Sprintf("authorized earlier: %q", clip(g.Quote, 60)))
 	case strings.TrimSpace(v.GrantQuote) != "":

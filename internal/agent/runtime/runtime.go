@@ -197,6 +197,7 @@ type Session struct {
 	extraSkillRoots   []string             // caller-supplied extra skill roots (a gateway agent's skills dir); empty for the CLI/Desktop
 	taskAttachments   []input.Attachment   // caller-resolved attachments for the next submitted turn (gateway channel media); consumed by Submit
 	writes            writeGrants          // session-scoped allow_write grants (writegrant.go)
+	perms             permStats            // permission decisions this session (permdecision.go)
 	editsAllowed      bool                 // user said "don't ask again for edits" this session (scoped: edits only, not commands; never catastrophic)
 
 	lastCompactSummary string // most recent in-session compaction summary (the warm layer)
@@ -855,19 +856,35 @@ func (s *Session) flushAllowNote() {
 // the command to actually run (the user may substitute a safer one), and a deny
 // reason for the model when refused.
 func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catastrophic bool, command, cwd string) (bool, string, string) {
+	d := &permDecision{Risk: risk.String(), Catastrophic: catastrophic, Head: permissions.RiskHead(command),
+		Outside: outsideSandboxFrom(ctx), Contained: containedFrom(ctx)}
+	for _, c := range permissions.Analyze(command).Caps {
+		d.Caps = append(d.Caps, string(c))
+	}
+	ok, run, reason := s.gateCommandInner(withDecision(ctx, d), risk, catastrophic, command, cwd)
+	d.Allowed = ok
+	s.recordDecision(ctx, d)
+	return ok, run, reason
+}
+
+func (s *Session) gateCommandInner(ctx context.Context, risk permissions.Risk, catastrophic bool, command, cwd string) (bool, string, string) {
+	pd := decisionFrom(ctx)
 	// CAPABILITY CEILING, checked before anything that could loosen it — before
 	// remembered approvals, before the recoverability downgrade, before the
 	// authorization judge. A denied command is not a risk judgement to be argued
 	// with; it is a power this run does not have. Nothing below may reverse it.
 	if matched, denied := permissions.DeniedBy(command, s.denyCommands); denied {
+		pd.Layer, pd.Rule = "deny", matched
 		return false, command, "this run's capabilities do not include: " + matched
 	}
 	mr := s.matchRules(ctx, command, cwd, catastrophic)
 	if mr.OK {
 		// Permission provenance, TERSE: one word of trust signal, not a policy essay.
 		s.allowNote("pre-approved")
+		pd.Layer, pd.Rule = "rule", mr.Rule.Pattern
 		return true, command, ""
 	}
+	pd.NoRule = orEmpty(mr.Reason, "no rule covers "+orEmpty(mr.Head, "the command"))
 	// RECOVERABILITY downgrade: a destructive op whose blast radius is confined to THIS git repo is
 	// recoverable (git restores it), so gate it like the edit tool — Medium — not as an always-confirm
 	// catastrophe. This fixes the inconsistency the user hit: edit_file deletes/overwrites a file at
@@ -880,6 +897,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		if s.effectiveMode() != permissions.ModeAsk {
 			// auto / allow-all / plan-apply: runs unprompted, like an edit
 			s.allowNote("auto-allowed")
+			pd.Layer = "recoverable"
 			return true, command, ""
 		}
 		// ask mode still prompts (ask prompts for any write) — but it's Medium now, so the
@@ -897,6 +915,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 			if risk >= permissions.Medium {
 				s.allowNote("sandboxed")
 			}
+			pd.Layer = "sandboxed"
 			return true, command, ""
 		}
 	}
@@ -927,8 +946,10 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		switch d, why := s.authorizeCommand(ctx, command, s.auth.request(s.lastUserText), cwd); d {
 		case "allow":
 			s.allowNote("auto-reviewed")
+			pd.Layer = "judge"
 			return true, command, ""
 		case "ask", "block":
+			pd.Layer = "judge"
 			return false, "", "auto mode blocked this (" + orEmpty(why, "it goes beyond what the user asked for") +
 				"). Don't retry it as-is: take a different approach, or tell the user it needs their explicit go-ahead."
 		}
@@ -940,6 +961,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		risk >= permissions.Medium && interactive {
 		switch d, why := s.authorizeCommand(ctx, command, s.auth.request(s.lastUserText), cwd); d {
 		case "block":
+			pd.Layer = "judge"
 			return false, "", "not authorized: " + orEmpty(why, "the user did not authorize this action")
 		case "ask":
 			base = permissions.NeedPrompt
@@ -955,6 +977,12 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		if allowReason != "" {
 			s.allowNote(allowReason)
 		}
+		if pd.Layer == "" {
+			pd.Layer = "mode"
+			if pd.Judge {
+				pd.Layer = "judge"
+			}
+		}
 		return true, command, ""
 	case permissions.NeedPrompt:
 		rule, subject := permissions.RuleFor(command, s.matchOptions(ctx, cwd))
@@ -964,6 +992,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 			Reason:        s.promptReason(ctx, command, catastrophic, mr),
 			RememberLabel: rememberLabel(rule, subject),
 		})
+		pd.Layer = "prompt"
 		if !d.Allow {
 			return false, "", orEmpty(d.Reason, "denied by user")
 		}
@@ -982,6 +1011,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		}
 		return true, run, ""
 	default:
+		pd.Layer = "mode"
 		return false, "", "blocked by permission policy"
 	}
 }

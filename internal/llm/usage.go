@@ -27,6 +27,7 @@ type UsageRecord struct {
 	Agent         string    `json:"agent_id,omitempty"`
 	ParentAgent   string    `json:"parent_agent_id,omitempty"`
 	Purpose       string    `json:"purpose"`
+	Mode          string    `json:"mode,omitempty"` // the side call's doctrine mode (authorize, classify, turn_intent, …)
 	Model         string    `json:"model,omitempty"`
 	Source        string    `json:"source,omitempty"` // credential source of the binding (claude-sub, codex, gateway, …)
 	Backend       string    `json:"backend,omitempty"`
@@ -68,6 +69,7 @@ func (l *Ledger) usageSink() func(UsageRecord) {
 // attemptMeta is the per-attempt context the Runner knows and the response doesn't.
 type attemptMeta struct {
 	purpose  Purpose
+	mode     string // wire.Request.Mode
 	reqModel string
 	attempt  int
 	start    time.Time
@@ -102,6 +104,7 @@ func (r *Runner) buildRecord(m attemptMeta, resp wire.Response, err error, usd f
 		Agent:       r.agentID,
 		ParentAgent: r.parentAgentID,
 		Purpose:     string(m.purpose),
+		Mode:        m.mode,
 		Model:       resp.Model,
 		Backend:     resp.Backend,
 		Input:       resp.InputTokens,

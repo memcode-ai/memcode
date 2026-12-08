@@ -30,6 +30,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/store"
@@ -43,34 +44,41 @@ const fixedOverheadTokens = 13000
 
 // Report is one session's analysis.
 type Report struct {
-	Session       string         `json:"session"`
-	Source        string         `json:"source"` // "usage.jsonl" (exact) | "reconstructed"
-	UserTurns     int            `json:"user_turns"`
-	Requests      int            `json:"requests"`
-	MainRequests  int            `json:"main_requests"`
-	ReqPerTurn    float64        `json:"requests_per_turn"`
-	AvgInput      int            `json:"avg_input_tokens"`
-	PeakInput     int            `json:"peak_input_tokens"`
-	CumInput      int            `json:"cumulative_input_tokens"`
-	CacheRead     int            `json:"cache_read_tokens"`
-	CacheWrite    int            `json:"cache_write_tokens"`
-	Uncached      int            `json:"uncached_input_tokens"`
-	Output        int            `json:"output_tokens"`
-	Reasoning     int            `json:"reasoning_tokens"`
-	Retries       int            `json:"retried_attempts"`
-	ByPurpose     map[string]int `json:"requests_by_purpose,omitempty"`
-	SideOverhead  int            `json:"classifier_judge_input_tokens"` // classify + predict + reflect input
-	InferenceMS   int64          `json:"inference_ms,omitempty"`
-	WallMS        int64          `json:"wall_ms,omitempty"`
-	ToolCalls     map[string]int `json:"tool_calls,omitempty"`
-	DupReads      int            `json:"duplicate_reads"` // re-reads of an unchanged file (transcript)
-	DupReadTop    []string       `json:"duplicate_read_top,omitempty"`
-	GatherRepeats int            `json:"gather_summary_repeats"` // from state.db gather_summary
-	TestReruns    int            `json:"test_reruns_without_edit"`
-	RepeatedFails int            `json:"repeated_identical_failures"`
-	ExploreCalls  int            `json:"explore_calls"`
-	ExploreInput  int            `json:"explore_input_tokens,omitempty"`
-	ParentReReads int            `json:"parent_rereads_after_explore"`
+	Session      string         `json:"session"`
+	Source       string         `json:"source"` // "usage.jsonl" (exact) | "reconstructed"
+	UserTurns    int            `json:"user_turns"`
+	Requests     int            `json:"requests"`
+	MainRequests int            `json:"main_requests"`
+	ReqPerTurn   float64        `json:"requests_per_turn"`
+	AvgInput     int            `json:"avg_input_tokens"`
+	PeakInput    int            `json:"peak_input_tokens"`
+	CumInput     int            `json:"cumulative_input_tokens"`
+	CacheRead    int            `json:"cache_read_tokens"`
+	CacheWrite   int            `json:"cache_write_tokens"`
+	Uncached     int            `json:"uncached_input_tokens"`
+	Output       int            `json:"output_tokens"`
+	Reasoning    int            `json:"reasoning_tokens"`
+	Retries      int            `json:"retried_attempts"`
+	ByPurpose    map[string]int `json:"requests_by_purpose,omitempty"`
+	SideOverhead int            `json:"classifier_judge_input_tokens"` // classify + authorize + predict + reflect input
+	// The shell authorization judge (purpose authorize; before it had its own
+	// purpose, classify records whose mode is authorize).
+	JudgeCalls     int            `json:"judge_calls"`
+	JudgeTokens    int            `json:"judge_tokens"`
+	JudgeLatencyMS int64          `json:"judge_latency_ms"`
+	Prompts        int            `json:"prompts"`
+	PromptCauses   map[string]int `json:"prompts_by_cause,omitempty"` // what made each prompted command need the user
+	InferenceMS    int64          `json:"inference_ms,omitempty"`
+	WallMS         int64          `json:"wall_ms,omitempty"`
+	ToolCalls      map[string]int `json:"tool_calls,omitempty"`
+	DupReads       int            `json:"duplicate_reads"` // re-reads of an unchanged file (transcript)
+	DupReadTop     []string       `json:"duplicate_read_top,omitempty"`
+	GatherRepeats  int            `json:"gather_summary_repeats"` // from state.db gather_summary
+	TestReruns     int            `json:"test_reruns_without_edit"`
+	RepeatedFails  int            `json:"repeated_identical_failures"`
+	ExploreCalls   int            `json:"explore_calls"`
+	ExploreInput   int            `json:"explore_input_tokens,omitempty"`
+	ParentReReads  int            `json:"parent_rereads_after_explore"`
 	// Composition is the saved transcript's bytes by kind: what a long session
 	// is actually made of (tool output vs prose vs reasoning state).
 	Composition map[string]int `json:"composition_bytes,omitempty"`
@@ -185,6 +193,7 @@ func Analyze(dir string, gather []store.Event) (Report, error) {
 		r.Notes = append(r.Notes, "messages.json is the post-compaction transcript: tool and read counts cover its latest segment")
 	}
 	r.WallMS = wallMS(filepath.Join(dir, "events.jsonl"))
+	r.Prompts, r.PromptCauses = promptCauses(filepath.Join(dir, "events.jsonl"))
 	for _, ev := range gather {
 		var p struct {
 			SessionID string         `json:"session_id"`
@@ -259,6 +268,44 @@ func wallMS(path string) int64 {
 	return last.Sub(first).Milliseconds()
 }
 
+// promptCauses counts the approval prompts in events.jsonl by what made the
+// prompted command need the user: an external effect (push, deploy, …), a
+// catastrophic command, or its risk class.
+func promptCauses(path string) (int, map[string]int) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, nil
+	}
+	defer f.Close()
+	causes := map[string]int{}
+	n := 0
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 8<<20)
+	for sc.Scan() {
+		var ev struct {
+			Kind string `json:"kind"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(sc.Bytes(), &ev) != nil || ev.Kind != "approval" {
+			continue
+		}
+		n++
+		v := permissions.Analyze(ev.Text)
+		switch ext := v.External(); {
+		case v.Catastrophic:
+			causes["catastrophic"]++
+		case len(ext) > 0:
+			causes[string(ext[0])]++
+		default:
+			causes[v.Risk.String()]++
+		}
+	}
+	if len(causes) == 0 {
+		causes = nil
+	}
+	return n, causes
+}
+
 // analyzeUsage fills the exact figures from per-request records.
 func analyzeUsage(r *Report, recs []llm.UsageRecord) {
 	var mainTotal, mainN int
@@ -276,8 +323,13 @@ func analyzeUsage(r *Report, recs []llm.UsageRecord) {
 		if u.Status == "retried" {
 			r.Retries++
 		}
+		if u.Purpose == string(llm.Authorize) || (u.Purpose == string(llm.Classify) && u.Mode == "authorize") {
+			r.JudgeCalls++
+			r.JudgeTokens += in + u.Output
+			r.JudgeLatencyMS += u.LatencyMS
+		}
 		switch u.Purpose {
-		case string(llm.Classify), string(llm.Predict), string(llm.Reflect):
+		case string(llm.Classify), string(llm.Authorize), string(llm.Predict), string(llm.Reflect):
 			r.SideOverhead += in
 		case string(llm.Explore):
 			r.ExploreInput += in
@@ -508,6 +560,7 @@ func Render(w io.Writer, r Report) {
 		fmt.Fprintf(w, "  cache: read %d (%.1f%%) · write %d · uncached %d · output %d (reasoning %d)\n",
 			r.CacheRead, hit, r.CacheWrite, r.Uncached, r.Output, r.Reasoning)
 		fmt.Fprintf(w, "  retried attempts %d · classifier/judge input %d · explore input %d\n", r.Retries, r.SideOverhead, r.ExploreInput)
+		fmt.Fprintf(w, "  authorization judge: %d calls · %d tokens · %s\n", r.JudgeCalls, r.JudgeTokens, time.Duration(r.JudgeLatencyMS)*time.Millisecond)
 		if r.WallMS > 0 {
 			fmt.Fprintf(w, "  time: inference %s of %s wall (%.0f%%; the rest is tools, approvals and idle)\n",
 				time.Duration(r.InferenceMS)*time.Millisecond, time.Duration(r.WallMS)*time.Millisecond,
@@ -519,6 +572,14 @@ func Render(w io.Writer, r Report) {
 		}
 		sort.Strings(ps)
 		fmt.Fprintf(w, "  by purpose: %s\n", strings.Join(ps, " · "))
+	}
+	if r.Prompts > 0 {
+		var cs []string
+		for c, n := range r.PromptCauses {
+			cs = append(cs, fmt.Sprintf("%s %d", c, n))
+		}
+		sort.Strings(cs)
+		fmt.Fprintf(w, "  permission prompts %d: %s\n", r.Prompts, strings.Join(cs, " · "))
 	}
 	fmt.Fprintf(w, "  duplicate reads %d (gather_summary repeats %d) · test re-runs without an edit %d · repeated identical failures %d\n",
 		r.DupReads, r.GatherRepeats, r.TestReruns, r.RepeatedFails)

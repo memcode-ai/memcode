@@ -33,6 +33,7 @@ const (
 	Explore    Purpose = "explore"    // read-only scout sub-agent
 	Agent      Purpose = "agent"      // first-class delegated sub-agent (agent tool: any tier, read-only or mutating)
 	Classify   Purpose = "classify"   // cheap routing/safety classifier
+	Authorize  Purpose = "authorize"  // the shell authorization judge (did the user authorize this command?)
 	Predict    Purpose = "predict"    // next-step prediction
 	Learn      Purpose = "learn"      // claim/knowledge extraction
 	Compact    Purpose = "compact"    // context compaction
@@ -633,7 +634,7 @@ func (r *Runner) Complete(ctx context.Context, p Purpose, req wire.Request) (wir
 		return wire.Response{}, err
 	}
 	if !active {
-		m := attemptMeta{purpose: p, reqModel: req.Model, attempt: 1, start: time.Now()}
+		m := attemptMeta{purpose: p, mode: req.Mode, reqModel: req.Model, attempt: 1, start: time.Now()}
 		resp, err := r.prov.Complete(ctx, req)
 		r.meter(m, resp, err)
 		return resp, err
@@ -684,7 +685,7 @@ func (r *Runner) Stream(ctx context.Context, p Purpose, req wire.Request, h wire
 	}
 	wrapped = firstDelta(wrapped, func() *attemptMeta { return cur })
 	if !active {
-		m := attemptMeta{purpose: p, reqModel: req.Model, attempt: 1, start: time.Now()}
+		m := attemptMeta{purpose: p, mode: req.Mode, reqModel: req.Model, attempt: 1, start: time.Now()}
 		cur = &m
 		resp, err := s.Stream(ctx, req, wrapped)
 		r.meter(m, resp, err)

@@ -131,7 +131,11 @@ func (s *Session) recordJudge(mode string, err error, timedOut bool) {
 func (s *Session) classifyToolCall(ctx context.Context, mode string, tool wire.ToolDef, prompt string, timeout time.Duration, out any) error {
 	nctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	resp, err := s.sideComplete(nctx, llm.Classify, wire.Request{
+	purpose := llm.Classify
+	if mode == "authorize" {
+		purpose = llm.Authorize // metered apart: the judge's share of tokens and latency is its own line
+	}
+	resp, err := s.sideComplete(nctx, purpose, wire.Request{
 		Mode:       mode,
 		Messages:   []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "text", Text: prompt}}}},
 		Tools:      []wire.ToolDef{tool},

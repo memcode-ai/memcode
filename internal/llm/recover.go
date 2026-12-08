@@ -180,7 +180,7 @@ func (r *Runner) runWithRecovery(ctx context.Context, p Purpose, req wire.Reques
 	emitted func() bool, call func(wire.Request, *attemptMeta) (wire.Response, error)) (wire.Response, error) {
 
 	for attempt := 0; ; attempt++ {
-		m := &attemptMeta{purpose: p, reqModel: req.Model, attempt: attempt + 1, start: time.Now()}
+		m := &attemptMeta{purpose: p, mode: req.Mode, reqModel: req.Model, attempt: attempt + 1, start: time.Now()}
 		resp, err := call(req, m)
 		if err == nil {
 			r.finalize(&resp, res)

@@ -506,7 +506,7 @@ func (s *Session) resolveTargetWindow(ctx context.Context, p llm.Purpose) (model
 	if s.runner != nil {
 		model, vendor, window = s.runner.TargetModelWindow(ctx, p)
 	}
-	if p != llm.Compact && p != llm.Classify && p != llm.Shrinkwrap {
+	if p != llm.Compact && p != llm.Classify && p != llm.Authorize && p != llm.Shrinkwrap {
 		if v.ctxWindow > 0 {
 			window = v.ctxWindow
 		} else if s.pin != "" && s.pinWindow > 0 && (model == "" || model == s.pin) {
@@ -572,7 +572,7 @@ func (s *Session) ProjectRequestUsage(ctx context.Context, p llm.Purpose, req wi
 	}
 
 	var projected int
-	isMainConv := p != llm.Compact && p != llm.Classify && p != llm.Shrinkwrap
+	isMainConv := p != llm.Compact && p != llm.Classify && p != llm.Authorize && p != llm.Shrinkwrap
 	if isMainConv && calibrated && rawMsgs >= v.anchorMsgRaw {
 		delta := rawReq - v.anchorRaw
 		if delta >= 0 {
