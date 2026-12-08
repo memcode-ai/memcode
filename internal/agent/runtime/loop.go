@@ -58,6 +58,38 @@ func todoSig(l todos.List) string {
 	return b.String()
 }
 
+// remainingWork classifies the unfinished todo items for the continuation
+// gates. Only ACTIONABLE work (pending, or active with nothing running in the
+// background for it) justifies driving the model on. Blocked items wait on the
+// user; active items while a background job runs wait on that job — its
+// completion is delivered as a wake-up turn, so the loop must go idle instead
+// of re-prompting a model that has nothing to do but poll.
+type remainingWork struct {
+	actionable int // pending, or active with no background job running
+	blocked    int // waiting on the user / an approval
+	waiting    int // active while a background job runs
+}
+
+func classifyRemaining(l todos.List, runningJobs int) remainingWork {
+	var r remainingWork
+	for _, it := range l {
+		switch it.Status {
+		case todos.StatusDone, todos.StatusSkipped:
+		case todos.StatusBlocked:
+			r.blocked++
+		case todos.StatusActive:
+			if runningJobs > 0 {
+				r.waiting++
+			} else {
+				r.actionable++
+			}
+		default:
+			r.actionable++
+		}
+	}
+	return r
+}
+
 // pendingTodos reports how many tracked todo items are not yet done/skipped — the signal
 // that an empty turn mid-task is a STALL, not completion.
 func pendingTodos(l todos.List) int {
@@ -316,7 +348,15 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 				// model that can't advance still terminates); real progress resets the bound.
 				if s.planCtl.IsApplying() {
 					cur := s.todosSnapshot() // todos are mutated cross-thread (DeferWhilePlanning)
-					if pending := pendingTodos(cur); pending > 0 {
+					rem := classifyRemaining(cur, s.RunningJobs())
+					if rem.actionable == 0 && rem.blocked+rem.waiting > 0 {
+						// Nothing the model can do now: the rest waits on the user or on
+						// background work that wakes the session when it finishes. Go idle.
+						s.printf("%s\n", metaStyle.Render(fmt.Sprintf(
+							"  ⓘ plan paused: %d step(s) awaiting you, %d awaiting background work", rem.blocked, rem.waiting)))
+						s.emit(ctx, events.KindNote, map[string]any{"note": "apply_paused", "blocked": rem.blocked, "waiting": rem.waiting})
+					}
+					if pending := rem.actionable; pending > 0 {
 						if sig := todoSig(cur); sig != s.turn.lastTodoSig {
 							s.turn.lastTodoSig, s.turn.applyConts = sig, 0
 						}
@@ -363,7 +403,7 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 					// (the model degraded, often after over-gathering — the SDK-migration
 					// failure). Nudge it to resume the next pending step rather than silently
 					// completing with work unfinished. Bounded so a truly stuck turn still ends.
-					if pending := pendingTodos(s.todosSnapshot()); pending > 0 && s.turn.stallRounds < maxStallRounds {
+					if pending := classifyRemaining(s.todosSnapshot(), s.RunningJobs()).actionable; pending > 0 && s.turn.stallRounds < maxStallRounds {
 						s.turn.stallRounds++
 						s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ stalled with %d task(s) pending — resuming (round %d)", pending, s.turn.stallRounds)))
 						// resp.Blocks is EMPTY on the stall path (no text, no tools). Appending an
