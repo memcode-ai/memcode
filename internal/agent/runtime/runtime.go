@@ -985,12 +985,16 @@ func (s *Session) gateCommandInner(ctx context.Context, risk permissions.Risk, c
 		}
 		return true, command, ""
 	case permissions.NeedPrompt:
-		rule, subject := permissions.RuleFor(command, s.matchOptions(ctx, cwd))
+		rules, subjects := permissions.RulesFor(command, s.approvals, s.matchOptions(ctx, cwd))
+		label := ""
+		if len(rules) > 0 {
+			label = rememberLabels(rules, subjects)
+		}
 		d := s.askApproval(ctx, ApprovalRequest{
 			Title: command, Label: "Bash command", Detail: cwd,
 			Command: command, Cwd: cwd, Editable: true, Risk: risk.String(),
 			Reason:        s.promptReason(ctx, command, catastrophic, mr),
-			RememberLabel: rememberLabel(rule, subject),
+			RememberLabel: label,
 		})
 		pd.Layer = "prompt"
 		if !d.Allow {
@@ -1028,11 +1032,13 @@ func (s *Session) gateCommandInner(ctx context.Context, risk permissions.Risk, c
 // approve a future catastrophic compound.
 func (s *Session) rememberApproval(ctx context.Context, command, cwd string, trusted bool) {
 	opt := s.matchOptions(ctx, cwd)
-	rule, subject := permissions.RuleFor(command, opt)
-	rule.Trusted = trusted
-	if err := permissions.AppendRule(s.root, rule); err != nil {
-		s.printf("  ⚠ couldn't save approval: %v — you'll be asked again\n", err)
-		return
+	rules, subjects := permissions.RulesFor(command, s.approvals, opt)
+	for _, rule := range rules {
+		rule.Trusted = rule.Trusted || (trusted && len(rules) == 1)
+		if err := permissions.AppendRule(s.root, rule); err != nil {
+			s.printf("  ⚠ couldn't save approval: %v — you'll be asked again\n", err)
+			return
+		}
 	}
 	s.approvals = s.loadApprovals(ctx)
 	if r := s.matchRules(ctx, command, cwd, trusted); !r.OK {
@@ -1040,10 +1046,33 @@ func (s *Session) rememberApproval(ctx context.Context, command, cwd string, tru
 		if r.Reason != "" {
 			why = r.Reason
 		}
-		s.printf("  ⚠ saved %q, but it doesn't match this command (%s) — you'll be asked again\n", rule.Pattern, why)
+		s.printf("  ⚠ saved, but the rules don't match this command (%s) — you'll be asked again\n", why)
 		return
 	}
-	s.printf("  ✓ won't ask again for %s\n", rememberLabel(rule, subject))
+	if len(rules) == 0 {
+		return // already covered
+	}
+	s.printf("  ✓ won't ask again for %s\n", rememberLabels(rules, subjects))
+}
+
+// rememberLabels is rememberLabel for every rule a remember saves.
+func rememberLabels(rules []permissions.Approval, subjects []string) string {
+	if len(rules) == 1 {
+		return rememberLabel(rules[0], subjects[0])
+	}
+	q := make([]string, len(subjects))
+	for i, sub := range subjects {
+		q[i] = "`" + sub + "`"
+	}
+	digest := false
+	for _, r := range rules {
+		digest = digest || r.Digest != ""
+	}
+	l := strings.Join(q, ", ") + " (each with any arguments, this repo, saved"
+	if digest {
+		l += "; scripts outside the sandbox only while unchanged"
+	}
+	return l + ")"
 }
 
 // rememberLabel spells out what a remembered rule covers and for how long.
@@ -1078,7 +1107,11 @@ func (s *Session) matchOptions(ctx context.Context, cwd string) permissions.Matc
 // matchRules checks the remembered rules (catastrophic → trusted rules only).
 func (s *Session) matchRules(ctx context.Context, command, cwd string, catastrophic bool) permissions.MatchResult {
 	rules := s.approvals
-	if catastrophic {
+	// MatchCompound already demands a trusted rule for each catastrophic PART
+	// (so the untrusted mkdir/cp rules saved beside a trusted rm still count).
+	// Only when the gate calls the command catastrophic and no part explains
+	// it (a fork bomb) is the whole match restricted to trusted rules.
+	if catastrophic && !permissions.Analyze(command).Catastrophic {
 		rules = nil
 		for _, a := range s.approvals {
 			if a.Trusted {

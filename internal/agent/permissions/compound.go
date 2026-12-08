@@ -317,11 +317,75 @@ func ruleSubject(pattern string) string {
 	return ""
 }
 
-// RuleFor derives the "don't ask again" rule for the part that drove the
-// prompt: "<canonical exe> *", or for an outside-sandbox run of a file the
-// agent can rewrite, the same keyed on that file with its digest
-// ("<interpreter> <script> *" for a script). subject names what the rule
-// covers, for the confirmation line.
+// RulesFor derives the "don't ask again" rules for a command: one per part
+// that needs a rule (every non-Safe part, the same set MatchCompound checks)
+// and isn't already covered by approvals — so the saved rules cover the whole
+// command that was approved, not just its riskiest part. Each is "<canonical
+// exe> *"; for an outside-sandbox run of a file the agent can rewrite, keyed
+// on that file and bound to its digest ("<interpreter> <script> *" for a
+// script). A catastrophic part's rule is trusted. subjects name what the rules
+// cover, for the confirmation line. A part with a computed head gets no rule.
+func RulesFor(command string, approvals []Approval, opt MatchOptions) (rules []Approval, subjects []string) {
+	command = strings.TrimSpace(command)
+	ps, ok := parts(command, opt.Dir)
+	if !ok || len(ps) == 0 {
+		return []Approval{{Pattern: command}}, []string{command}
+	}
+	need := ps[:0:0]
+	for _, p := range ps {
+		if p.risk > Safe || p.cat {
+			need = append(need, p)
+		}
+	}
+	if len(need) == 0 {
+		f, _ := parse(command)
+		need = ps[:1]
+		if _, off, found := riskAnchor(f); found {
+			for _, q := range ps {
+				if q.off == off {
+					need = []part{q}
+					break
+				}
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, p := range need {
+		if p.opaque {
+			continue
+		}
+		if _, ok, _ := coverPart(approvals, p, opt, 0); ok {
+			continue
+		}
+		rule, subject := ruleForPart(p, opt)
+		rule.Trusted = p.cat
+		if seen[rule.Pattern] {
+			continue
+		}
+		seen[rule.Pattern] = true
+		rules = append(rules, rule)
+		subjects = append(subjects, subject)
+	}
+	return rules, subjects
+}
+
+func ruleForPart(p part, opt MatchOptions) (Approval, string) {
+	rule := Approval{Pattern: p.exe + " *"}
+	subject := p.exe
+	if opt.Outside && p.subject != "" && opt.AgentWritable != nil && opt.AgentWritable(p.subject) {
+		if d, err := FileDigest(p.subject); err == nil {
+			rule.Digest = d
+			if p.subject != p.exe {
+				rule.Pattern = p.exe + " " + p.subject + " *"
+				subject = p.exe + " " + p.subject
+			}
+		}
+	}
+	return rule, subject
+}
+
+// RuleFor is the single rule for the part that drove the prompt (the
+// highest-risk one): what a one-binary card label names.
 func RuleFor(command string, opt MatchOptions) (rule Approval, subject string) {
 	command = strings.TrimSpace(command)
 	ps, ok := parts(command, opt.Dir)
@@ -339,16 +403,5 @@ func RuleFor(command string, opt MatchOptions) (rule Approval, subject string) {
 			}
 		}
 	}
-	rule = Approval{Pattern: p.exe + " *"}
-	subject = p.exe
-	if opt.Outside && p.subject != "" && opt.AgentWritable != nil && opt.AgentWritable(p.subject) {
-		if d, err := FileDigest(p.subject); err == nil {
-			rule.Digest = d
-			if p.subject != p.exe {
-				rule.Pattern = p.exe + " " + p.subject + " *"
-				subject = p.exe + " " + p.subject
-			}
-		}
-	}
-	return rule, subject
+	return ruleForPart(p, opt)
 }
