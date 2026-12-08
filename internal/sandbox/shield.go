@@ -9,8 +9,8 @@ import (
 	"github.com/memcode-ai/memcode/internal/statedir"
 )
 
-// Shield is the part of the sandbox that is on for every agent command, not
-// only in opt-in containment. It is an OS-enforced boundary (Seatbelt on
+// Shield is the part of the sandbox that is on for every agent command,
+// including helpers that run without write containment (ShieldOnly). It is an OS-enforced boundary (Seatbelt on
 // macOS, bubblewrap on Linux), unlike the output redaction and command
 // classification layered above it, and it protects two things a prompt
 // injection must never reach through a shell:
@@ -35,6 +35,11 @@ type Shield struct {
 	NoAccessFile []string // single files neither readable nor writable
 	Writable     []string // under StateHome, still writable
 	Readable     []string // under StateHome/projects, still readable (and writable)
+	// StateRead is this project's own history, readable but never writable:
+	// its transcripts, state.db and usage trail (inspecting the session's own
+	// data must not need an outside-sandbox run). Directories and files.
+	StateRead     []string
+	StateReadFile []string
 }
 
 // ShieldFor builds the shield for a session rooted at root.
@@ -58,6 +63,16 @@ func ShieldFor(root string) *Shield {
 	sh.Readable = []string{
 		filepath.Join(sh.ProjectState, "codeexec"),
 		filepath.Join(sh.ProjectState, "skills"),
+	}
+	sh.StateRead = []string{
+		filepath.Join(sh.ProjectState, "sessions"),
+		filepath.Join(sh.ProjectState, "history"),
+	}
+	sh.StateReadFile = []string{
+		filepath.Join(sh.ProjectState, "state.db"),
+		filepath.Join(sh.ProjectState, "state.db-wal"),
+		filepath.Join(sh.ProjectState, "state.db-shm"),
+		filepath.Join(sh.ProjectState, "usage.jsonl"),
 	}
 	return sh
 }
@@ -98,7 +113,9 @@ func (sh *Shield) seatbelt(mode Mode) string {
 	rule("deny", "file-read* file-write*", "subpath", sh.NoAccess...)
 	rule("deny", "file-read* file-write*", "literal", sh.NoAccessFile...)
 	rule("allow", "file-read*", "subpath", sh.Readable...)
-	if mode == Off {
+	rule("allow", "file-read*", "subpath", sh.StateRead...)
+	rule("allow", "file-read*", "literal", sh.StateReadFile...)
+	if mode != ReadOnly {
 		rule("allow", "file-write*", "subpath", sh.Writable...)
 		rule("allow", "file-write*", "subpath", sh.Readable...)
 	}
@@ -134,7 +151,7 @@ func (sh *Shield) bwrap(mode Mode) []string {
 		}
 	}
 	bind := "--ro-bind"
-	if mode == Off {
+	if mode != ReadOnly {
 		bind = "--bind"
 	}
 	for _, d := range sh.Readable {
@@ -142,7 +159,12 @@ func (sh *Shield) bwrap(mode Mode) []string {
 			args = append(args, bind, shq(d), shq(d))
 		}
 	}
-	if mode == Off {
+	for _, d := range append(append([]string{}, sh.StateRead...), sh.StateReadFile...) {
+		if exists(d) {
+			args = append(args, "--ro-bind", shq(d), shq(d))
+		}
+	}
+	if mode != ReadOnly {
 		for _, d := range sh.Writable {
 			if isDir(d) {
 				args = append(args, "--bind", shq(d), shq(d))

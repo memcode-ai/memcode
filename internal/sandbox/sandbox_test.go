@@ -15,8 +15,8 @@ func TestPolicyFor(t *testing.T) {
 	if p := PolicyFor(true, "/r"); p.Mode != ReadOnly {
 		t.Fatalf("read-only session must default to ReadOnly, got %v", p.Mode)
 	}
-	if p := PolicyFor(false, "/r"); p.Mode != Off {
-		t.Fatalf("normal session must default to Off, got %v", p.Mode)
+	if p := PolicyFor(false, "/r"); p.Mode != Workspace || p.Root != "/r" || p.Shield == nil {
+		t.Fatalf("normal session must default to Workspace containment with the shield, got %+v", p)
 	}
 	t.Setenv(EnvVar, "1")
 	if p := PolicyFor(false, "/r"); p.Mode != Workspace || p.Root != "/r" {

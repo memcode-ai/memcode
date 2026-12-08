@@ -8,8 +8,10 @@
 //	ReadOnly   — read-only sessions (plan/scout shells): the filesystem is
 //	             readable but only tmp + tool caches are writable. Always on
 //	             for read-only sessions when the platform supports it.
-//	Workspace  — writes confined to the repo root + tmp + tool caches.
-//	             Opt-in for normal sessions via MEMCODE_SANDBOX=1.
+//	Workspace  — the default for every bash call: writes confined to the
+//	             workspace (root + its repos' git dirs), tmp, caches and
+//	             toolchain stores (workspace.go), plus capability grants.
+//	             Network stays available.
 //
 // Backends: macOS sandbox-exec (Seatbelt), Linux bubblewrap (bwrap) when
 // installed. No backend → commands run unwrapped, exactly as before (fail
@@ -64,32 +66,49 @@ type Policy struct {
 	// network, generated code loses its exfiltration channel and can gate at
 	// Medium instead of Dangerous. Bash keeps network (builds/tests need it).
 	DenyNetwork bool
+	// AllowWrite are extra writable trees granted for this command (the bash
+	// tool's allow_write capability). Workspace mode only; the command stays
+	// sandboxed.
+	AllowWrite []string
 	// Shield keeps memcode's own credentials and authority out of the command's
 	// reach, in every mode including Off: see shield.go. Set by PolicyFor unless
 	// sandboxing is force-disabled.
 	Shield *Shield
 }
 
-// EnvVar toggles sandboxing for NORMAL sessions: "1"/"true"/"workspace" wraps
-// every bash call in Workspace mode; "0"/"off" force-disables all wrapping
-// (including the read-only default) as the escape hatch.
+// EnvVar controls sandboxing: "0"/"off"/"false" force-disables all wrapping
+// (containment and shield) as the escape hatch. Anything else — unset, "1",
+// "workspace" — keeps the default: Workspace containment for normal sessions,
+// ReadOnly for read-only ones.
 const EnvVar = "MEMCODE_SANDBOX"
 
-// PolicyFor decides the policy for a bash call: read-only sessions always get
-// ReadOnly containment; normal sessions get Workspace only when opted in.
-func PolicyFor(readOnly bool, root string) Policy {
+// Disabled reports whether the user force-disabled the sandbox.
+func Disabled() bool {
 	switch strings.ToLower(os.Getenv(EnvVar)) {
 	case "0", "off", "false":
+		return true
+	}
+	return false
+}
+
+// PolicyFor decides the policy for a bash call: read-only sessions get
+// ReadOnly containment, normal sessions Workspace containment; both carry the
+// shield.
+func PolicyFor(readOnly bool, root string) Policy {
+	if Disabled() {
 		return Policy{Mode: Off}
-	case "1", "true", "workspace":
-		if !readOnly {
-			return Policy{Mode: Workspace, Root: root, Shield: ShieldFor(root)}
-		}
 	}
 	if readOnly {
 		return Policy{Mode: ReadOnly, Root: root, Shield: ShieldFor(root)}
 	}
-	return Policy{Mode: Off, Root: root, Shield: ShieldFor(root)}
+	return Policy{Mode: Workspace, Root: root, Shield: ShieldFor(root)}
+}
+
+// Contains reports whether a command run under p is actually contained by
+// the OS on this host: a writing policy, wrapping available, not nested.
+// This is what Auto mode's "contained = allowed" rests on.
+func Contains(p Policy) bool {
+	return (p.Mode == Workspace || p.Mode == ReadOnly) && Supported(p) && Blocked(p) == nil
 }
 
 // seatbeltBin is the absolute path, never PATH-resolved.
@@ -144,37 +163,34 @@ func Wrap(command string, p Policy) (string, bool) {
 		if _, err := os.Stat(seatbeltBin); err != nil {
 			return command, false
 		}
-		return MarkerEnv + "=seatbelt " + seatbeltBin + " -p " + shq(seatbeltProfile(p)) + " /bin/sh -c " + shq(command), true
+		return MarkerEnv + "=seatbelt " + tmpEnv(p) + seatbeltBin + " -p " + shq(seatbeltProfile(p)) + " /bin/sh -c " + shq(command), true
 	case "linux":
 		bwrap, err := exec.LookPath("bwrap")
 		if err != nil || !bwrapWorks() {
 			return command, false
 		}
-		return MarkerEnv + "=bwrap " + bwrapLine(bwrap, command, p), true
+		return MarkerEnv + "=bwrap " + tmpEnv(p) + bwrapLine(bwrap, command, p), true
 	default:
 		return command, false
 	}
 }
 
-// writableExtras are always-writable trees beyond the policy root: temp dirs
-// and user tool caches (go build, npm, …) — cache writes can't hurt the repo,
-// and denying them breaks ordinary read commands like `go list`.
-func writableExtras() []string {
-	paths := []string{"/tmp", "/private/tmp", "/dev"}
-	if runtime.GOOS == "darwin" {
-		paths = append(paths, "/private/var/folders") // macOS per-user TMPDIR lives here
+// tmpEnv points a contained command's TMPDIR at the canonical per-user temp
+// dir, so tools write where the policy allows (macOS reports /var/folders,
+// the kernel checks /private/var/folders).
+func tmpEnv(p Policy) string {
+	if p.Mode == Off || p.StrictScratchpad {
+		return ""
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, filepath.Join(home, ".cache"))
-		if runtime.GOOS == "darwin" {
-			paths = append(paths, filepath.Join(home, "Library", "Caches"))
-		}
+	if t := TempDir(); t != "" {
+		return "TMPDIR=" + shq(t+"/") + " "
 	}
-	return paths
+	return ""
 }
 
 // seatbeltProfile builds the macOS sandbox profile: allow everything, then
-// deny writes, then re-allow the writable set.
+// deny writes, then re-allow the writable set, then the shield, then the
+// protected paths inside the writable set (last rule wins).
 func seatbeltProfile(p Policy) string {
 	var allow []string
 	if p.StrictScratchpad {
@@ -187,15 +203,8 @@ func seatbeltProfile(p Policy) string {
 			allow = append(allow, fmt.Sprintf("(subpath %q)", sp))
 		}
 	} else {
-		for _, path := range writableExtras() {
+		for _, path := range WritableRoots(p) {
 			allow = append(allow, fmt.Sprintf("(subpath %q)", path))
-		}
-		if p.Mode == Workspace && p.Root != "" {
-			root := p.Root
-			if resolved, err := filepath.EvalSymlinks(root); err == nil {
-				root = resolved
-			}
-			allow = append(allow, fmt.Sprintf("(subpath %q)", root))
 		}
 	}
 	profile := "(version 1)\n(allow default)"
@@ -207,6 +216,14 @@ func seatbeltProfile(p Policy) string {
 		}
 	}
 	profile += p.Shield.seatbelt(p.Mode)
+	if dirs, files := ProtectedPaths(p); len(dirs)+len(files) > 0 {
+		for _, d := range dirs {
+			profile += fmt.Sprintf("\n(deny file-write* (subpath %q))", d)
+		}
+		for _, f := range files {
+			profile += fmt.Sprintf("\n(deny file-write* (literal %q))", f)
+		}
+	}
 	if p.DenyNetwork || p.StrictScratchpad {
 		// Last rule wins in SBPL: this overrides the (allow default) for every
 		// network operation. Inherited pipes are unaffected (they're fds, not
@@ -242,19 +259,19 @@ func bwrapLine(bwrap, command string, p Policy) string {
 			bindIfExists(sp)
 		}
 	} else {
-		bindIfExists("/tmp")
-		if home, err := os.UserHomeDir(); err == nil {
-			bindIfExists(filepath.Join(home, ".cache"))
-		}
-		if p.Mode == Workspace && p.Root != "" {
-			root := p.Root
-			if resolved, err := filepath.EvalSymlinks(root); err == nil {
-				root = resolved
+		for _, path := range WritableRoots(p) {
+			if path != "/dev" {
+				bindIfExists(path)
 			}
-			bindIfExists(root)
 		}
 	}
 	args = append(args, p.Shield.bwrap(p.Mode)...)
+	dirs, files := ProtectedPaths(p)
+	for _, d := range append(dirs, files...) {
+		if _, err := os.Stat(d); err == nil {
+			args = append(args, "--ro-bind", shq(d), shq(d))
+		}
+	}
 	args = append(args, "/bin/sh", "-c", shq(command))
 	return strings.Join(args, " ")
 }

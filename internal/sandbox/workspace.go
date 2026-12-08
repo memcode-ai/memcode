@@ -1,0 +1,338 @@
+package sandbox
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// workspace.go — what "contained" means for an ordinary bash call: the set of
+// trees a Workspace-mode command may write, and the paths inside them it may
+// not. Everything here is canonical (symlinks resolved), because the kernel
+// checks resolved paths: /tmp is /private/tmp on macOS, and a workspace
+// symlink that points outside must not drag its target into the writable set.
+//
+// Writable:
+//   - the policy root, plus the git common dir of every repo under it (a linked
+//     worktree's objects and refs live in its main repo's .git);
+//   - /tmp and the user's $TMPDIR (the wrapped command's TMPDIR is set to it);
+//   - the OS user cache dir (and ~/.cache, the XDG default many CLIs use on
+//     macOS too);
+//   - stores the workspace's own toolchains REPORT (go env GOMODCACHE, npm
+//     config get cache, …), detected by marker file — no hardcoded list of
+//     home-directory paths;
+//   - capability grants (Policy.AllowWrite).
+//
+// Protected inside those: .git/hooks and .git/config (a hook or a config
+// alias is code that runs later, outside any sandbox) and the root's shell
+// startup files.
+
+// probeTimeout bounds each toolchain/git query.
+const probeTimeout = 2 * time.Second
+
+// canon resolves symlinks on the longest existing prefix (see real).
+func canon(p string) string {
+	if p == "" {
+		return ""
+	}
+	if !filepath.IsAbs(p) {
+		if a, err := filepath.Abs(p); err == nil {
+			p = a
+		}
+	}
+	return real(p)
+}
+
+// TempDir is the per-user temp dir a contained command uses, canonical
+// (on macOS /private/var/folders/…/T). Empty when $TMPDIR is unset or /tmp.
+func TempDir() string {
+	t := strings.TrimSpace(os.Getenv("TMPDIR"))
+	if t == "" {
+		return ""
+	}
+	c := canon(t)
+	if c == "/tmp" || c == "/private/tmp" {
+		return ""
+	}
+	return c
+}
+
+// baseWritable is the temp + cache set, independent of the workspace.
+func baseWritable() []string {
+	paths := []string{"/tmp", "/private/tmp", "/dev"}
+	if t := TempDir(); t != "" {
+		paths = append(paths, t)
+	}
+	if c, err := os.UserCacheDir(); err == nil {
+		paths = append(paths, canon(c))
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, canon(filepath.Join(home, ".cache")))
+	}
+	return paths
+}
+
+// WritableRoots is every tree a command under p may write, canonical and
+// de-duplicated. ReadOnly gets only temp + caches; Off (no containment) and
+// StrictScratchpad policies return nil.
+func WritableRoots(p Policy) []string {
+	if p.StrictScratchpad || p.Mode == Off {
+		return nil
+	}
+	paths := baseWritable()
+	if p.Mode == Workspace {
+		if p.Root != "" {
+			repos := reposUnder(p.Root)
+			paths = append(paths, canon(p.Root))
+			for _, r := range repos {
+				if d := gitCommonDir(r); d != "" {
+					paths = append(paths, d)
+				}
+			}
+			paths = append(paths, toolchainStores(p.Root, repos)...)
+		}
+		for _, w := range p.AllowWrite {
+			paths = append(paths, canon(w))
+		}
+	}
+	return dedupe(paths)
+}
+
+// Writable reports whether path falls inside a writable root of p.
+func Writable(p Policy, path string) bool {
+	c := canon(path)
+	for _, r := range WritableRoots(p) {
+		if within(c, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// within reports whether p is root or under it.
+func within(p, root string) bool {
+	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/")
+}
+
+// ProtectedPaths are write-denied even inside the writable roots: each repo's
+// hooks dir and config (in its common dir and in a worktree's own .git dir),
+// and the root's shell startup files.
+func ProtectedPaths(p Policy) (dirs, files []string) {
+	if p.Mode != Workspace || p.Root == "" {
+		return nil, nil
+	}
+	root := canon(p.Root)
+	for _, r := range reposUnder(p.Root) {
+		for _, g := range []string{gitCommonDir(r), canon(filepath.Join(r, ".git"))} {
+			if g == "" {
+				continue
+			}
+			if st, err := os.Stat(g); err != nil || !st.IsDir() {
+				continue // a worktree's .git is a FILE: its hooks/config are the common dir's
+			}
+			dirs = append(dirs, filepath.Join(g, "hooks"))
+			files = append(files, filepath.Join(g, "config"))
+		}
+	}
+	for _, rc := range []string{".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin"} {
+		files = append(files, filepath.Join(root, rc))
+	}
+	return dedupe(dirs), dedupe(files)
+}
+
+func dedupe(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range in {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// skipDirs are never searched for nested repos.
+var skipDirs = map[string]bool{"node_modules": true, "vendor": true, ".git": true, "dist": true, "build": true, ".next": true, "target": true}
+
+var (
+	reposMu    sync.Mutex
+	reposCache = map[string][]string{}
+)
+
+// reposUnder lists the git repos at root and up to two levels below it
+// (a workspace folder of checkouts, a nested repo), cached per root.
+func reposUnder(root string) []string {
+	root = canon(root)
+	reposMu.Lock()
+	if r, ok := reposCache[root]; ok {
+		reposMu.Unlock()
+		return r
+	}
+	reposMu.Unlock()
+	var repos []string
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			repos = append(repos, dir)
+		}
+		if depth == 2 {
+			return
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, e := range ents {
+			if e.IsDir() && !skipDirs[e.Name()] && !strings.HasPrefix(e.Name(), ".") {
+				walk(filepath.Join(dir, e.Name()), depth+1)
+			}
+		}
+	}
+	walk(root, 0)
+	sort.Strings(repos)
+	reposMu.Lock()
+	reposCache[root] = repos
+	reposMu.Unlock()
+	return repos
+}
+
+var (
+	commonMu    sync.Mutex
+	commonCache = map[string]string{}
+)
+
+// gitCommonDir is repo's shared git dir (for a linked worktree, the main
+// repo's .git), canonical; "" when git can't say. Cached per repo.
+func gitCommonDir(repo string) string {
+	commonMu.Lock()
+	if d, ok := commonCache[repo]; ok {
+		commonMu.Unlock()
+		return d
+	}
+	commonMu.Unlock()
+	d := ""
+	if out, ok := query(repo, "git", "rev-parse", "--path-format=absolute", "--git-common-dir"); ok {
+		d = canon(strings.TrimSpace(out))
+	}
+	commonMu.Lock()
+	commonCache[repo] = d
+	commonMu.Unlock()
+	return d
+}
+
+// query runs a short-lived probe command with the shared timeout.
+func query(dir string, name string, args ...string) (string, bool) {
+	bin, err := exec.LookPath(name)
+	if err != nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	defer cancel()
+	c := exec.CommandContext(ctx, bin, args...)
+	c.Dir = dir
+	out, err := c.Output()
+	if err != nil {
+		return "", false
+	}
+	return string(out), true
+}
+
+// toolchain maps a marker file to the command that reports where that
+// toolchain keeps its shared store. Values are paths, one per line.
+type toolchain struct {
+	markers []string
+	report  func(dir string) []string
+}
+
+var toolchains = []toolchain{
+	{[]string{"go.mod", "go.work"}, func(dir string) []string {
+		out, _ := query(dir, "go", "env", "GOMODCACHE", "GOCACHE")
+		return strings.Split(out, "\n")
+	}},
+	{[]string{"package.json"}, func(dir string) []string {
+		out, _ := query(dir, "npm", "config", "get", "cache")
+		paths := []string{out}
+		if _, err := os.Stat(filepath.Join(dir, "pnpm-lock.yaml")); err == nil {
+			p, _ := query(dir, "pnpm", "store", "path")
+			paths = append(paths, p)
+		}
+		return paths
+	}},
+	{[]string{"Cargo.toml"}, func(string) []string {
+		if h := os.Getenv("CARGO_HOME"); h != "" {
+			return []string{h}
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			return []string{filepath.Join(home, ".cargo")}
+		}
+		return nil
+	}},
+	{[]string{"pyproject.toml", "requirements.txt", "requirements-dev.txt"}, func(dir string) []string {
+		out, _ := query(dir, "pip3", "cache", "dir")
+		return []string{out}
+	}},
+}
+
+var (
+	storesMu    sync.Mutex
+	storesCache = map[int]map[string]bool{} // toolchain index → reported stores, once per process
+)
+
+// toolchainStores returns the stores of every toolchain whose marker appears
+// at root or in a repo under it. Each toolchain is asked once per process.
+func toolchainStores(root string, repos []string) []string {
+	dirs := append([]string{canon(root)}, repos...)
+	var out []string
+	for i, tc := range toolchains {
+		at := ""
+		for _, d := range dirs {
+			for _, m := range tc.markers {
+				if _, err := os.Stat(filepath.Join(d, m)); err == nil && at == "" {
+					at = d
+				}
+			}
+		}
+		if at == "" {
+			continue
+		}
+		storesMu.Lock()
+		got, ok := storesCache[i]
+		storesMu.Unlock()
+		if !ok {
+			got = map[string]bool{}
+			for _, p := range tc.report(at) {
+				if p = strings.TrimSpace(p); filepath.IsAbs(p) && !tooBroad(p) {
+					got[canon(p)] = true
+				}
+			}
+			storesMu.Lock()
+			storesCache[i] = got
+			storesMu.Unlock()
+		}
+		for p := range got {
+			out = append(out, p)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// tooBroad rejects a reported store that would open up a whole home or the
+// filesystem root (a misconfigured GOMODCACHE=$HOME must not uncontain $HOME).
+func tooBroad(p string) bool {
+	c := canon(p)
+	if c == "/" || runtime.GOOS == "windows" {
+		return true
+	}
+	if home, err := os.UserHomeDir(); err == nil && (c == canon(home) || within(canon(home), c)) {
+		return true
+	}
+	return false
+}
