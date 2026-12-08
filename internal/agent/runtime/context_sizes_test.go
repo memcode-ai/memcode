@@ -267,6 +267,15 @@ func TestContextSizes(t *testing.T) {
 			t.Errorf("%s %s = %d bytes, over its %d-byte budget", r.Mode, r.Component, r.Bytes, max)
 		}
 	}
+	// Cache placement: the native Anthropic and OpenAI adapters keep the volatile
+	// suffix after the history, so a volatile change never re-bills the cached
+	// conversation. (Gemini and compat still place it first — see
+	// docs/EFFICIENCY_AUDIT.md for why they are not moved yet.)
+	for _, p := range placements {
+		if (p.Provider == "anthropic" || p.Provider == "openai") && p.VolatileBeforeHistory {
+			t.Errorf("%s places the volatile suffix before the history", p.Provider)
+		}
+	}
 	// Encoding overhead: a provider body should not balloon past the neutral
 	// content it carries.
 	var neutral int

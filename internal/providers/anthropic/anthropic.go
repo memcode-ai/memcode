@@ -285,11 +285,16 @@ func cacheParam(cc *wire.CacheControl) anthropicsdk.CacheControlEphemeralParam {
 // buildWire assembles the wire request for r, decorating cache breakpoints on
 // CLONES so the caller's shared system/tools/history are never mutated:
 //   - system+tools prefix: a 1h breakpoint on the STABLE system block (system follows
-//     tools in cache order, so it covers both) plus one on the last tool def. The
-//     VOLATILE system block (room/personality/etc.) follows the stable one WITHOUT a
-//     breakpoint, so a per-turn fact change never busts the cached doctrine prefix.
+//     tools in cache order, so it covers both) plus one on the last tool def.
 //   - conversation prefix: a 5-min breakpoint on the last block of the last message, so
 //     each turn caches the full prior history for the next turn to read.
+//   - the VOLATILE suffix (date, room, pointers, MEMCODE.md, memory, nudges) rides
+//     AFTER that breakpoint, as a trailing text block of the final user message —
+//     the placement the OpenAI adapter already uses. In the system prompt it sat in
+//     front of the whole conversation (cache order is tools → system → messages), so
+//     any change to it — a room flip, a nudge, the date — re-wrote the entire cached
+//     history at the cache-write rate. It is never part of the saved history: the
+//     next request's prefix matches this one's up to the breakpoint.
 func buildWire(r wire.Request, maxTok int, stream bool, ccIdentity string) wireRequest {
 	w := wireRequest{Model: r.Model, MaxTokens: maxTok, Stream: stream}
 	var sys []sysBlock
@@ -308,9 +313,12 @@ func buildWire(r wire.Request, maxTok int, stream bool, ccIdentity string) wireR
 		// Stable doctrine prefix carries the 1h breakpoint; the volatile suffix rides as a
 		// SEPARATE, uncached block AFTER it (so it's still sent, just never cached).
 		sys = append(sys, sysBlock{Type: "text", Text: r.System, CacheControl: ephemeral1h})
-		if r.SystemVolatile != "" {
-			sys = append(sys, sysBlock{Type: "text", Text: r.SystemVolatile})
-		}
+	}
+	volatileTail := r.SystemVolatile != "" && endsWithUser(r.Messages)
+	if r.SystemVolatile != "" && !volatileTail {
+		// No user message to carry it (an empty or assistant-prefilled
+		// conversation): keep it as an uncached system block after the doctrine.
+		sys = append(sys, sysBlock{Type: "text", Text: r.SystemVolatile})
 	}
 	if len(sys) > 0 {
 		w.System = sys
@@ -329,8 +337,26 @@ func buildWire(r wire.Request, maxTok int, stream bool, ccIdentity string) wireR
 	}
 	w.ToolChoice = r.ToolChoice
 	w.Messages = withConversationBreakpoint(r.Messages)
+	if volatileTail {
+		w.Messages = withVolatileTail(w.Messages, r.SystemVolatile)
+	}
 	w.Thinking, w.OutputConfig = thinkingFor(r.Model, r.Effort)
 	return w
+}
+
+func endsWithUser(msgs []wire.Message) bool {
+	return len(msgs) > 0 && msgs[len(msgs)-1].Role == "user"
+}
+
+// withVolatileTail appends the volatile suffix as a final, uncached text block of
+// the last (user) message. withConversationBreakpoint has already cloned that
+// message's blocks, so appending never touches the caller's history.
+func withVolatileTail(msgs []wire.Message, volatile string) []wire.Message {
+	last := &msgs[len(msgs)-1]
+	blocks := make([]wire.Block, len(last.Blocks), len(last.Blocks)+1)
+	copy(blocks, last.Blocks)
+	last.Blocks = append(blocks, wire.TextBlock(volatile))
+	return msgs
 }
 
 // withConversationBreakpoint returns a copy of msgs with cache_control set on the
