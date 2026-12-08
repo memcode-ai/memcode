@@ -1944,11 +1944,25 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 	if strings.TrimSpace(in.Command) == "" {
 		return errResult("bash arrived with an EMPTY command — the content likely didn't transmit. Re-issue it; if it's a large command, split it into smaller steps.")
 	}
-	risk, catastrophic := permissions.ClassifyBash(in.Command)
 	if pol := s.analysisPolicy(ctx); pol != nil {
+		risk, catastrophic := permissions.ClassifyBash(in.Command)
 		return s.runAnalyticalBash(ctx, pol, in, risk, catastrophic)
 	}
-	if in.OutsideSandbox && risk < permissions.Dangerous {
+	ok, command, denial := s.gateShell(ctx, in.Command, in.Cwd, in.OutsideSandbox)
+	if !ok {
+		return errResult("command " + denial)
+	}
+	return s.runGatedCommandWithDesc(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox)
+}
+
+// gateShell is the whole permission decision for a shell command the agent
+// asked to run (bash and monitor share it, and the permission replay in
+// permreplay_test.go drives it directly): classify, raise for an
+// outside-sandbox run, apply the read-only rules, then gateCommand. On refusal
+// denial reads "denied: <why>" for the model.
+func (s *Session) gateShell(ctx context.Context, command, cwd string, outside bool) (ok bool, run, denial string) {
+	risk, catastrophic := permissions.ClassifyBash(command)
+	if outside && risk < permissions.Dangerous {
 		// Leaving the sandbox exposes memcode's credentials and authority to the
 		// command: never silent, in any mode but allow-all.
 		risk = permissions.Dangerous
@@ -1957,7 +1971,7 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 	// (Medium) with a cheap classifier check — it can confirm read-only (→ auto-run)
 	// or flag a likely mutation (→ confirm). Deterministic Safe/Dangerous are trusted as-is.
 	if !catastrophic && (s.readOnly || s.chatReadOnly) {
-		risk = s.refineRisk(ctx, in.Command, risk)
+		risk = s.refineRisk(ctx, command, risk)
 	}
 	// Read-only contexts are READ-ONLY for bash too.
 	if (s.readOnly || s.chatReadOnly) && (risk > permissions.Safe || catastrophic) {
@@ -1965,13 +1979,13 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 		if s.chatReadOnly {
 			who = "a Read Only session (no mutation until you leave Read Only — e.g. /plan then Execute)"
 		}
-		return errResult("denied: " + who + " runs only read-only commands — this one may modify state. Add it to the PLAN as a step to run on execute; don't run it now.")
+		return false, "", "denied: " + who + " runs only read-only commands — this one may modify state. Add it to the PLAN as a step to run on execute; don't run it now."
 	}
-	ok, command, reason := s.gateCommand(withOutsideSandbox(ctx, in.OutsideSandbox), risk, catastrophic, in.Command, in.Cwd)
+	ok, run, reason := s.gateCommand(withOutsideSandbox(ctx, outside), risk, catastrophic, command, cwd)
 	if !ok {
-		return errResult("command denied: " + reason)
+		return false, "", "denied: " + reason
 	}
-	return s.runGatedCommandWithDesc(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox)
+	return true, run, ""
 }
 
 func (s *Session) runAnalyticalBash(ctx context.Context, pol *AnalysisPolicy, in tools.BashInput, risk permissions.Risk, catastrophic bool) toolResult {
@@ -2120,8 +2134,8 @@ func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, des
 	}
 
 	// OS sandbox — defense-in-depth UNDER the classifier gate (see internal/
-	// sandbox): read-only shells are always contained; MEMCODE_SANDBOX=1 opts
-	// normal sessions into workspace containment. No backend → runs unwrapped.
+	// sandbox): read-only shells get ReadOnly containment, normal ones Workspace
+	// containment (sandbox/workspace.go). No backend → runs unwrapped.
 	// The wrapped line is EXECUTION-ONLY: logs, display, and acceptance keep
 	// the user-visible command.
 	execCommand := command

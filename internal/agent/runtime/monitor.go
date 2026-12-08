@@ -378,13 +378,9 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 	}
 
 	// Shell command monitor: apply the exact same ClassifyBash + denyCommands + gateCommand + OS sandbox rules as Bash.
-	risk, catastrophic := permissions.ClassifyBash(in.Command)
-	if in.OutsideSandbox && risk < permissions.Dangerous {
-		risk = permissions.Dangerous
-	}
-	ok, approvedCmd, reason := s.gateCommand(withOutsideSandbox(ctx, in.OutsideSandbox), risk, catastrophic, in.Command, in.Cwd)
+	ok, approvedCmd, denial := s.gateShell(ctx, in.Command, in.Cwd, in.OutsideSandbox)
 	if !ok {
-		return errResult("monitor command denied: " + reason)
+		return errResult("monitor command " + denial)
 	}
 
 	dir := s.root
