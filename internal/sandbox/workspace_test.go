@@ -42,8 +42,12 @@ func TestWritableRootsCoverWorkspace(t *testing.T) {
 	p := Policy{Mode: Workspace, Root: ws, AllowWrite: []string{grant}}
 	roots := WritableRoots(p)
 	want := []string{ws, filepath.Join(main, ".git"), grant, "/tmp"}
-	if c, err := os.UserCacheDir(); err == nil {
-		want = append(want, real(c))
+	// The user cache dirs are not blanket-writable: they hold tokens.
+	if c, err := os.UserCacheDir(); err == nil && Writable(p, filepath.Join(c, "x")) {
+		t.Errorf("%s must not be blanket-writable", c)
+	}
+	if home, err := os.UserHomeDir(); err == nil && Writable(p, filepath.Join(home, ".cache", "huggingface", "token")) {
+		t.Error("~/.cache must not be blanket-writable")
 	}
 	if td := TempDir(); td != "" {
 		want = append(want, td)
@@ -168,14 +172,12 @@ func TestWorkspaceEnforces(t *testing.T) {
 		out, err := exec.Command("sh", "-c", wrapped).CombinedOutput()
 		return string(out), err
 	}
-	cache, _ := os.UserCacheDir()
 	allowed := map[string]string{
 		"write the root":            "touch " + shq(filepath.Join(ws, "f")),
 		"write a nested repo":       "touch " + shq(filepath.Join(ws, "nested", "f")),
 		"commit in a linked wt":     "cd " + shq(wt) + " && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m x",
 		"write /tmp":                "touch /tmp/memcode-ws-ok && rm /tmp/memcode-ws-ok",
 		"write $TMPDIR":             `f="${TMPDIR:-/tmp}/memcode-ws-ok"; touch "$f" && rm "$f"`,
-		"write the user cache dir":  "touch " + shq(filepath.Join(cache, "memcode-ws-ok")) + " && rm " + shq(filepath.Join(cache, "memcode-ws-ok")),
 		"read own session data":     "cat " + shq(filepath.Join(proj, "sessions", "s1", "events.jsonl")),
 		"git status in nested repo": "git -C " + shq(filepath.Join(ws, "nested")) + " status --short",
 	}
@@ -213,6 +215,7 @@ func TestWorkspaceEnforces(t *testing.T) {
 		"read another project":     "cat " + shq(filepath.Join(other, "transcript.md")),
 		"write own state":          "touch " + shq(filepath.Join(proj, "sessions", "s1", "x")),
 		"approve its own commands": "echo x >> " + shq(filepath.Join(proj, "permissions")),
+		"git remote add (config)":  "git -C " + shq(filepath.Join(ws, "nested")) + " remote add o /x",
 	}
 	for what, line := range denied {
 		if out, err := run(line); err == nil {
@@ -269,5 +272,93 @@ func TestAnalyticalPolicyEnforces(t *testing.T) {
 		if err := run("curl -s -m 5 -o /dev/null https://example.com"); err == nil {
 			t.Error("plan must have no network")
 		}
+	}
+}
+
+// Toolchain stores never open credentials or code-running config: cargo
+// contributes only its download caches, and a store inside a sensitive dir
+// is ignored.
+func TestToolchainStoresExcludeSensitive(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip()
+	}
+	for _, p := range []string{".ssh", ".config/gh", ".aws", ".cargo/bin", ".cargo/credentials.toml", ".memcode/x"} {
+		if !tooBroad(filepath.Join(home, p)) {
+			t.Errorf("%s accepted as a store", p)
+		}
+	}
+	if tooBroad(filepath.Join(home, "go", "pkg", "mod")) {
+		t.Error("the module cache is a valid store")
+	}
+	t.Setenv("CARGO_HOME", "/opt/cargo")
+	for _, tc := range toolchains {
+		if tc.markers[0] == "Cargo.toml" {
+			got := tc.report("")
+			if len(got) != 2 || got[0] != "/opt/cargo/registry" || got[1] != "/opt/cargo/git" {
+				t.Fatalf("cargo stores = %v", got)
+			}
+		}
+	}
+}
+
+// An explicit grant of a protected path lifts it for that policy only; a
+// parent-directory grant does not.
+func TestProtectedLiftedOnlyByExplicitGrant(t *testing.T) {
+	base := real(t.TempDir())
+	ws := filepath.Join(base, "ws")
+	gitInit(t, ws)
+	cfg := filepath.Join(ws, ".git", "config")
+	if !Protected(Policy{Mode: Workspace, Root: ws}, cfg) {
+		t.Fatal(".git/config must be protected")
+	}
+	if !Protected(Policy{Mode: Workspace, Root: ws, AllowWrite: []string{ws, filepath.Join(ws, ".git")}}, cfg) {
+		t.Fatal("a parent grant must not lift the protection")
+	}
+	p := Policy{Mode: Workspace, Root: ws, AllowWrite: []string{cfg}}
+	if Protected(p, cfg) || !Protected(p, filepath.Join(ws, ".git", "hooks", "pre-commit")) {
+		t.Fatal("granting config lifts config only")
+	}
+}
+
+// git push -u / remote add need the repo's config: denied contained, allowed
+// with an explicit grant of exactly that file, and hooks stay protected.
+func TestGitConfigGrantEnforces(t *testing.T) {
+	requireSandbox(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip()
+	}
+	base, err := os.MkdirTemp(home, ".memcode-gitcfg-*")
+	if err != nil {
+		t.Skip(err)
+	}
+	defer os.RemoveAll(base)
+	base = real(base)
+	remote := filepath.Join(base, "remote.git")
+	ws := filepath.Join(base, "ws")
+	if out, err := exec.Command("git", "init", "-q", "--bare", remote).CombinedOutput(); err != nil {
+		t.Skip(string(out))
+	}
+	gitInit(t, ws)
+	cfg := filepath.Join(ws, ".git", "config")
+	run := func(p Policy, line string) error {
+		return exec.Command("sh", "-c", mustWrap(t, "cd "+shq(ws)+" && "+line, p)).Run()
+	}
+	plain := Policy{Mode: Workspace, Root: ws, Shield: &Shield{Root: ws}}
+	granted := Policy{Mode: Workspace, Root: ws, Shield: &Shield{Root: ws}, AllowWrite: []string{cfg, remote}} // the local "remote" stands in for a network one
+	if err := run(plain, "git remote add origin "+shq(remote)); err == nil {
+		t.Fatal("config write must be denied without the grant")
+	}
+	if err := run(granted, "git remote add origin "+shq(remote)+" && git push -q -u origin HEAD:main"); err != nil {
+		t.Fatalf("git push -u must work with the config grant: %v", err)
+	}
+	if out, _ := exec.Command("git", "-C", ws, "config", "branch.main.remote").Output(); len(out) == 0 {
+		if out2, _ := exec.Command("git", "-C", ws, "rev-parse", "--abbrev-ref", "@{u}").Output(); len(out2) == 0 {
+			t.Fatal("upstream was not recorded")
+		}
+	}
+	if err := run(granted, "echo x > .git/hooks/pre-commit"); err == nil {
+		t.Fatal("the config grant must not open the hooks")
 	}
 }

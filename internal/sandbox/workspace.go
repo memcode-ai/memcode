@@ -67,17 +67,14 @@ func TempDir() string {
 	return c
 }
 
-// baseWritable is the temp + cache set, independent of the workspace.
+// baseWritable is the temp set, independent of the workspace. The user cache
+// dirs (~/Library/Caches, ~/.cache) are NOT here: they also hold tokens (e.g.
+// ~/.cache/huggingface/token) and app updater payloads. Caches a command
+// needs come from the toolchains the workspace uses (toolchainStores).
 func baseWritable() []string {
 	paths := []string{"/tmp", "/private/tmp", "/dev"}
 	if t := TempDir(); t != "" {
 		paths = append(paths, t)
-	}
-	if c, err := os.UserCacheDir(); err == nil {
-		paths = append(paths, canon(c))
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		paths = append(paths, canon(filepath.Join(home, ".cache")))
 	}
 	return paths
 }
@@ -90,6 +87,10 @@ func WritableRoots(p Policy) []string {
 		return nil
 	}
 	paths := baseWritable()
+	if p.Root != "" {
+		// Read-only sessions need the build caches too (go vet, go list).
+		paths = append(paths, toolchainStores(p.Root, reposUnder(p.Root))...)
+	}
 	if p.Mode == Workspace {
 		if p.Root != "" {
 			repos := reposUnder(p.Root)
@@ -99,7 +100,6 @@ func WritableRoots(p Policy) []string {
 					paths = append(paths, d)
 				}
 			}
-			paths = append(paths, toolchainStores(p.Root, repos)...)
 		}
 		for _, w := range p.AllowWrite {
 			paths = append(paths, canon(w))
@@ -147,7 +147,45 @@ func ProtectedPaths(p Policy) (dirs, files []string) {
 	for _, rc := range []string{".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin"} {
 		files = append(files, filepath.Join(root, rc))
 	}
-	return dedupe(dirs), dedupe(files)
+	return liftGranted(dedupe(dirs), p.AllowWrite), liftGranted(dedupe(files), p.AllowWrite)
+}
+
+// liftGranted drops a protected path that a grant names EXACTLY (or names a
+// path inside): the user approved writing that protected thing for this
+// command or session (allow_write: [".git/config"] for `git push -u`). A
+// grant of a parent directory never lifts it.
+func liftGranted(paths, grants []string) []string {
+	var out []string
+	for _, p := range paths {
+		lifted := false
+		for _, g := range grants {
+			if within(canon(g), p) {
+				lifted = true
+			}
+		}
+		if !lifted {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// Protected reports whether path is write-protected inside p's writable set
+// (a repo's hooks/config, a startup file) and not lifted by a grant.
+func Protected(p Policy, path string) bool {
+	c := canon(path)
+	dirs, files := ProtectedPaths(p)
+	for _, d := range dirs {
+		if within(c, d) {
+			return true
+		}
+	}
+	for _, f := range files {
+		if c == f {
+			return true
+		}
+	}
+	return false
 }
 
 func dedupe(in []string) []string {
@@ -270,13 +308,17 @@ var toolchains = []toolchain{
 		return paths
 	}},
 	{[]string{"Cargo.toml"}, func(string) []string {
-		if h := os.Getenv("CARGO_HOME"); h != "" {
-			return []string{h}
+		// Only the download caches: $CARGO_HOME itself also holds
+		// credentials.toml, config.toml (build wrappers) and bin/ (on PATH).
+		h := os.Getenv("CARGO_HOME")
+		if h == "" {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				return nil
+			}
+			h = filepath.Join(home, ".cargo")
 		}
-		if home, err := os.UserHomeDir(); err == nil {
-			return []string{filepath.Join(home, ".cargo")}
-		}
-		return nil
+		return []string{filepath.Join(h, "registry"), filepath.Join(h, "git")}
 	}},
 	{[]string{"pyproject.toml", "requirements.txt", "requirements-dev.txt"}, func(dir string) []string {
 		out, _ := query(dir, "pip3", "cache", "dir")
@@ -335,8 +377,25 @@ func tooBroad(p string) bool {
 	if c == "/" || runtime.GOOS == "windows" {
 		return true
 	}
-	if home, err := os.UserHomeDir(); err == nil && (c == canon(home) || within(canon(home), c)) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	if c == canon(home) || within(canon(home), c) {
 		return true
+	}
+	// A store that is, contains, or sits inside a credentials/config tree
+	// (a misconfigured GOMODCACHE=~/.config/x) must not become writable.
+	for _, d := range sensitiveHomeDirs {
+		sd := canon(filepath.Join(home, d))
+		if within(c, sd) || within(sd, c) {
+			return true
+		}
 	}
 	return false
 }
+
+// sensitiveHomeDirs hold credentials or configuration that runs code.
+var sensitiveHomeDirs = []string{".ssh", ".aws", ".gnupg", ".config", ".kube", ".docker", ".memcode",
+	".claude", ".codex", ".netrc", ".npmrc", ".pypirc", ".gitconfig", ".local/bin", "Library/Keychains",
+	"Library/LaunchAgents", ".cargo/bin", ".cargo/credentials.toml", "go/bin"}
