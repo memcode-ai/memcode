@@ -583,11 +583,12 @@ reports its calls, tokens and latency separately.
 
 | | Claude Code | Codex CLI | memcode |
 |---|---|---|---|
-| Writable by default | cwd (+ `allowWrite`) | cwd, `/tmp`, `$TMPDIR` (+ `writable_roots`) | each repo root + its git common dir, `/tmp`, `$TMPDIR`, toolchain-reported stores (+ `allow_write` grants) |
+| Writable by default | cwd (+ `allowWrite`) | cwd, `/tmp`, `$TMPDIR` (+ `writable_roots`) | each repo root + its git common dir, `/tmp`, `$TMPDIR`, verified toolchain stores, a private build cache (+ `allow_write` grants) |
+| Stored credentials | readable unless denied by `denyRead` | readable | hidden by catalog (files, agent sockets, secret env vars); lifted per command by class |
 | Protected inside writable | `.claude` settings, `.mcp.json`, shell rc files, `.git` hooks and config | all of `.git` (incl. worktree gitdirs), `.codex`, `.agents` | `.git/hooks`, `.git/config` (per-command/session grant), shell rc files; `~/.memcode` write-denied |
 | Sandboxed commands run unasked | only with `autoAllowBashIfSandboxed` (default **false** since 2.1.325) | per `approval_policy` (`on-request` / `never`) | Auto: yes when every effect is local; deny, ask and catastrophic still apply |
 | Needs more | per-path `allowWrite`, per-domain network prompts | `--add-dir`, escalated run with approval | `allow_write` prompt (stays sandboxed); `outside_sandbox` approvals session-only, digest-bound |
-| Network | proxy, domain allowlist | off in workspace-write | **on** (gap; proxy is the follow-up) |
+| Network | proxy, domain allowlist | off in workspace-write | **on**: not complete containment; proxy designed, not built |
 
 Sources: code.claude.com/docs/en/sandboxing, developers.openai.com/codex/config-reference,
 openai/codex#15505.

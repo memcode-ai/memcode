@@ -8,42 +8,122 @@ capabilities, remembered rules) and `internal/sandbox` (containment).
 ## The idea
 
 The OS sandbox defines "contained": a contained command can write only the
-workspace, temp and caches, and can't read memcode's credentials or other
-projects' state. Work that the sandbox already contains doesn't need a judgement
-from a model or the user. What the sandbox can't contain (a push, a deploy, a cloud
-write, a POST, a container daemon, sudo) still goes to the authorization judge or
-the user, with a specific reason.
+workspace, temp and a few verified toolchain stores, can't read stored
+credentials or inherit secret environment variables, and can't read memcode's
+state for other projects. Work the sandbox already contains doesn't need a
+judgement from a model or the user. What the sandbox can't contain (a push, a
+deploy, a cloud write, a POST, a container daemon, sudo) still goes to the
+authorization judge or the user, with a specific reason. **The sandbox does not
+contain the network** (see "Known gaps"): "contained" is about the filesystem
+and credentials, not about data leaving the machine.
 
 ## Containment (every bash and monitor call)
 
 | | Workspace (normal sessions) | ReadOnly (Read Only, explorers) | Analytical (plan/research) |
 |---|---|---|---|
-| Writable | root + git common dir of every repo under it (linked worktrees, nested repos), `/tmp`, `$TMPDIR` (canonical; the command's `TMPDIR` points there), toolchain-reported stores, `allow_write` grants | tmp + toolchain stores | the session scratchpad only |
+| Writable | root + git common dir of every repo under it (linked worktrees, nested repos), `/tmp`, `$TMPDIR` (canonical; the command's `TMPDIR` points there), memcode's private sandbox cache, toolchain-reported stores, `allow_write` grants | tmp + private cache + toolchain stores | the session scratchpad only |
 | Write-protected inside | `.git/hooks`, `.git/config`, the root's shell startup files (liftable only by an explicit grant of that path, per command or session) | — | — |
+| Stored credentials, agent sockets, secret env vars | hidden; lifted by class per command (below) | hidden; lifted for clean reads | hidden, never lifted |
 | Network | on | on for Safe commands; **off** for a contained Medium command | off |
 
+### Caches
+
 Toolchain stores are found by marker file, never a hardcoded home-directory
-list: `go.mod` → `go env GOMODCACHE GOCACHE`; `package.json` → `npm config get
-cache` (+ `pnpm store path` with `pnpm-lock.yaml`); `Cargo.toml` →
-`$CARGO_HOME/registry` and `$CARGO_HOME/git` only (not `credentials.toml`,
-`config.toml` or `bin/`); `pyproject.toml` / `requirements*.txt` → `pip cache
-dir`. Each is asked once per process (2s timeout). A store that would open a
-whole home dir or `/`, or that is, contains or sits inside a credential or
-code-running config tree (`~/.ssh`, `~/.aws`, `~/.config`, `~/.docker`,
-`~/.kube`, `~/.memcode`, `~/.local/bin`, `~/go/bin`, `~/Library/LaunchAgents`,
-…), is ignored. The user cache dirs (`~/Library/Caches`, `~/.cache`) are **not**
-blanket-writable: they hold tokens (`~/.cache/huggingface/token`) and app
-updater payloads. A tool that writes elsewhere gets the blocked-write hint.
+list. Only stores whose contents the toolchain verifies are shared with the
+user's own builds:
 
-Writable caches are still a persistence surface: an agent can alter files in
-the Go module or build cache, or npm's `_npx` installs, that a later
-**unsandboxed** build or `npx` reuses without re-verifying them. Before this
-change every write was allowed; containment narrows it to these stores.
+| store | shared and writable? | why |
+|---|---|---|
+| Go module cache (`go env GOMODCACHE`) | yes | modules are checked against `go.sum`/sumdb when downloaded and extracted read-only (0444); `go mod verify` detects tampering |
+| npm cache (`npm config get cache`), pnpm store | yes | content-addressed, sha512 integrity checked on every read |
+| cargo `$CARGO_HOME/registry`, `$CARGO_HOME/git` | yes (only these; not `credentials.toml`, `config.toml`, `bin/`) | `.crate` checksums are verified on download; extracted sources are **not** re-verified (residual risk) |
+| Go build cache | **no**: sandboxed commands get `GOCACHE=<user cache>/memcode-sandbox/go-build` | compiled objects are reused without verification; a shared one could plant code in the user's next unsandboxed build |
+| pip cache | **no**: `PIP_CACHE_DIR=<user cache>/memcode-sandbox/pip` | built wheels are reused without hash checks unless `--require-hashes` |
 
-The shield (all modes): memcode's credentials (`~/.config/memcode`, Claude Code's
-and Codex's login files) and other projects' state are unreadable; all of
-`~/.memcode` is write-denied except site sources and skills. **This project's
-own** transcripts, `state.db` and usage trail are readable, so inspecting them
+The private cache costs one cold Go build per machine, then it is warm for every
+memcode session (this repo, `go build ./...`: 251 s cold, measured while
+staticcheck ran alongside, then 10 s warm). Each toolchain is asked once per process (2s
+timeout). A store that would open a whole home dir or `/`, or that is, contains
+or sits inside a credential or code-running config tree (`~/.ssh`, `~/.aws`,
+`~/.config`, `~/.docker`, `~/.kube`, `~/.memcode`, `~/.local/bin`, `~/go/bin`,
+`~/Library/LaunchAgents`, …), is ignored. The user cache dirs
+(`~/Library/Caches`, `~/.cache`) are **not** blanket-writable: they hold tokens
+and app updater payloads. A tool that writes elsewhere gets the blocked-write
+hint.
+
+Remaining risk: a sandboxed command can still alter extracted cargo sources, and
+`npx`/`npm exec` installs under the npm cache's `_npx` dir, which a later
+unsandboxed `npx` may reuse. Before containment every file was writable; now
+these are the shared surfaces left.
+
+### Credentials
+
+One catalog (`internal/sandbox/credentials.go`) drives every mechanism: Seatbelt
+rules / bubblewrap mounts for files, unix-socket connect denies for agents, and
+removal of secret variables from the command's environment (in the wrapper
+shell, so the command and all its children start without them).
+
+| class | hidden | stays readable |
+|---|---|---|
+| `ssh` | `~/.ssh`, `$SSH_AUTH_SOCK`, the macOS launchd agent socket, 1Password/Secretive agent sockets | `known_hosts`, `config`, `*.pub` |
+| `gpg` | `~/.gnupg` and its agent sockets, `$GNUPGHOME` | — |
+| `keychain` | `~/Library/Keychains` (macOS login keychain; HTTPS trust still works) | — |
+| `git` | `~/.git-credentials`, `~/.config/git/credentials` | `~/.gitconfig` |
+| `github` | `~/.config/gh/hosts.yml`, hub/glab logins, `GH_TOKEN`, `GITHUB_TOKEN` | `~/.config/gh/config.yml` |
+| `aws` | `~/.aws`, `AWS_*`, `$AWS_SHARED_CREDENTIALS_FILE` | — |
+| `gcloud` | `~/.config/gcloud`, `$GOOGLE_APPLICATION_CREDENTIALS` | — |
+| `azure` | `~/.azure`, `AZURE_CLIENT_SECRET` | — |
+| `kube` | `~/.kube`, `$KUBECONFIG` | — |
+| `docker` | `~/.docker/config.json` | the rest of `~/.docker` (contexts, daemon socket) |
+| `huggingface` | `~/.cache/huggingface/token`, `HF_TOKEN` | the model cache |
+| `npm`, `pypi`, `cargo`, `registries` | `~/.npmrc`, `~/.yarnrc.yml`, `~/.pypirc`, `pip.conf`, uv/poetry auth, `~/.cargo/credentials*`, gem/composer auth, `~/.m2/settings-security.xml`, their token variables | a project's own `.npmrc`, `pip.conf` in the repo |
+| `netrc`, `databases`, `secrets` | `~/.netrc`, `~/.pgpass`, `~/.my.cnf`, `pass`, sops/age keys | — |
+| `cloud` | Vercel, Netlify, Fly, Cloudflare, Supabase, Stripe, Firebase, DigitalOcean, Railway, Terraform, Pulumi and Vault logins and tokens | — |
+| `ai` | Claude Code, Codex, Gemini and Copilot login files, `~/.claude.json`, provider API key variables | — |
+| `memcode` | `~/.config/memcode`, `MEMCODE_CREDENTIALS` | never lifted |
+| `env` | any other variable whose name marks a secret (`*_TOKEN`, `*_KEY`, `*SECRET*`, `DATABASE_URL`, …) | `GIT_AUTHOR_*`, `GIT_COMMITTER_*` |
+
+Paths are resolved by the kernel, so symlinks and `..` traversal don't get
+around them. memcode itself (its providers, the gateway) runs outside the
+sandbox and keeps its credentials.
+
+**Getting a credential back** (`internal/agent/runtime/credgrant.go`), always
+by class, for one command:
+
+1. **Credential-clean commands** get their own tool's classes: the command is
+   only that tool (`gh run view 3 --log | tail -50`, `git fetch && git status`,
+   `aws s3 ls`, `kubectl get pods | jq .`), with nothing else that runs or reads
+   files. Allowed beside it: `cd`/`echo`, and stdin filters with no file
+   operands (`grep pattern`, `jq filter`, `head`, `tail`, `sort`, `wc`, …).
+   A tool invocation that runs other code is never clean: `git -c …`,
+   `--upload-pack`, `submodule`, `rebase`; git whose `core.hooksPath` points
+   into a writable dir (husky); `npm install`/`run`/`test`, `cargo build`,
+   `pip install` (only Safe reads like `npm view` are clean); `terraform`,
+   `pulumi`; `docker run`/`build`; `gh extension`; `ssh`.
+2. **Explicitly authorized commands** (the user approved the prompt, the judge
+   allowed it citing your words or a grant, a remembered rule, allow-all mode)
+   get their tools' classes. The prompt says so: "if approved, runs with your
+   npm credentials". A contained auto-allow, which nobody looked at, never
+   does.
+3. **`allow_credentials`**: the agent asks for a class (`["npm"]`) or one
+   variable (`["env:OPENAI_API_KEY"]`). The user sees "Let this command use
+   your npm/yarn registry tokens (stays sandboxed)" with this command / this
+   session; never saved. In Auto an active standing authorization can cover it
+   through the judge.
+
+A failed command that ran without credentials its tools use gets one line:
+"this command ran without your npm/yarn registry tokens …; run the
+authenticated step on its own, or rerun with `allow_credentials: ["npm"]`". It
+is never retried.
+
+MCP servers are user-configured and authenticate on purpose: they keep the base
+shield (memcode's and the AI logins) but not the full catalog.
+
+### The shield
+
+All modes: other projects' memcode state is unreadable; all of `~/.memcode`
+is write-denied except site sources and skills. **This project's own**
+transcripts, `state.db` and usage trail are readable, so inspecting them
 doesn't need `outside_sandbox`.
 
 `MEMCODE_SANDBOX=0` turns all of it off. Nested inside another sandbox, commands
@@ -135,8 +215,15 @@ write:/Users/x/.gradle             a persistent write grant
 - Within the session, an approval of a file the agent can rewrite (under a
   writable root, or the script handed to `sh`/`python3`/`node`) is bound to its
   digest: a replaced file re-prompts with "`ab.sh` changed since you approved
-  running it outside the sandbox". The digest pins that one file only, not the
-  modules, sourced scripts or binaries it runs.
+  running it outside the sandbox". A matching digest means only that this one
+  file's bytes are unchanged. It says nothing about the modules it imports, the
+  scripts it sources, the binaries it runs, its inputs or its environment, so it
+  is not evidence that the run behaves as it did when approved. That's why the
+  approval is limited to the session.
+- Outside-sandbox runs get no credential shield, no env scrubbing and no write
+  containment: that is what "outside" means, and why each one is a separate,
+  explicit decision. Ending the session (or a cancel, for standing grants)
+  revokes them.
 - For repeated unconfined workloads (the host test suite, benches that start
   memcode and can't nest Seatbelt): in Auto, a standing authorization ("I
   authorize running the host test suite outside the sandbox") lets the judge
@@ -181,31 +268,39 @@ prompts by cause; `tools/permreport` replays recorded sessions through the gate.
 
 ## Known gaps
 
-**Network is not contained.** Workspace commands have unrestricted network,
-and they can read everything except what the shield hides (memcode's
-credentials, Claude Code's and Codex's login files, other projects' memcode
-state). So `~/.ssh`, `~/.aws`, cloud CLI tokens and the like are readable by a
-contained command. In Auto, a command that is auto-allowed as contained is one
-that *static analysis* finds local: curl/wget uploads, `-d @file`,
+**Network is not contained.** Workspace commands have unrestricted network.
+With the credential shield they can no longer read stored credentials or secret
+variables, but they can read and send anything else the sandbox lets them read:
+the workspace, other files in your home directory outside the catalog,
+command output. In Auto, a contained command is auto-allowed only when static
+analysis finds every effect local: curl/wget uploads, `-d @file`,
 secret-bearing variables, piped remote code, `ssh`, `scp`/`rsync` to a host are
 caught and judged. A program that opens its own socket (a Python or Node
-script, a compiled binary) is not. That isn't a new exposure: Auto already ran
-Medium commands like these unsandboxed. But "contained" means *filesystem
-writes*, not data egress. Read Only and Plan cut the network for non-Safe
+script, a compiled binary, a test) is not. So unrestricted network means this
+is **not** complete execution containment: an auto-allowed command can still
+send workspace data out. Read Only and Plan cut the network for non-Safe
 commands.
 
-Future network policy (evaluated, not built): (1) read-deny the common
-credential dirs for contained commands, and run commands that need them (git
-over ssh, cloud CLIs, already judged as external) with them; cheap, it removes
-most of what is worth exfiltrating; (2) an egress proxy with a domain
-allowlist (Claude Code's model: package registries and git hosts pre-allowed,
-other domains judged or asked); proxy-ignoring tools then fail closed; (3) no
-network for contained auto-allowed commands, with `allow_network` as a
-capability; simplest, but `go mod download` and `npm install` would need the
-registries allowlisted. Recommended order: (1), then (2).
+Future network capability (designed, not built): treat network as a capability
+like writes and credentials. (1) Contained auto-allowed commands get no
+network by default; (2) an egress proxy gives them the destinations the
+workload needs: package registries, the module proxy and the repo's git hosts
+pre-allowed, derived from the same toolchain markers; (3) anything else is an
+`allow_network: ["host"]` request decided like `allow_write` (judge with a
+standing grant in Auto, otherwise a prompt). Tools that ignore the proxy fail
+closed. This needs a local proxy process and per-tool proxy configuration; it
+is the next permissions change, not part of this release.
 
 Other gaps:
 - Containment can break tools that write outside the workspace and toolchain
   stores (Xcode DerivedData, `~/Library/Caches/<tool>`, `~/.gitconfig`, global
   installs, `gh auth`); the blocked-write hint and `allow_write` cover them.
-- Writable toolchain caches can be poisoned for later unsandboxed use (above).
+- Shared cargo sources and npm `_npx` installs can be altered for later
+  unsandboxed use (see Caches).
+- Credential classes are a catalog: a tool storing secrets somewhere new isn't
+  covered until it is added. Secret env vars are found by name; a secret in a
+  variable with an ordinary name (`FOO=sk-…`) is inherited.
+- `~/.gradle/gradle.properties` and `~/.m2/settings.xml` often hold publishing
+  credentials but also build settings every build reads, so they stay readable.
+- Without a sandbox backend (Linux without bubblewrap) commands run unwrapped:
+  no containment, credential shield or env scrubbing.
