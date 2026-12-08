@@ -129,3 +129,16 @@ func TestAnalyzeUsageExact(t *testing.T) {
 		t.Errorf("gather repeats %d, want 2", r.GatherRepeats)
 	}
 }
+
+func TestCompositionSplitsProseToolsAndReasoning(t *testing.T) {
+	c := composition([]wire.Message{
+		{Role: "user", Blocks: []wire.Block{wire.TextBlock("abcd")}},
+		{Role: "assistant", Blocks: []wire.Block{{Type: "thinking", Thinking: "hm", Signature: "SIGSIG"}, wire.TextBlock("ok"),
+			use("1", "read_file", `{}`)}},
+		{Role: "user", Blocks: []wire.Block{result("1", "0123456789", false), result("2", "[offloaded — x]", false)}},
+	})
+	if c["user_text"] != 4 || c["assistant_text"] != 2 || c["thinking_text"] != 2 || c["reasoning_state_opaque"] != 6 ||
+		c["tool_results_inline"] != 10 || c["tool_results_offloaded_pointers"] == 0 || c["tool_calls"] != len("read_file")+2 {
+		t.Fatalf("composition = %v", c)
+	}
+}

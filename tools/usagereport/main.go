@@ -71,7 +71,10 @@ type Report struct {
 	ExploreCalls  int            `json:"explore_calls"`
 	ExploreInput  int            `json:"explore_input_tokens,omitempty"`
 	ParentReReads int            `json:"parent_rereads_after_explore"`
-	Notes         []string       `json:"notes,omitempty"`
+	// Composition is the saved transcript's bytes by kind: what a long session
+	// is actually made of (tool output vs prose vs reasoning state).
+	Composition map[string]int `json:"composition_bytes,omitempty"`
+	Notes       []string       `json:"notes,omitempty"`
 }
 
 func main() {
@@ -169,6 +172,7 @@ func Analyze(dir string, gather []store.Event) (Report, error) {
 		return r, fmt.Errorf("no messages.json or usage.jsonl")
 	}
 	analyzeTranscript(&r, msgs)
+	r.Composition = composition(msgs)
 	if len(recs) > 0 {
 		r.Source = "usage.jsonl"
 		analyzeUsage(&r, recs)
@@ -456,6 +460,41 @@ func blocksText(bs []wire.Block) string {
 	return sb.String()
 }
 
+// composition splits a transcript into bytes per kind. Thinking text and its
+// signature/encrypted state are separate: the signature is opaque vendor state
+// that rides back to the provider but is not text the model re-reads.
+func composition(msgs []wire.Message) map[string]int {
+	out := map[string]int{}
+	for _, m := range msgs {
+		for _, b := range m.Blocks {
+			switch b.Type {
+			case "text":
+				out[m.Role+"_text"] += len(b.Text)
+			case "tool_use":
+				out["tool_calls"] += len(b.Name) + len(b.Input)
+			case "tool_result":
+				n := len(b.Content)
+				for _, c := range b.ContentBlocks {
+					n += len(c.Text) + len(c.Data)
+				}
+				if strings.HasPrefix(b.Content, "[offloaded") {
+					out["tool_results_offloaded_pointers"] += n
+				} else {
+					out["tool_results_inline"] += n
+				}
+			case "thinking":
+				out["thinking_text"] += len(b.Thinking)
+				out["reasoning_state_opaque"] += len(b.Signature)
+			case "redacted_thinking":
+				out["reasoning_state_opaque"] += len(b.Data)
+			default:
+				out["other"] += len(b.Text) + len(b.Data)
+			}
+		}
+	}
+	return out
+}
+
 // Render prints a human-readable report.
 func Render(w io.Writer, r Report) {
 	fmt.Fprintf(w, "── %s (%s)\n", r.Session, r.Source)
@@ -494,6 +533,22 @@ func Render(w io.Writer, r Report) {
 	sort.Strings(ts)
 	if len(ts) > 0 {
 		fmt.Fprintf(w, "  tools: %s\n", strings.Join(ts, " · "))
+	}
+	if len(r.Composition) > 0 {
+		tot := 0
+		for _, n := range r.Composition {
+			tot += n
+		}
+		keys := make([]string, 0, len(r.Composition))
+		for k := range r.Composition {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return r.Composition[keys[i]] > r.Composition[keys[j]] })
+		var parts []string
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s %.0f%%", k, float64(r.Composition[k])*100/float64(max(tot, 1))))
+		}
+		fmt.Fprintf(w, "  transcript %d KB: %s\n", tot/1024, strings.Join(parts, " · "))
 	}
 	for _, n := range r.Notes {
 		fmt.Fprintf(w, "  note: %s\n", n)
