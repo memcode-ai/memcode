@@ -222,7 +222,8 @@ func TestAuthorizeCommand(t *testing.T) {
 	cases := []struct {
 		name, json, want string
 	}{
-		{"explicit allow", `{"decision":"allow","reason":"explicit push authorization"}`, "allow"},
+		{"explicit allow", `{"decision":"allow","reason":"explicit push authorization","grant_quote":"commit and push it"}`, "allow"},
+		{"allow citing nothing → ask", `{"decision":"allow","reason":"seems fine"}`, "ask"},
 		{"unauthorized ask", `{"decision":"ask","reason":"a question, not a directive"}`, "ask"},
 		{"hard block", `{"decision":"block","reason":"force push"}`, "block"},
 		{"garbage decision → ask", `{"decision":"maybe"}`, "ask"},

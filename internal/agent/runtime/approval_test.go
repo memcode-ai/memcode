@@ -369,7 +369,7 @@ func TestGateAutoModeDangerousIsClassifiedNotPrompted(t *testing.T) {
 		return s, prompted
 	}
 
-	s, prompted := mk(`{"decision":"allow","reason":"user asked to deploy"}`)
+	s, prompted := mk(`{"decision":"allow","reason":"user asked to deploy","grant_quote":"deploy it to prod"}`)
 	if ok, _, _ := s.gateCommand(ctx, permissions.Dangerous, false, "vercel deploy --prod", ""); !ok || *prompted {
 		t.Fatalf("authorized Dangerous command must run unasked: ok=%v prompted=%v", ok, *prompted)
 	}

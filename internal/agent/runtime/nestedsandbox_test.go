@@ -107,7 +107,7 @@ func TestAuthorizeCommandSeesOutsideSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	p := &payloadProvider{json: `{"decision":"allow"}`}
+	p := &payloadProvider{json: `{"decision":"allow","grant_quote":"I authorize outside-sandbox test runs"}`}
 	s := newSess(st, p, t.TempDir(), "sonnet", permissions.ModeAuto, io.Discard)
 	if d, _ := s.authorizeCommand(withOutsideSandbox(ctx, true), "go test ./...", "I authorize outside-sandbox test runs", ""); d != "allow" {
 		t.Fatalf("decision = %q", d)

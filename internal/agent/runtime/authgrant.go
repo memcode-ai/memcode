@@ -28,6 +28,27 @@ type authLedger struct {
 	current []userWords // the current turn's request + the steers folded into it
 	grants  []AuthGrant
 	nextID  int
+	// parent, for a worker, is the session ledger it serves: the worker sees
+	// the user's request and standing grants through it, any grant it records
+	// lands there, and a revocation anywhere (the user cancelling) ends them
+	// for every agent at once. A worker's own task text is written by the
+	// agent, so it never becomes the "user request" the judge weighs.
+	parent *authLedger
+}
+
+// root is the ledger that owns the state.
+func (l *authLedger) root() *authLedger {
+	for l.parent != nil {
+		l = l.parent
+	}
+	return l
+}
+
+// inherit makes l a view of parent (a worker serving parent's session).
+func (l *authLedger) inherit(parent *authLedger) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.parent = parent
 }
 
 // userWords is one user message the judge treats as the current request.
@@ -41,6 +62,7 @@ type AuthGrant struct {
 	ID        int
 	Quote     string // the user's exact words that authorize (verified verbatim)
 	Message   string // the message the quote came from, clipped (provenance)
+	Plan      bool   // the plan the user approved for execution
 	GrantedAt time.Time
 	RevokedAt time.Time // zero while active
 	RevokedBy string    // why it ended: the user's withdrawing words, or "cancelled"
@@ -61,6 +83,9 @@ const (
 // beginTurn starts a new user request: the current words are replaced, the
 // grants persist (they were given for the task, not for one message).
 func (l *authLedger) beginTurn(text string) {
+	if l.parent != nil {
+		return // a worker's task is the agent's words, not the user's
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	text = strings.TrimSpace(text)
@@ -75,6 +100,10 @@ func (l *authLedger) beginTurn(text string) {
 
 // addSteer folds a mid-turn note into the current request.
 func (l *authLedger) addSteer(text string) {
+	if l.parent != nil {
+		l.root().addSteer(text)
+		return
+	}
 	if text = strings.TrimSpace(text); text == "" {
 		return
 	}
@@ -85,6 +114,9 @@ func (l *authLedger) addSteer(text string) {
 
 // reset forgets everything: a new session starts with no authorization.
 func (l *authLedger) reset() {
+	if l.parent != nil {
+		return // a worker's new run id must not wipe the session's grants
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.current, l.grants = nil, nil
@@ -93,6 +125,9 @@ func (l *authLedger) reset() {
 // request renders the current request for the judge; fallback is used when
 // no turn was announced (one-shot paths that only set lastUserText).
 func (l *authLedger) request(fallback string) string {
+	if l.parent != nil {
+		return l.root().request(fallback)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if len(l.current) == 0 {
@@ -113,6 +148,9 @@ func (l *authLedger) request(fallback string) string {
 
 // active returns the grants that still apply.
 func (l *authLedger) active() []AuthGrant {
+	if l.parent != nil {
+		return l.root().active()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var out []AuthGrant
@@ -139,6 +177,9 @@ func (l *authLedger) grantActive(id int) (AuthGrant, bool) {
 // enough to carry its own scope. ok=false when it was not verified; persisted
 // reports whether it became (or already was) a standing grant.
 func (l *authLedger) record(quote, request string, now time.Time) (g AuthGrant, verified, persisted bool) {
+	if l.parent != nil {
+		return l.root().record(quote, request, now)
+	}
 	nq := normalizeWords(quote)
 	if nq == "" {
 		return AuthGrant{}, false, false
@@ -181,6 +222,32 @@ func (l *authLedger) record(quote, request string, now time.Time) (g AuthGrant, 
 	return g, true, true
 }
 
+// maxPlanGrantRunes bounds how much of an approved plan the judge is shown.
+const maxPlanGrantRunes = 2000
+
+// recordPlan registers the plan the user just approved for execution as a
+// verified standing grant: approving it IS the user authorizing its steps,
+// so the judge can allow commands the plan covers during apply. A newly
+// approved plan supersedes the previous one.
+func (l *authLedger) recordPlan(contract string, now time.Time) AuthGrant {
+	if l.parent != nil {
+		return l.root().recordPlan(contract, now)
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := range l.grants {
+		if l.grants[i].Plan && l.grants[i].Active() {
+			l.grants[i].RevokedAt, l.grants[i].RevokedBy = now, "superseded by a newly approved plan"
+		}
+	}
+	l.nextID++
+	g := AuthGrant{ID: l.nextID, Plan: true, GrantedAt: now,
+		Quote:   "the plan the user approved for execution:\n" + clip(strings.TrimSpace(contract), maxPlanGrantRunes),
+		Message: "plan approved (/execute)"}
+	l.grants = append(l.grants, g)
+	return g
+}
+
 func countActive(gs []AuthGrant) int {
 	n := 0
 	for _, g := range gs {
@@ -193,6 +260,9 @@ func countActive(gs []AuthGrant) int {
 
 // revoke ends the named grants; reason records the user's withdrawing words.
 func (l *authLedger) revoke(ids []int, reason string, now time.Time) int {
+	if l.parent != nil {
+		return l.root().revoke(ids, reason, now)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := 0
@@ -209,6 +279,9 @@ func (l *authLedger) revoke(ids []int, reason string, now time.Time) int {
 
 // revokeAll ends every active grant (the user cancelled the task).
 func (l *authLedger) revokeAll(reason string, now time.Time) int {
+	if l.parent != nil {
+		return l.root().revokeAll(reason, now)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	n := 0

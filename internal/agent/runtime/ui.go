@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
 	"github.com/memcode-ai/memcode/internal/agent/input"
@@ -573,7 +574,13 @@ func (s *Session) ExitPlan(ctx context.Context, approved bool) {
 	}
 	var eff plan.Effects
 	if approved && !wasResearch {
-		eff, _ = s.planCtl.Approve(s.lastText)
+		var out plan.ApproveOutcome
+		eff, out = s.planCtl.Approve(s.lastText)
+		if out.Armed {
+			// The approval authorizes the plan's steps: the judge may allow
+			// what it covers during apply instead of prompting for each.
+			s.auth.recordPlan(out.Contract, time.Now())
+		}
 	} else {
 		eff = s.planCtl.Cancel() // clears the commit-gate one-shot structurally
 	}

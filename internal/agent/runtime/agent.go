@@ -129,6 +129,10 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 	// TUI cards (the parent turn is blocked here, so there's no contention). Read-only agents
 	// never prompt, so this is harmless for them.
 	sub.approve, sub.ask = s.approve, s.ask
+	// The worker serves the user's request under the user's standing grants
+	// (and the approved plan): it sees them through the session ledger, and a
+	// cancel anywhere revokes them for every agent.
+	sub.auth.inherit(&s.auth)
 
 	ctx, endSleep := s.BeginSleepWork(ctx, "subagent")
 	defer endSleep()

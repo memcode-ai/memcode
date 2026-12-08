@@ -231,3 +231,64 @@ func TestOutsideSandboxRunAuthorizedOnLaterTurn(t *testing.T) {
 		t.Fatal("judge was not told the command leaves the sandbox")
 	}
 }
+
+// Approving a plan registers it as a standing grant, and apply consults the
+// judge: a command the plan covers runs without a prompt.
+func TestPlanApplyUsesPlanGrant(t *testing.T) {
+	s, j := judgeSession(t, permissions.ModeAuto, `{"decision":"allow","reason":"step 2","grant_id":1}`)
+	prompted := false
+	s.approve = func(context.Context, ApprovalRequest) ApprovalDecision { prompted = true; return Denied("") }
+	s.lastUserText = "execute"
+	s.auth.beginTurn("execute")
+	armApplyForTest(s, "1. build\n2. deploy the site with vercel deploy --prod")
+	s.auth.recordPlan(s.planCtl.ApplyContract(), time.Now())
+	ok, _, why := s.gateCommand(context.Background(), permissions.Dangerous, false, "vercel deploy --prod", "")
+	if !ok || prompted {
+		t.Fatalf("a command the approved plan covers must run during apply: ok=%v prompted=%v %s", ok, prompted, why)
+	}
+	if p := j.last(); !strings.Contains(p, "the plan the user approved") || !strings.Contains(p, "vercel deploy --prod") {
+		t.Fatalf("the judge must see the approved plan:\n%s", p)
+	}
+	// A newer plan supersedes the old grant.
+	s.auth.recordPlan("1. other work", time.Now())
+	if g := s.auth.active(); len(g) != 1 || !strings.Contains(g[0].Quote, "other work") {
+		t.Fatalf("only the latest plan is a standing grant: %+v", g)
+	}
+}
+
+// A worker sees the parent's standing grants and the USER's request (never
+// its own agent-written task as the request); a cancel anywhere revokes them
+// for every agent.
+func TestWorkerInheritsAndLosesGrants(t *testing.T) {
+	parent, _ := judgeSession(t, permissions.ModeAuto, `{"decision":"ask"}`)
+	parent.auth.beginTurn(authMsg)
+	if _, verified, persisted := parent.auth.record(authQuote, authMsg, time.Now()); !verified || !persisted {
+		t.Fatal("grant not recorded")
+	}
+	var worker authLedger
+	worker.inherit(&parent.auth)
+	worker.reset()                                      // a worker's Run mints a new id: must not wipe the session's grants
+	worker.beginTurn("run go test outside the sandbox") // the agent's words
+	if g := worker.active(); len(g) != 1 || g[0].Quote != authQuote {
+		t.Fatalf("worker must inherit the parent's grants: %+v", g)
+	}
+	if r := worker.request("fallback"); !strings.Contains(r, "Fix the sandbox tests") || strings.Contains(r, "run go test outside") {
+		t.Fatalf("worker's request must be the user's, not the agent's task: %q", r)
+	}
+	worker.revokeAll("cancelled: the user stopped the task", time.Now())
+	if len(parent.auth.active()) != 0 || len(worker.active()) != 0 {
+		t.Fatal("a cancel must revoke the grants everywhere")
+	}
+}
+
+// A user correction or follow-up keeps standing grants (beginTurn replaces
+// the request, not the grants).
+func TestCorrectionKeepsGrants(t *testing.T) {
+	var l authLedger
+	l.beginTurn(authMsg)
+	l.record(authQuote, authMsg, time.Now())
+	l.beginTurn("no, that's wrong — use the other selector")
+	if len(l.active()) != 1 {
+		t.Fatal("a correction must not drop standing grants")
+	}
+}

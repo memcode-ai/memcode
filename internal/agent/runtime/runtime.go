@@ -913,7 +913,9 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 	if base == permissions.Allow && risk >= permissions.Medium {
 		allowReason = "auto-allowed" // would have prompted in ask mode
 	}
-	interactive := !s.readOnly && !s.planCtl.Planning() && !s.planCtl.IsApplying()
+	// Plan APPLY consults the judge too: the approved plan is a standing grant
+	// (authLedger.recordPlan), so what it covers runs without a prompt.
+	interactive := !s.readOnly && !s.planCtl.Planning()
 	// AUTO MODE never asks for routine work (the Claude Code auto-mode contract).
 	// Anything below Dangerous already ran above. A non-catastrophic Dangerous command
 	// (a deploy, a POST, `gh pr merge`, `docker run`) goes to the classifier INSTEAD of
@@ -934,7 +936,6 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 	}
 	// ASK MODE: the authorization judge can only REMOVE a prompt the mode already
 	// raises (explicit authorization → allow) or harden it (block). It never adds one.
-	// Plan APPLY is exempt: the approved plan IS the authorization.
 	if s.effectiveMode() == permissions.ModeAsk && base == permissions.NeedPrompt && !catastrophic &&
 		risk >= permissions.Medium && interactive {
 		switch d, why := s.authorizeCommand(ctx, command, s.auth.request(s.lastUserText), cwd); d {

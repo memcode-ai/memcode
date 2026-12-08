@@ -187,6 +187,11 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 		return d, v.Reason
 	}
 	switch {
+	case v.GrantID <= 0 && strings.TrimSpace(v.GrantQuote) == "":
+		// An allow must cite its evidence: a standing grant or the user's own
+		// words. One that cites neither is the judge's opinion, not the
+		// user's authorization.
+		return "ask", "the verdict cited no authorization from the user"
 	case v.GrantID > 0:
 		g, ok := s.auth.grantActive(v.GrantID)
 		if !ok {
