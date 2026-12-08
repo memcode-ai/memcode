@@ -408,6 +408,21 @@ func toolInputSchema(m map[string]any) anthropicsdk.ToolInputSchemaParam {
 			s.ExtraFields[k] = v
 		}
 	}
+	if len(s.ExtraFields) >= 2 {
+		// The SDK writes ExtraFields in Go map order, so a schema with two or
+		// more extra keywords serialized differently from request to request —
+		// and the tool list is part of the cached prefix, so every reordering
+		// was a full cache miss. Send the whole schema as one deterministic
+		// (key-sorted) JSON object instead.
+		full := make(map[string]any, len(m)+1)
+		for k, v := range m {
+			full[k] = v
+		}
+		full["type"] = "object"
+		if b, err := json.Marshal(full); err == nil {
+			return param.Override[anthropicsdk.ToolInputSchemaParam](json.RawMessage(b))
+		}
+	}
 	return s
 }
 
