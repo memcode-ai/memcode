@@ -133,6 +133,11 @@ func (s *appState) approvalCard() ui.Widget {
 		rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "  " + p.Detail, Style: s.sty.muted}},
 			SoftWrap: true, MaxLines: max, Overflow: ui.TextOverflowEllipsis})
 	}
+	if p.Reason != "" {
+		// WHY this reached the user, from the layer that escalated it.
+		rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "  Why: " + p.Reason, Style: s.sty.warn}},
+			SoftWrap: true, MaxLines: 3, Overflow: ui.TextOverflowEllipsis})
+	}
 	rows = append(rows,
 		ui.SizedBox{Height: 1},
 		ui.RichText{Spans: []ui.TextSpan{{Text: "Do you want to proceed?", Style: s.sty.emph}}},
@@ -151,7 +156,10 @@ func (s *appState) approvalCard() ui.Widget {
 func (s *appState) approvalOptionLabels() []string {
 	p := s.pending
 	remember := "Yes, and don't ask again for edits this session"
-	if cmd := strings.TrimSpace(p.Command); cmd != "" {
+	if p.RememberLabel != "" {
+		// The exact rule the backend will save, and its lifetime.
+		remember = "Yes, and don't ask again for " + p.RememberLabel
+	} else if cmd := strings.TrimSpace(p.Command); cmd != "" {
 		// Scope on the sub-command that DROVE the gate (RiskHead), not the leading token — so
 		// the label matches BOTH the header "(go)" and what the backend actually remembers
 		// (rememberPattern keys on RiskHead). For `cd … && go vet` that's "go", not "cd".

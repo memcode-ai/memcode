@@ -45,6 +45,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/policy"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/runtimes"
+	"github.com/memcode-ai/memcode/internal/sandbox"
 	"github.com/memcode-ai/memcode/internal/scripts"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/sessionprune"
@@ -861,7 +862,8 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 	if matched, denied := permissions.DeniedBy(command, s.denyCommands); denied {
 		return false, command, "this run's capabilities do not include: " + matched
 	}
-	if _, ok := permissions.Match(s.approvals, command, cwd, catastrophic, time.Now()); ok {
+	mr := s.matchRules(ctx, command, cwd, catastrophic)
+	if mr.OK {
 		// Permission provenance, TERSE: one word of trust signal, not a policy essay.
 		s.allowNote("pre-approved")
 		return true, command, ""
@@ -954,9 +956,12 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		}
 		return true, command, ""
 	case permissions.NeedPrompt:
+		rule, subject := permissions.RuleFor(command, s.matchOptions(ctx, cwd))
 		d := s.askApproval(ctx, ApprovalRequest{
 			Title: command, Label: "Bash command", Detail: cwd,
 			Command: command, Cwd: cwd, Editable: true, Risk: risk.String(),
+			Reason:        s.promptReason(ctx, command, catastrophic, mr),
+			RememberLabel: rememberLabel(rule, subject),
 		})
 		if !d.Allow {
 			return false, "", orEmpty(d.Reason, "denied by user")
@@ -967,7 +972,7 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		// re-prompted the very next rm). A rule born from a catastrophic prompt is
 		// saved trusted so Match honors it for catastrophic commands too.
 		if d.Remember {
-			s.rememberApproval(ctx, command, catastrophic)
+			s.rememberApproval(ctx, command, cwd, catastrophic)
 		}
 		run := command
 		if c := strings.TrimSpace(d.Command); c != "" && c != command {
@@ -981,22 +986,99 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 }
 
 // rememberApproval appends a "don't ask again" rule to the editable
-// .memcode/permissions file and reloads the in-memory rules so it takes effect
-// immediately AND persists into future sessions. The pattern is binary-scoped
-// (see rememberPattern). trusted mirrors the prompt that spawned the rule: a
-// rule remembered FROM a catastrophic prompt (rm/…) is saved trusted — the user
-// explicitly said "don't ask again for rm", and if a user allows rm, rm is
-// allowed (silently discarding that choice was the "it keeps asking about the
-// same rm" bug) — while a rule from an ordinary prompt stays untrusted, so a
-// remembered "find *" still can't auto-approve a future catastrophic compound.
-func (s *Session) rememberApproval(ctx context.Context, command string, trusted bool) {
-	pat := rememberPattern(command)
-	if err := permissions.Append(s.root, pat, trusted); err != nil {
-		s.printf("  ⚠ couldn't save approval: %v\n", err)
+// permissions file, reloads the rules, and re-matches the command that was
+// just approved — the confirmation is printed only when the saved rule really
+// covers it (a rule that can't match the command it came from is the "it
+// keeps asking" bug). The rule is keyed on the canonical executable of the
+// part that drove the prompt (permissions.RuleFor); an outside-sandbox
+// approval of a file the agent can rewrite is bound to its digest. trusted
+// mirrors the prompt: a rule remembered FROM a catastrophic prompt is saved
+// trusted, so it covers its own kind; one from an ordinary prompt can't
+// approve a future catastrophic compound.
+func (s *Session) rememberApproval(ctx context.Context, command, cwd string, trusted bool) {
+	opt := s.matchOptions(ctx, cwd)
+	rule, subject := permissions.RuleFor(command, opt)
+	rule.Trusted = trusted
+	if err := permissions.AppendRule(s.root, rule); err != nil {
+		s.printf("  ⚠ couldn't save approval: %v — you'll be asked again\n", err)
 		return
 	}
 	s.approvals = s.loadApprovals(ctx)
-	s.printf("  ✓ won't ask again for %s\n", pat)
+	if r := s.matchRules(ctx, command, cwd, trusted); !r.OK {
+		why := "it doesn't cover `" + orEmpty(r.Head, command) + "`"
+		if r.Reason != "" {
+			why = r.Reason
+		}
+		s.printf("  ⚠ saved %q, but it doesn't match this command (%s) — you'll be asked again\n", rule.Pattern, why)
+		return
+	}
+	s.printf("  ✓ won't ask again for %s\n", rememberLabel(rule, subject))
+}
+
+// rememberLabel spells out what a remembered rule covers and for how long.
+func rememberLabel(rule permissions.Approval, subject string) string {
+	l := "`" + subject + "` (any arguments, this repo, saved"
+	if rule.Digest != "" {
+		l += ", outside the sandbox only while unchanged"
+	}
+	return l + ")"
+}
+
+// matchOptions is the context remembered rules match a command in.
+func (s *Session) matchOptions(ctx context.Context, cwd string) permissions.MatchOptions {
+	dir := s.root
+	if cwd != "" {
+		if filepath.IsAbs(cwd) {
+			dir = cwd
+		} else {
+			dir = filepath.Join(s.root, cwd)
+		}
+	}
+	pol := s.shellPolicy()
+	return permissions.MatchOptions{
+		RuleCwd:       cwd,
+		Dir:           dir,
+		Outside:       outsideSandboxFrom(ctx),
+		AgentWritable: func(p string) bool { return sandbox.Writable(pol, p) },
+		Now:           time.Now(),
+	}
+}
+
+// matchRules checks the remembered rules (catastrophic → trusted rules only).
+func (s *Session) matchRules(ctx context.Context, command, cwd string, catastrophic bool) permissions.MatchResult {
+	rules := s.approvals
+	if catastrophic {
+		rules = nil
+		for _, a := range s.approvals {
+			if a.Trusted {
+				rules = append(rules, a)
+			}
+		}
+	}
+	return permissions.MatchCompound(rules, command, s.matchOptions(ctx, cwd))
+}
+
+// promptReason says why a command reached the user, from the layer that
+// escalated it — never a generic "dangerous command".
+func (s *Session) promptReason(ctx context.Context, command string, catastrophic bool, mr permissions.MatchResult) string {
+	var parts []string
+	if mr.Reason != "" {
+		parts = append(parts, mr.Reason)
+	}
+	if outsideSandboxFrom(ctx) {
+		parts = append(parts, "runs outside the sandbox (it can read credentials and other projects' state)")
+	}
+	v := permissions.Analyze(command)
+	if r := v.Reason(); r != "" {
+		parts = append(parts, r)
+	}
+	if catastrophic {
+		parts = append(parts, "can't be undone: "+clip(permissions.RiskSegment(command), 80))
+	}
+	if len(parts) == 0 {
+		parts = append(parts, "changes files: "+clip(permissions.RiskSegment(command), 80))
+	}
+	return strings.Join(parts, "; ")
 }
 
 // firstWord returns a command's binary — its leading token, SKIPPING leading inline
@@ -1046,10 +1128,8 @@ func rememberPattern(command string) string {
 	// compound while never covering the supabase command the user actually approved).
 	// RiskHead returns the highest-risk sub-command's binary (env-assignments + $(...)
 	// stripped) and falls back to the leading head for all-safe / single commands.
-	if h := permissions.RiskHead(command); h != "" {
-		return h + " *"
-	}
-	return strings.TrimSpace(command)
+	rule, _ := permissions.RuleFor(command, permissions.MatchOptions{})
+	return rule.Pattern
 }
 
 // loadApprovals reads remembered approval rules from the editable

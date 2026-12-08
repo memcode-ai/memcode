@@ -170,3 +170,14 @@ func TestInitializePinsTheSession(t *testing.T) {
 		})
 	}
 }
+
+// The reason reaches protocol clients inside the existing detail field.
+func TestPermissionDetailCarriesReason(t *testing.T) {
+	got := permissionDetail(runtime.ApprovalRequest{Detail: "/repo", Reason: "pushes to a git remote"})
+	if got != "why: pushes to a git remote · /repo" {
+		t.Fatalf("detail = %q", got)
+	}
+	if got := permissionDetail(runtime.ApprovalRequest{Detail: "/repo"}); got != "/repo" {
+		t.Fatalf("no reason: %q", got)
+	}
+}

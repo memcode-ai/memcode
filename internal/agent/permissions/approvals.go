@@ -8,47 +8,37 @@ import (
 // Approval is a remembered allow-rule (the matching view of a stored
 // permission). It is intentionally decoupled from the storage layer.
 type Approval struct {
-	ID        string
-	Pattern   string
-	Cwd       string // "" = any cwd
-	Trusted   bool   // may approve catastrophic commands
+	ID      string
+	Pattern string
+	Cwd     string // "" = any cwd
+	Trusted bool   // may approve catastrophic commands
+	// Digest binds an outside-sandbox approval of an agent-writable file to
+	// its bytes (sha256 hex of the file the pattern names); "" = unbound.
+	Digest    string
 	ExpiresAt *time.Time
 }
 
-// Match reports whether any approval permits the command (in cwd) at time now.
-// catastrophic commands match only a Trusted rule. It returns the matched
-// approval for bookkeeping.
+// Match reports whether the approvals cover the command (in cwd) at time
+// now: every part that isn't Safe must be covered (MatchCompound). A
+// catastrophic command matches only Trusted rules. It returns the rule that
+// covered the riskiest part.
 func Match(approvals []Approval, command, cwd string, catastrophic bool, now time.Time) (Approval, bool) {
+	r := MatchCompound(trustedIf(approvals, catastrophic), command, MatchOptions{RuleCwd: cwd, Now: now})
+	return r.Rule, r.OK
+}
+
+// trustedIf keeps only trusted rules when the whole command is catastrophic.
+func trustedIf(approvals []Approval, catastrophic bool) []Approval {
+	if !catastrophic {
+		return approvals
+	}
+	var out []Approval
 	for _, a := range approvals {
-		if a.ExpiresAt != nil && now.After(*a.ExpiresAt) {
-			continue
-		}
-		if a.Cwd != "" && a.Cwd != cwd {
-			continue
-		}
-		if catastrophic && !a.Trusted {
-			continue
-		}
-		cmd := strings.TrimSpace(command)
-		// Match the raw command OR its EFFECTIVE form (leading env-assignments stripped,
-		// $(...) neutralized) so a saved "grep *" rule also matches "SDK=$(go env GOPATH)
-		// grep …" — otherwise an assignment prefix makes every command look unique and the
-		// rule never fires (the "I keep approving and it keeps asking" bug).
-		if globMatch(a.Pattern, cmd) {
-			return a, true
-		}
-		if eff := EffectiveCommand(cmd); eff != cmd && globMatch(a.Pattern, eff) {
-			return a, true
-		}
-		// Anchor at the highest-risk sub-command — the same call rememberPattern keys
-		// on — so a rule saved from a compound (`echo … && supabase …` → "supabase *")
-		// matches it. Without this, a "don't ask again" for a binary buried mid-pipeline
-		// never fires and re-prompts every turn (the "it forgot I just approved" bug).
-		if seg := RiskSegment(cmd); seg != cmd && globMatch(a.Pattern, seg) {
-			return a, true
+		if a.Trusted {
+			out = append(out, a)
 		}
 	}
-	return Approval{}, false
+	return out
 }
 
 // EffectiveCommand strips leading env-assignments (VAR=val, VAR=$(...)), returning the

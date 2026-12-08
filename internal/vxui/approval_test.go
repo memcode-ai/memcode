@@ -53,3 +53,16 @@ func TestSkillApprovalDeclineIsSkip(t *testing.T) {
 		t.Errorf("Enter on Skip = %q, want %q", got, "cancel")
 	}
 }
+
+// The don't-ask-again row names the exact rule the backend saves and how
+// long it lasts, not a guessed binary.
+func TestApprovalRememberLabelIsTheRule(t *testing.T) {
+	s := &appState{pending: &runtime.ApprovalRequest{
+		Label: "Bash command", Title: "/tmp/bench/ab.sh x", Command: "/tmp/bench/ab.sh x",
+		RememberLabel: "`/private/tmp/bench/ab.sh` (any arguments, this repo, saved)",
+	}}
+	opts := s.approvalOptions()
+	if want := "Yes, and don't ask again for `/private/tmp/bench/ab.sh` (any arguments, this repo, saved)"; opts[1].label != want {
+		t.Fatalf("remember label = %q, want %q", opts[1].label, want)
+	}
+}

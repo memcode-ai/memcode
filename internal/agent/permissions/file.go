@@ -23,12 +23,18 @@ import (
 
 const fileName = "permissions"
 
+// digestMarker introduces a rule's file digest: "<pattern>\t@sha256:<hex>".
+const digestMarker = "@sha256:"
+
 const fileHeader = `# memcode permissions — commands the agent may run without asking.
 #
 # One glob per line; '*' is a wildcard (e.g. "go test *", "git status").
 # Blank lines and lines starting with '#' are ignored.
 # Add a tab + "trusted" after a pattern to also allow matching catastrophic
 # commands (rm -rf, git reset --hard, publish, cloud deploys). Use sparingly.
+# A tab + "@sha256:<hex>" binds an outside-the-sandbox approval of a script
+# to its exact bytes; "write:/abs/dir" lets sandboxed commands write that dir.
+# Every part of a compound command (a && b | c) must be covered by a rule.
 #
 # Edit this file freely — it's yours. ` + "`memcode approve`" + ` appends here, and the
 # "don't ask again" approval option adds a line too.
@@ -65,7 +71,13 @@ func Load(root string) ([]Approval, error) {
 // check reads through the same open handle, so check-and-append can no longer
 // interleave with another process's create.
 func Append(root, pattern string, trusted bool) error {
-	pattern = strings.TrimSpace(pattern)
+	return AppendRule(root, Approval{Pattern: pattern, Trusted: trusted})
+}
+
+// AppendRule is Append for a full rule (a digest-bound one included). A rule
+// with the same pattern and digest is a no-op.
+func AppendRule(root string, rule Approval) error {
+	pattern, trusted := strings.TrimSpace(rule.Pattern), rule.Trusted
 	if pattern == "" {
 		return nil
 	}
@@ -83,7 +95,7 @@ func Append(root, pattern string, trusted bool) error {
 		return err
 	}
 	for _, line := range strings.Split(string(data), "\n") {
-		if a, ok := parseLine(line); ok && a.Pattern == pattern {
+		if a, ok := parseLine(line); ok && a.Pattern == pattern && a.Digest == rule.Digest && a.Trusted == trusted {
 			return nil // already present
 		}
 	}
@@ -92,6 +104,9 @@ func Append(root, pattern string, trusted bool) error {
 		b.WriteString(fileHeader) // brand-new file: header + rule land in ONE write
 	}
 	b.WriteString(pattern)
+	if rule.Digest != "" {
+		b.WriteString("\t" + digestMarker + rule.Digest)
+	}
 	if trusted {
 		b.WriteString("\ttrusted")
 	}
@@ -145,9 +160,14 @@ func parseLine(line string) (Approval, bool) {
 		trusted = true
 		line = line[:len(line)-len("\ttrusted")]
 	}
+	digest := ""
+	if i := strings.LastIndex(line, "\t"+digestMarker); i >= 0 {
+		digest = strings.TrimSpace(line[i+1+len(digestMarker):])
+		line = line[:i]
+	}
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return Approval{}, false
 	}
-	return Approval{Pattern: line, Trusted: trusted}, true
+	return Approval{Pattern: line, Trusted: trusted, Digest: digest}, true
 }

@@ -258,7 +258,7 @@ func (d *driver) approve(ctx context.Context, req runtime.ApprovalRequest) runti
 	drain(d.perm)
 	id := d.nextID()
 	d.emitID(d.currentTurn(), id, wire.MsgPermissionRequest, wire.PermissionRequestData{
-		Title: req.Title, Label: req.Label, Detail: req.Detail,
+		Title: req.Title, Label: req.Label, Detail: permissionDetail(req),
 		Command: req.Command, Cwd: req.Cwd, Risk: req.Risk, Editable: req.Editable,
 	})
 	for {
@@ -272,6 +272,19 @@ func (d *driver) approve(ctx context.Context, req runtime.ApprovalRequest) runti
 			return runtime.ApprovalDecision{Interrupt: true}
 		}
 	}
+}
+
+// permissionDetail carries WHY a request needs a decision inside the existing
+// detail field ("why: pushes to a git remote · <detail>"), so clients see the
+// reason without a change to the vendored protocol surface.
+func permissionDetail(req runtime.ApprovalRequest) string {
+	if req.Reason == "" {
+		return req.Detail
+	}
+	if req.Detail == "" {
+		return "why: " + req.Reason
+	}
+	return "why: " + req.Reason + " · " + req.Detail
 }
 
 func (d *driver) askUser(ctx context.Context, req runtime.AskRequest) runtime.AskResponse {
