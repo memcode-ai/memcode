@@ -401,10 +401,10 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 
 	execCmd := approvedCmd
 	if !in.OutsideSandbox {
-		if err := sandbox.Blocked(sandbox.PolicyFor(false, s.root)); err != nil {
+		if err := sandbox.Blocked(s.shellPolicy()); err != nil {
 			return errResult(sandbox.NestedRefusal(err))
 		}
-		if wrapped, ok := sandbox.Wrap(approvedCmd, sandbox.PolicyFor(false, s.root)); ok {
+		if wrapped, ok := sandbox.Wrap(approvedCmd, s.shellPolicy()); ok {
 			execCmd = wrapped
 		}
 	}

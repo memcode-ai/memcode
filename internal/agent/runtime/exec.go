@@ -1948,11 +1948,21 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 		risk, catastrophic := permissions.ClassifyBash(in.Command)
 		return s.runAnalyticalBash(ctx, pol, in, risk, catastrophic)
 	}
-	ok, command, denial := s.gateShell(ctx, in.Command, in.Cwd, in.OutsideSandbox)
+	var once []string
+	if len(in.AllowWrite) > 0 {
+		if in.OutsideSandbox {
+			return errResult("allow_write and outside_sandbox don't combine: allow_write widens the sandbox, outside_sandbox leaves it. Use allow_write for a blocked write.")
+		}
+		var denial string
+		if once, denial = s.gateWrites(ctx, in.AllowWrite, in.Command, in.Cwd); denial != "" {
+			return errResult("command " + denial)
+		}
+	}
+	ok, command, denial := s.gateShellWith(ctx, in.Command, in.Cwd, in.OutsideSandbox, once)
 	if !ok {
 		return errResult("command " + denial)
 	}
-	return s.runGatedCommandWithDesc(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox)
+	return s.runGatedCommandWrites(ctx, command, in.Cwd, in.Description, in.Background, in.OutsideSandbox, once)
 }
 
 // gateShell is the whole permission decision for a shell command the agent
@@ -1961,6 +1971,11 @@ func (s *Session) bash(ctx context.Context, input json.RawMessage) toolResult {
 // outside-sandbox run, apply the read-only rules, then gateCommand. On refusal
 // denial reads "denied: <why>" for the model.
 func (s *Session) gateShell(ctx context.Context, command, cwd string, outside bool) (ok bool, run, denial string) {
+	return s.gateShellWith(ctx, command, cwd, outside, nil)
+}
+
+// gateShellWith is gateShell for a command carrying one-off write grants.
+func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outside bool, grants []string) (ok bool, run, denial string) {
 	risk, catastrophic := permissions.ClassifyBash(command)
 	if outside && risk < permissions.Dangerous {
 		// Leaving the sandbox exposes memcode's credentials and authority to the
@@ -1981,7 +1996,11 @@ func (s *Session) gateShell(ctx context.Context, command, cwd string, outside bo
 		}
 		return false, "", "denied: " + who + " runs only read-only commands — this one may modify state. Add it to the PLAN as a step to run on execute; don't run it now."
 	}
-	ok, run, reason := s.gateCommand(withOutsideSandbox(ctx, outside), risk, catastrophic, command, cwd)
+	gctx := withOutsideSandbox(ctx, outside)
+	if !outside {
+		gctx = withContained(gctx, sandbox.Contains(s.shellPolicyWith(grants)))
+	}
+	ok, run, reason := s.gateCommand(gctx, risk, catastrophic, command, cwd)
 	if !ok {
 		return false, "", "denied: " + reason
 	}
@@ -2106,6 +2125,12 @@ func (s *Session) runGatedCommandIn(ctx context.Context, command, cwd string, ba
 }
 
 func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, description string, background, outside bool) toolResult {
+	return s.runGatedCommandWrites(ctx, command, cwd, description, background, outside, nil)
+}
+
+// runGatedCommandWrites runs an approved command with this command's one-off
+// write grants added to its containment.
+func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, description string, background, outside bool, grants []string) toolResult {
 	dir := s.root
 	if cwd != "" {
 		if pol := s.analysisPolicy(ctx); pol != nil && pol.AllowScratchpad {
@@ -2140,8 +2165,8 @@ func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, des
 	// the user-visible command.
 	execCommand := command
 	sandboxed := false
+	pol := s.shellPolicyWith(grants)
 	if !outside {
-		pol := sandbox.PolicyFor(s.readOnly, s.root)
 		if err := sandbox.Blocked(pol); err != nil {
 			// Already inside another OS sandbox: Seatbelt can't nest, so the
 			// wrapped command could only die with sandbox_apply. Refuse up
@@ -2252,6 +2277,10 @@ func (s *Session) runGatedCommandWithDesc(ctx context.Context, command, cwd, des
 	}
 	if sandboxed && exitCode != 0 && sandbox.NestingFailure(o+"\n"+e) {
 		fmt.Fprintf(&b, "(this command can't run inside memcode's sandbox: it starts its own sandbox or needs sudo. If it is needed, run it again with outside_sandbox: true — the user is asked first.)\n")
+	} else if sandboxed && exitCode != 0 {
+		if hint := sandboxDenialHint(o+"\n"+e, pol); hint != "" {
+			fmt.Fprintf(&b, "(%s)\n", hint)
+		}
 	}
 	// Only a real failure is reported as an error to the model. A partial (a chained sequence whose
 	// last step returned non-zero but which produced output) is NOT an error — the exit code is in

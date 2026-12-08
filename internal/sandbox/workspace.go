@@ -36,6 +36,10 @@ import (
 // probeTimeout bounds each toolchain/git query.
 const probeTimeout = 2 * time.Second
 
+// Canon is canon for callers outside the package: absolute, symlinks resolved
+// on the longest existing prefix.
+func Canon(p string) string { return canon(p) }
+
 // canon resolves symlinks on the longest existing prefix (see real).
 func canon(p string) string {
 	if p == "" {

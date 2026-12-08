@@ -177,6 +177,10 @@ type (
 		// OutsideSandbox runs the command without memcode's OS sandbox, for a tool
 		// that starts its own sandbox (those can't nest). Always asks the user.
 		OutsideSandbox bool `json:"outside_sandbox,omitempty"`
+		// AllowWrite requests extra writable directories for this command while
+		// it STAYS sandboxed (a capability grant, asked of the user like a
+		// command). Preferred over outside_sandbox for "needs one more dir".
+		AllowWrite []string `json:"allow_write,omitempty"`
 	}
 	MonitorWSInput struct {
 		URL       string   `json:"url"`
@@ -554,7 +558,8 @@ func Defs() []wire.ToolDef {
 				"context":         enum("optional: \"scratchpad\" for isolated analytical experiments in plan/research mode", []string{"scratchpad"}),
 				"description":     str("optional short 3-6 word summary of what the command does"),
 				"background":      boolean("run as a detached background job (long-running commands); returns immediately and hands its exit result back as a new turn"),
-				"outside_sandbox": boolean("only if told the command can't run in memcode's sandbox: run outside it (asks the user)"),
+				"allow_write":     arr("extra dirs this command must write (e.g. [\"~/.gradle\"]); stays sandboxed, asks the user. Use for a blocked write, not outside_sandbox", str("path")),
+				"outside_sandbox": boolean("only if the command can't run sandboxed (own sandbox, credentials, sudo): run outside it (asks the user)"),
 			}, "command"),
 		},
 		{

@@ -195,6 +195,7 @@ type Session struct {
 	supplemental      []ContextItem        // caller-supplied supplemental context (empty for the CLI/Desktop; set only by the agent runtime), injected every turn
 	extraSkillRoots   []string             // caller-supplied extra skill roots (a gateway agent's skills dir); empty for the CLI/Desktop
 	taskAttachments   []input.Attachment   // caller-resolved attachments for the next submitted turn (gateway channel media); consumed by Submit
+	writes            writeGrants          // session-scoped allow_write grants (writegrant.go)
 	editsAllowed      bool                 // user said "don't ask again for edits" this session (scoped: edits only, not commands; never catastrophic)
 
 	lastCompactSummary string // most recent in-session compaction summary (the warm layer)
@@ -882,7 +883,30 @@ func (s *Session) gateCommand(ctx context.Context, risk permissions.Risk, catast
 		// ask mode still prompts (ask prompts for any write) — but it's Medium now, so the
 		// card's "don't ask again" saves an untrusted (ordinary) rule.
 	}
+	// CONTAINED = ALLOWED (Auto). A command that will run under working OS
+	// containment, isn't catastrophic, and whose every effect is local
+	// execution can't reach past the workspace, tmp and caches — the sandbox
+	// already answers the question the judge would be asked, so neither the
+	// judge nor the user is. External effects (push, deploy, cloud, a POST,
+	// a daemon, privileges) aren't contained by a filesystem sandbox and keep
+	// going to the judge or the user below.
+	if s.effectiveMode() == permissions.ModeAuto && !catastrophic && containedFrom(ctx) && !outsideSandboxFrom(ctx) {
+		if v := permissions.Analyze(command); v.LocalOnly() && !v.Catastrophic {
+			if risk >= permissions.Medium {
+				s.allowNote("sandboxed")
+			}
+			return true, command, ""
+		}
+	}
 	base := permissions.Decide(s.effectiveMode(), risk, catastrophic)
+	// An EXTERNAL effect (a push, a deploy, a cloud write, sudo) is never
+	// routine local work, whatever its risk class: Auto sends it to the judge
+	// even when the classifier calls it Medium (a plain `git push`).
+	if s.effectiveMode() == permissions.ModeAuto && base == permissions.Allow && risk >= permissions.Medium {
+		if ext := permissions.Analyze(command).External(); len(ext) > 0 {
+			base = permissions.NeedPrompt
+		}
+	}
 	allowReason := ""
 	if base == permissions.Allow && risk >= permissions.Medium {
 		allowReason = "auto-allowed" // would have prompted in ask mode

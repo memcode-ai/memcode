@@ -21,6 +21,13 @@ type ApprovalRequest struct {
 	Cwd      string // working directory for a command (for the "don't ask again … in <dir>" scope)
 	Editable bool   // whether "allow with edited command" / "don't ask again" apply (commands)
 	Risk     string // risk class label
+	// Reason says why this needs a decision, set by the layer that escalated
+	// ("pushes to a git remote", "writes outside the workspace: ~/.gradle",
+	// "ab.sh changed since you approved running it outside the sandbox").
+	Reason string
+	// RememberLabel spells out exactly what "don't ask again" saves and for how
+	// long ("/private/tmp/bench/ab.sh with any arguments · this repo · saved").
+	RememberLabel string
 	// RememberScopes replaces the single default don't-ask-again option with one card
 	// option per scope (MCP: remember this tool / remember the whole server). When set,
 	// the card reads Execute / <scopes…> / Cancel and Cancel is a plain deny.

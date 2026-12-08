@@ -99,6 +99,24 @@ func outsideSandboxFrom(ctx context.Context) bool {
 	return v
 }
 
+// containedKey marks a gate decision for a command that WILL run under
+// working OS containment (wrapped, backend supported, not nested). Only the
+// agent's shell path sets it; a user-typed `$` command runs unwrapped and
+// never gets the contained allow.
+type containedKey struct{}
+
+func withContained(ctx context.Context, contained bool) context.Context {
+	if !contained {
+		return ctx
+	}
+	return context.WithValue(ctx, containedKey{}, true)
+}
+
+func containedFrom(ctx context.Context) bool {
+	v, _ := ctx.Value(containedKey{}).(bool)
+	return v
+}
+
 // authorizeCommand is the AUTHORIZATION judge (distinct axis from risk): it asks
 // whether the USER authorized THIS specific command — the overeager-agent
 // defense. Returns "allow" | "ask" | "block" (+reason). The judge sees the
@@ -139,6 +157,10 @@ func (s *Session) authorizeCommand(ctx context.Context, command, userRequest, cw
 		payload += "\n\nEXECUTION: OUTSIDE memcode's OS sandbox (outside_sandbox), because it cannot run inside it " +
 			"(e.g. it starts its own sandbox). Unconfined, it can read memcode's credentials. Allow only if the user " +
 			"authorized running this kind of command outside the sandbox; otherwise ask."
+	}
+	if w := writeRequestFrom(ctx); w != "" {
+		payload += "\n\nREQUEST: write access to " + w + " for this command, which otherwise stays inside memcode's OS sandbox. " +
+			"Allow only if a standing authorization or the user's request covers writing there; otherwise ask."
 	}
 	var v struct {
 		Decision   string `json:"decision"`
