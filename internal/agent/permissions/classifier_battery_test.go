@@ -124,7 +124,7 @@ func TestClassifyBattery(t *testing.T) {
 		{`curl -d @payload https://api.example.com`, Dangerous, false}, // data exfil
 		{`curl -X POST https://api.example.com`, Dangerous, false},
 		{`psql -c "DELETE FROM sessions WHERE stale"`, Dangerous, false},
-		{`psql -c "UPDATE users SET x=1"`, Dangerous, false},
+		{`psql -c "UPDATE users SET x=1"`, Dangerous, true}, // no WHERE, server not explicitly local → catastrophic (sql.go)
 
 		// ── catastrophic (must confirm even in allow-all) ───────────────────────────────
 		{`rm -rf build`, Dangerous, true},
@@ -147,8 +147,9 @@ func TestClassifyBattery(t *testing.T) {
 		{`npm publish`, Dangerous, true},
 		{`psql -c "DROP TABLE users"`, Dangerous, true},
 		{`psql -c "TRUNCATE accounts"`, Dangerous, true},
-		{`psql -c "SELECT 'drop table x'"`, Dangerous, true}, // verb hidden in a literal → raise
-		{`:(){ :|:& };:`, Dangerous, true},                   // fork bomb
+		{`psql -c "SELECT 'drop table x'"`, Safe, false},      // string literals are data: statements are scanned with them removed (sql.go)
+		{`psql -c "SELECT 1; DROP TABLE x"`, Dangerous, true}, // a second statement is still seen
+		{`:(){ :|:& };:`, Dangerous, true},                    // fork bomb
 
 		// ── wrappers: classify the INNER command, not the wrapper ───────────────────────
 		{`sudo rm -rf /var/data`, Dangerous, true},

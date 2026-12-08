@@ -281,6 +281,7 @@ var cloudReadVerbs = set(
 	"get-caller-identity", "inspect", "api-resources", "cluster-info", "plan", "preview",
 	"explain", "view", "search", "ps", "images", "stats", "diff", "port", "config",
 	"contexts", "projects", "accounts", "whatif", "validate", "test", "check", "ping",
+	"watch", "checks", "browse",
 )
 
 // cloud write/destructive verbs.
@@ -700,6 +701,9 @@ func classifyArgv(argv []string, depth int) (Risk, bool) {
 	}
 	args := argv[1:]
 
+	if head == "command" && len(args) > 0 && (args[0] == "-v" || args[0] == "-V") {
+		return Safe, false // `command -v x` looks x up; it runs nothing
+	}
 	// Wrappers that run another command (sudo/bash -c/docker exec/…): classify the
 	// INNER command instead of the wrapper.
 	if depth < 4 {
@@ -738,6 +742,10 @@ func classifyArgv(argv []string, depth int) (Risk, bool) {
 			return Dangerous, true
 		}
 		return classifyCloud(head, args)
+	case head == "gh" || head == "glab":
+		// gh/glab are <noun> <verb>: `gh run view` reads a run; reading the
+		// noun as a cloud verb ("run") made it a write.
+		return classifyCloud(head, forgeVerbArgs(args))
 	case cloudCLIs[head]:
 		return classifyCloud(head, args)
 	case sqlClients[head]:
@@ -917,6 +925,15 @@ func gitListsOnly(args []string, sub string) bool {
 // (`go env GOPATH`, `npm config get`, `npm audit`) stays Safe while its writing sibling
 // (`go env -w`, `npm config set`, `npm audit fix`, `go fmt`, `npm version patch`) is Medium.
 func classifyPkg(head string, args []string) (Risk, bool) {
+	if interpreters[head] {
+		// An interpreter's operands are a program and ITS arguments: `python3
+		// x.py list` runs x.py, whatever its argument reads like. Only a
+		// version query is a read.
+		if len(args) == 1 && (args[0] == "--version" || args[0] == "-V" || args[0] == "-v") {
+			return Safe, false
+		}
+		return Medium, false
+	}
 	switch firstNonFlag(args) {
 	case "env":
 		if hasAnyFlag(args, "-w", "-u") {
@@ -1080,6 +1097,22 @@ func classifyCloud(head string, args []string) (Risk, bool) {
 	return Dangerous, false // unrecognized cloud operation → conservative
 }
 
+// forgeVerbArgs drops a gh/glab noun (pr, run, issue, release, repo, …) so
+// the verb after it is what classifyCloud reads. `gh api` keeps its operands
+// (it can send any method) and so stays unrecognized → Dangerous.
+func forgeVerbArgs(args []string) []string {
+	for i, a := range args {
+		if strings.HasPrefix(a, "-") {
+			continue
+		}
+		if a == "api" {
+			return args
+		}
+		return append(append([]string(nil), args[:i]...), args[i+1:]...)
+	}
+	return args
+}
+
 // isDestructiveCloudVerb reports whether a cloud subcommand token destroys shared state —
 // the bare verb (delete/destroy/terminate/uninstall/reset/rm/rmi), an AWS hyphenated form
 // (delete-*, terminate-*, destroy-*), or a heroku colon form (apps:destroy, pg:reset).
@@ -1092,9 +1125,10 @@ func isDestructiveCloudVerb(v string) bool {
 	return hasAnyPrefix(v, "delete-", "destroy-", "terminate-") // aws delete-bucket / terminate-instances
 }
 
-// classifySQL inspects the inline SQL (-c/-e/--command/--eval/--query). A write/DDL
-// verb → Dangerous; read-only → Safe; no inline SQL (interactive session) → Medium.
-func classifySQL(argv []string) (Risk, bool) {
+// classifyQueryVerbs is the token scan for non-SQL query clients (mongo,
+// redis-cli): -c/-e/--eval/--query text; a write verb → Dangerous; drop/
+// truncate catastrophic; a recognized read → Safe; nothing inline → Medium.
+func classifyQueryVerbs(argv []string) (Risk, bool) {
 	var sql strings.Builder
 	for _, flag := range []string{"--command", "--eval", "-c", "-e", "--query"} {
 		if v, ok := flagValue(argv, flag); ok && v != "" {

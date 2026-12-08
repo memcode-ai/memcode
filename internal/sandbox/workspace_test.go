@@ -225,3 +225,49 @@ func TestWorkspaceEnforces(t *testing.T) {
 		}
 	}
 }
+
+// Plan mode's analytical policy (runtime runAnalyticalBash): reads this
+// project's own state, writes only its scratchpad, never the project, and has
+// no network.
+func TestAnalyticalPolicyEnforces(t *testing.T) {
+	requireSandbox(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home")
+	}
+	base, err := os.MkdirTemp(home, ".memcode-plan-test-*")
+	if err != nil {
+		t.Skipf("probe dir: %v", err)
+	}
+	defer os.RemoveAll(base)
+	base = real(base)
+	repo := filepath.Join(base, "repo")
+	state := filepath.Join(base, "state")
+	proj := filepath.Join(state, "projects", "this")
+	sp := real(t.TempDir())
+	for _, d := range []string{repo, filepath.Join(proj, "sessions")} {
+		os.MkdirAll(d, 0o755)
+	}
+	os.WriteFile(filepath.Join(proj, "sessions", "e.jsonl"), []byte("{}"), 0o600)
+	sh := &Shield{Root: repo, ProjectState: proj, StateHome: state,
+		NoAccess:  []string{filepath.Join(state, "projects")},
+		StateRead: []string{filepath.Join(proj, "sessions")}}
+	pol := Policy{Mode: ReadOnly, Root: repo, Scratchpad: sp, StrictScratchpad: true, DenyNetwork: true, Shield: sh}
+	run := func(line string) error {
+		return exec.Command("sh", "-c", mustWrap(t, line, pol)).Run()
+	}
+	if err := run("cat " + shq(filepath.Join(proj, "sessions", "e.jsonl"))); err != nil {
+		t.Errorf("plan must read this project's state: %v", err)
+	}
+	if err := run("touch " + shq(filepath.Join(sp, "x"))); err != nil {
+		t.Errorf("plan must write its scratchpad: %v", err)
+	}
+	if err := run("touch " + shq(filepath.Join(repo, "x"))); err == nil {
+		t.Error("plan must not write the project")
+	}
+	if _, err := exec.LookPath("curl"); err == nil {
+		if err := run("curl -s -m 5 -o /dev/null https://example.com"); err == nil {
+			t.Error("plan must have no network")
+		}
+	}
+}

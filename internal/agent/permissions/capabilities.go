@@ -189,6 +189,10 @@ func capsArgv(argv []string, depth int, caps map[Capability]bool) {
 			return
 		}
 	}
+	if head == "command" && len(args) > 0 && (args[0] == "-v" || args[0] == "-V") {
+		caps[CapExecLocal] = true // a lookup
+		return
+	}
 	if depth < 4 {
 		if inner, ok := innerCommand(head, args, argv); ok {
 			if strings.TrimSpace(inner) == "" {
@@ -221,7 +225,11 @@ func capsArgv(argv []string, depth int, caps map[Capability]bool) {
 			return
 		}
 	case head == "terraform" || head == "tofu" || cloudCLIs[head]:
-		if r, _ := classifyCloud(head, args); r >= Dangerous || (head != "docker" && head != "podman" && hasAnyFlag(args, "-destroy", "--destroy")) {
+		cargs := args
+		if head == "gh" || head == "glab" {
+			cargs = forgeVerbArgs(args)
+		}
+		if r, _ := classifyCloud(head, cargs); r >= Dangerous || (head != "docker" && head != "podman" && hasAnyFlag(args, "-destroy", "--destroy")) {
 			switch {
 			case head == "gh" || head == "glab":
 				caps[CapVCSRemote] = true

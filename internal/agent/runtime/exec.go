@@ -1982,14 +1982,27 @@ func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outsid
 		// command: never silent, in any mode but allow-all.
 		risk = permissions.Dangerous
 	}
-	// In read-only contexts (explore / read-only chat), resolve the AMBIGUOUS middle
-	// (Medium) with a cheap classifier check — it can confirm read-only (→ auto-run)
-	// or flag a likely mutation (→ confirm). Deterministic Safe/Dangerous are trusted as-is.
-	if !catastrophic && (s.readOnly || s.chatReadOnly) {
+	readOnly := s.readOnly || s.chatReadOnly
+	// Read-only contexts (explore / Read Only chat) under a working ReadOnly
+	// sandbox answer the ambiguous middle DETERMINISTICALLY: a Medium command
+	// with only local effects runs contained — nothing but tmp and caches is
+	// writable and the network is cut (runGatedCommandWrites) — so no LLM call
+	// is needed to guess whether it writes. Without a backend, the cheap
+	// classifier still resolves Medium (confirm read-only → run; likely
+	// mutation → refuse). Deterministic Safe/Dangerous are trusted as-is.
+	if readOnly && !catastrophic && risk == permissions.Medium && !outside &&
+		sandbox.Contains(s.shellPolicyWith(grants)) && permissions.Analyze(command).LocalOnly() {
+		if matched, denied := permissions.DeniedBy(command, s.denyCommands); denied {
+			return false, "", "denied: this run's capabilities do not include: " + matched
+		}
+		s.allowNote("read-only sandbox")
+		return true, command, ""
+	}
+	if !catastrophic && readOnly {
 		risk = s.refineRisk(ctx, command, risk)
 	}
 	// Read-only contexts are READ-ONLY for bash too.
-	if (s.readOnly || s.chatReadOnly) && (risk > permissions.Safe || catastrophic) {
+	if readOnly && (risk > permissions.Safe || catastrophic) {
 		who := "a read-only explorer"
 		if s.chatReadOnly {
 			who = "a Read Only session (no mutation until you leave Read Only — e.g. /plan then Execute)"
@@ -2003,6 +2016,9 @@ func (s *Session) gateShellWith(ctx context.Context, command, cwd string, outsid
 	ok, run, reason := s.gateCommand(gctx, risk, catastrophic, command, cwd)
 	if !ok {
 		return false, "", "denied: " + reason
+	}
+	if ro, changed := permissions.ReadonlySQLite(run); changed {
+		run = ro // a read stays a read even if the query was misjudged
 	}
 	return true, run, ""
 }
@@ -2166,6 +2182,13 @@ func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, descr
 	execCommand := command
 	sandboxed := false
 	pol := s.shellPolicyWith(grants)
+	if (s.readOnly || s.chatReadOnly) && pol.Mode == sandbox.ReadOnly {
+		// A read-only context's non-Safe command ran on the strength of its
+		// containment: cut the network too, so it can't send anything out.
+		if r, _ := permissions.ClassifyBash(command); r > permissions.Safe {
+			pol.DenyNetwork = true
+		}
+	}
 	if !outside {
 		if err := sandbox.Blocked(pol); err != nil {
 			// Already inside another OS sandbox: Seatbelt can't nest, so the
@@ -2277,7 +2300,7 @@ func (s *Session) runGatedCommandWrites(ctx context.Context, command, cwd, descr
 	}
 	if sandboxed && exitCode != 0 && sandbox.NestingFailure(o+"\n"+e) {
 		fmt.Fprintf(&b, "(this command can't run inside memcode's sandbox: it starts its own sandbox or needs sudo. If it is needed, run it again with outside_sandbox: true — the user is asked first.)\n")
-	} else if sandboxed && exitCode != 0 {
+	} else if sandboxed && exitCode != 0 && !s.readOnly && !s.chatReadOnly {
 		if hint := sandboxDenialHint(o+"\n"+e, pol); hint != "" {
 			fmt.Fprintf(&b, "(%s)\n", hint)
 		}

@@ -63,7 +63,7 @@ func (s *Session) shellPolicy() sandbox.Policy { return s.shellPolicyWith(nil) }
 
 // shellPolicyWith adds this command's one-off grants.
 func (s *Session) shellPolicyWith(extra []string) sandbox.Policy {
-	p := sandbox.PolicyFor(s.readOnly, s.root)
+	p := sandbox.PolicyFor(s.readOnly || s.chatReadOnly, s.root)
 	if p.Mode == sandbox.Workspace {
 		p.AllowWrite = append(append(append([]string(nil), s.persistentWriteGrants()...), s.writes.list()...), extra...)
 	}

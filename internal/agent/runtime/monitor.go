@@ -401,10 +401,16 @@ func (s *Session) monitorStart(ctx context.Context, in tools.MonitorInput) toolR
 
 	execCmd := approvedCmd
 	if !in.OutsideSandbox {
-		if err := sandbox.Blocked(s.shellPolicy()); err != nil {
+		pol := s.shellPolicy()
+		if (s.readOnly || s.chatReadOnly) && pol.Mode == sandbox.ReadOnly {
+			if r, _ := permissions.ClassifyBash(approvedCmd); r > permissions.Safe {
+				pol.DenyNetwork = true // same rule as bash: a contained read-only run gets no network
+			}
+		}
+		if err := sandbox.Blocked(pol); err != nil {
 			return errResult(sandbox.NestedRefusal(err))
 		}
-		if wrapped, ok := sandbox.Wrap(approvedCmd, s.shellPolicy()); ok {
+		if wrapped, ok := sandbox.Wrap(approvedCmd, pol); ok {
 			execCmd = wrapped
 		}
 	}

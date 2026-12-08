@@ -233,3 +233,26 @@ func TestSandboxDenialHint(t *testing.T) {
 		t.Fatalf("ordinary failure got a hint: %q", h)
 	}
 }
+
+// Read Only under a working ReadOnly sandbox: a Medium command runs contained
+// with zero judge or risk-classifier calls; a Dangerous one is refused.
+func TestReadOnlyContainedIsDeterministic(t *testing.T) {
+	s, j, prompts := containedSession(t, permissions.ModeAuto)
+	s.chatReadOnly = true
+	if !sandbox.Contains(s.shellPolicy()) {
+		t.Skip("no working OS sandbox here (nested or no backend): the LLM fallback applies; run scripts/test-host.sh")
+	}
+	ok, _, d := s.gateShell(context.Background(), "go vet ./... && python3 analyze.py", "", false)
+	if !ok {
+		t.Fatalf("contained Medium command refused in Read Only: %s", d)
+	}
+	if c := j.take(); c["classify"]+c["authorize"] != 0 || *prompts != 0 {
+		t.Fatalf("Read Only must decide without the LLM: %v prompts=%d", c, *prompts)
+	}
+	if ok, _, _ := s.gateShell(context.Background(), "git push origin main", "", false); ok {
+		t.Fatal("an external effect must stay refused in Read Only")
+	}
+	if pol := s.shellPolicy(); pol.Mode != sandbox.ReadOnly {
+		t.Fatalf("Read Only runs under ReadOnly containment, got %v", pol.Mode)
+	}
+}
