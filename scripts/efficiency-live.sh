@@ -8,6 +8,10 @@
 #   claude      `claude -p --output-format json` (usage + cost of the run)
 #   codex       `codex exec --json` token_count events
 #
+# Multi-turn memcode runs (A/B of two builds on one workload) use
+# scripts/bench-drive.py, which drives `memcode run --protocol stream-json`
+# and returns the session's usage.jsonl records.
+#
 # Costs real subscription/API usage and takes hours. Nothing runs unless the
 # harness is on PATH. Results land in $OUT (default /tmp/efficiency-live).
 #
