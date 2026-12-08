@@ -45,7 +45,7 @@ const maxApplyContinuations = 3
 // applyContinue drives the next contract step after the model paused for prose mid-apply.
 // Completion of an apply is runtime-owned state (see the contract-continuation branch in
 // runLoop), so this is the loop's answer to a pause — not a behavioral rule for the model.
-const applyContinue = "Steps from the approved plan are still pending. If you stopped deliberately — a major deviation or a blocker — put it to the user with ask_user now. Otherwise continue with the next pending step, keeping the todo list's statuses current as you finish steps."
+const applyContinue = "[Runtime continuation — not a user message.] The approved contract is unchanged. Carry out the next executable step; do not request plan approval again. If a specific step requires additional authorization or cannot proceed, mark that step blocked and report the dependency."
 
 // todoSig fingerprints the todo list's progress state so apply continuations can tell
 // advancing from spinning.

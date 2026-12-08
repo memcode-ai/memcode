@@ -276,6 +276,47 @@ func TestApplyTurnRunsToCompletion(t *testing.T) {
 	}
 }
 
+// A stale or scripted plan tool call must never tell an applying model to
+// return to research while the controller still owns the approved contract.
+func TestApplyRejectsPlanReentry(t *testing.T) {
+	ctx := context.Background()
+	const contract = "1. Implement the approved change"
+	calls := 0
+	prov := provFunc(func(r wire.Request) wire.Response {
+		calls++
+		for _, def := range r.Tools {
+			if def.Name == tools.EnterPlan || def.Name == tools.ExecutePlan || def.Name == tools.CancelPlan {
+				t.Errorf("planning tool %s advertised during apply", def.Name)
+			}
+		}
+		if calls == 1 {
+			return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
+				{Type: "tool_use", ID: "reenter", Name: tools.EnterPlan, Input: json.RawMessage(`{}`)},
+			}}
+		}
+		for _, msg := range r.Messages {
+			for _, b := range msg.Blocks {
+				if strings.Contains(b.Text, "Entered plan mode") {
+					t.Error("false planning instructions reached the next apply request")
+				}
+			}
+		}
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("Finished")}}
+	})
+	s := newSess(nil, prov, t.TempDir(), "opus", permissions.ModeAllowAll, io.Discard)
+	armApplyForTest(s, contract)
+	if r := s.enterPlanTool(ctx, json.RawMessage(`{}`)); !r.isError {
+		t.Errorf("enter_plan reported success during apply: %s", r.text())
+	}
+	msgs := []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock(applyExecuteInstruction)}}}
+	if _, _, err := s.runLoop(ctx, s.applySpec(contract), &msgs); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || s.planCtl.ApplyContract() != contract {
+		t.Fatalf("calls = %d, apply contract = %q", calls, s.planCtl.ApplyContract())
+	}
+}
+
 // TestExecutePlanOfferedOnlyInPlanMode: the tool is advertised to the executive only while
 // planning — never in normal chat (where there's no plan) or to read-only explorers.
 func TestExecutePlanOfferedOnlyInPlanMode(t *testing.T) {

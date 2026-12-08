@@ -473,6 +473,9 @@ func (s *Session) dispatch(ctx context.Context, u wire.Block) toolResult {
 // transitions at this tool-execution boundary, so plan mode owns the NEXT turn cleanly. Idempotent;
 // the human still owns approve/execute (the model gets no path to self-approve — see cancelPlanTool).
 func (s *Session) enterPlanTool(ctx context.Context, in json.RawMessage) toolResult {
+	if s.planCtl.IsApplying() {
+		return errResult("An approved plan is already applying. No phase change occurred.")
+	}
 	if s.planCtl.Planning() {
 		return textResult("already in plan mode — keep researching, ask any clarifying questions, then propose the plan for the user to approve.")
 	}
@@ -485,6 +488,9 @@ func (s *Session) enterPlanTool(ctx context.Context, in json.RawMessage) toolRes
 		opts = append(opts, WithYolo())
 	}
 	s.EnterPlan(ctx, opts...)
+	if !s.planCtl.Planning() {
+		return errResult("Plan mode did not start. No new plan was opened.")
+	}
 	s.AnnouncePlan(p.Yolo)
 	return textResult("Entered plan mode. Research the task with read-only tools, ASK the user clarifying questions on any decision-blocking fork, then present a concrete step-by-step plan. Do NOT edit or execute — the user approves the plan before anything runs.")
 }
@@ -1052,8 +1058,8 @@ func (s *Session) allowTool(name string) bool {
 	}
 	if name == tools.EnterPlan {
 		// The executive's door INTO plan mode — normal chat only (not while already planning,
-		// not to read-only explorers/reviewers).
-		return !s.readOnly && !s.planCtl.Planning()
+		// not during apply, nor to read-only explorers/reviewers).
+		return !s.readOnly && !s.planCtl.InFlow()
 	}
 	if name == tools.CancelPlan || name == tools.ExecutePlan {
 		// Offered ONLY while planning: cancel_plan abandons; execute_plan approves+executes (the
