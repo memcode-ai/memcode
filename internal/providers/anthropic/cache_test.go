@@ -150,3 +150,19 @@ func TestBuildWireVolatileAfterHistoryKeepsPrefixStable(t *testing.T) {
 		t.Fatalf("caller history mutated: %#v", hist[2].Blocks)
 	}
 }
+
+// Session-scoped context stays in the cached prefix (an uncached system block
+// before the history, covered by the conversation breakpoint); only the small
+// per-turn volatile half trails the history.
+func TestBuildWireSessionContextStaysInPrefix(t *testing.T) {
+	hist := []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}
+	w := buildWire(wire.Request{System: "DOCTRINE", SystemSession: "MEMCODE.md rules", SystemVolatile: "[today]", Messages: hist}, 100, false, "")
+	sys := w.System.([]sysBlock)
+	if len(sys) != 2 || sys[1].Text != "MEMCODE.md rules" || sys[1].CacheControl != nil {
+		t.Fatalf("system = %#v", sys)
+	}
+	last := w.Messages[0].Blocks
+	if len(last) != 2 || last[1].Text != "[today]" {
+		t.Fatalf("volatile must trail the history: %#v", last)
+	}
+}

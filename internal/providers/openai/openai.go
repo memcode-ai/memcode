@@ -130,6 +130,16 @@ func (o *OpenAI) client(extraOpts ...option.RequestOption) oai.Client {
 	return oai.NewClient(opts...)
 }
 
+func joinNonEmpty(parts ...string) string {
+	var out []string
+	for _, p := range parts {
+		if strings.TrimSpace(p) != "" {
+			out = append(out, p)
+		}
+	}
+	return strings.Join(out, "\n\n")
+}
+
 // promptCacheKey is the session id as a prompt_cache_key: the id itself when
 // it fits the API's 64-character limit, else its sha256 hex.
 func promptCacheKey(session string) string {
@@ -293,8 +303,10 @@ func (o *OpenAI) buildParams(r wire.Request, maxTok int) responses.ResponseNewPa
 	// whole conversation and bust OpenAI's automatic prefix cache every turn (a room flip or
 	// the daily date rollover would re-bill the entire history). The volatile half rides on
 	// the LAST user message instead (see buildInputItems), outside the cached prefix.
-	if r.System != "" {
-		p.Instructions = oai.String(r.System)
+	if inst := joinNonEmpty(r.System, r.SystemSession); inst != "" {
+		// Session-scoped context changes rarely, so it joins the cached
+		// instruction prefix; only the per-turn volatile half trails the input.
+		p.Instructions = oai.String(inst)
 	}
 
 	// Reasoning effort: set for every level except EffortDefault (omitted, so the

@@ -616,26 +616,26 @@ func (s *Session) Run(ctx context.Context, task string) (Result, error) {
 	// Point at the skill dirs (don't dump blurbs) — the model greps/reads on demand and
 	// recruits any discovered skill by name via the skill tool.
 	if idx := s.capabilitiesIndex(); idx != "" { // deferred tools: one line each, turned on when needed
-		sys = sys.withExtra(idx)
+		sys = sys.withSession(idx)
 	}
 	s.prefetchCapabilities(task) // the task names a deferred capability → its tool is on from the first call
 	if ptr := skillsPointer(skills.RootsIn(s.root, s.extraSkillRoots)); ptr != "" {
-		sys = sys.withExtra(ptr)
+		sys = sys.withSession(ptr)
 	}
 	if ptr := scriptsPointer(s.scripts); ptr != "" {
-		sys = sys.withExtra(ptr)
+		sys = sys.withSession(ptr)
 	}
 	if kp := knowledgePointer(s.root); kp != "" { // name the built-in knowledge packs (lead with detected stacks)
-		sys = sys.withExtra(kp)
+		sys = sys.withSession(kp)
 	}
 	if s.userMd = s.userInstructions(ctx); s.userMd != "" { // MEMCODE.md / CLAUDE.md standing instructions
-		sys = sys.withExtra(s.userMd)
+		sys = sys.withSession(s.userMd)
 	}
 	if s.memoryMd = s.userMemory(ctx); s.memoryMd != "" { // durable memory (global + project), facts not rules
-		sys = sys.withExtra(s.memoryMd)
+		sys = sys.withSession(s.memoryMd)
 	}
 	if blk := supplementalBlock(s.supplemental); blk != "" { // caller-supplied context (agent runtime); empty for CLI
-		sys = sys.withExtra(blk)
+		sys = sys.withSession(blk)
 	}
 	if nudge := s.skillNudge(task); nudge != "" { // the task names an installed skill → point right at it
 		sys = sys.withExtra(nudge)

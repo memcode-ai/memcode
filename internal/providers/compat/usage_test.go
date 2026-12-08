@@ -1,6 +1,7 @@
 package compat
 
 import (
+	"encoding/json"
 	"testing"
 
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -25,5 +26,26 @@ func TestApplyUsageSplitsCacheWritesAndReasoning(t *testing.T) {
 	applyUsage(&legacy, &Usage{PromptTokens: 1000, CompletionTokens: 5, PromptTokensDetails: &PromptTokensDetails{CachedTokens: 600}})
 	if legacy.InputTokens != 400 || legacy.CacheWriteTokens != 0 || legacy.TotalInput() != 1000 {
 		t.Fatalf("legacy usage = %+v", legacy)
+	}
+}
+
+// With session-scoped context the system messages are stable, session,
+// volatile, in that order (an older gateway joins 2+ into volatile).
+func TestEncodeSessionSystemOrder(t *testing.T) {
+	tr := New(Config{BaseURL: "http://x", Token: "t"})
+	body, err := tr.encodeBody(wire.Request{Pin: "m", System: "S", SystemSession: "SESS", SystemVolatile: "V",
+		Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range body.Messages {
+		if m.Role == "system" {
+			b, _ := json.Marshal(m.Content)
+			got = append(got, string(b))
+		}
+	}
+	if len(got) != 3 || got[0] != `"S"` || got[1] != `"SESS"` || got[2] != `"V"` {
+		t.Fatalf("system messages = %v", got)
 	}
 }

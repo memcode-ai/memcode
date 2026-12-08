@@ -203,7 +203,7 @@ func TestColdStartOrientationUsesPriorSession(t *testing.T) {
 		t.Error("expected a non-empty focus digest from the prior session")
 	}
 	// The injected prompt carries the focus digest.
-	if !strings.Contains(b.sys.extra, "OPEN THREADS") || !strings.Contains(b.sys.extra, "keyprobe") {
+	if !strings.Contains(b.sys.session, "OPEN THREADS") || !strings.Contains(b.sys.session, "keyprobe") { // session-scoped context (stays in the cached prefix)
 		t.Error("StartChat should inject the prior-session focus orientation into the system prompt")
 	}
 	s.EndChat(ctx)

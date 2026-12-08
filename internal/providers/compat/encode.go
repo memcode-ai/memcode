@@ -67,8 +67,15 @@ func (t *Transport) encodeBody(r wire.Request, stream bool) (ChatRequest, error)
 	// The two-system convention: first = stable cacheable prefix, second =
 	// volatile suffix. An empty stable half still emits (as "") when a volatile
 	// half exists, so the halves keep their positions server-side.
-	if r.System != "" || r.SystemVolatile != "" {
+	// With session-scoped context the halves become three: stable, session,
+	// volatile. A gateway that knows the convention keeps the session message in
+	// the cached prefix; an older one joins messages 2+ into the volatile half,
+	// exactly as before.
+	if r.System != "" || r.SystemVolatile != "" || r.SystemSession != "" {
 		body.Messages = append(body.Messages, ChatMessage{Role: "system", Content: StringContent(r.System)})
+	}
+	if r.SystemSession != "" {
+		body.Messages = append(body.Messages, ChatMessage{Role: "system", Content: StringContent(r.SystemSession)})
 	}
 	if r.SystemVolatile != "" {
 		body.Messages = append(body.Messages, ChatMessage{Role: "system", Content: StringContent(r.SystemVolatile)})

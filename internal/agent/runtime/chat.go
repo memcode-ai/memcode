@@ -103,19 +103,19 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	// for every installed skill, ≈100+ with host plugins, would be wasted context == money).
 	// The model greps/reads them on demand and loads one with the skill tool. See skills.Roots.
 	if idx := s.capabilitiesIndex(); idx != "" { // deferred tools: one line each, turned on when needed
-		sys = sys.withExtra(idx)
+		sys = sys.withSession(idx)
 	}
 	if ptr := skillsPointer(skills.RootsIn(s.root, s.extraSkillRoots)); ptr != "" {
-		sys = sys.withExtra(ptr)
+		sys = sys.withSession(ptr)
 	}
 	if ptr := scriptsPointer(s.scripts); ptr != "" {
-		sys = sys.withExtra(ptr)
+		sys = sys.withSession(ptr)
 	}
 	if kp := knowledgePointer(s.root); kp != "" { // name the built-in knowledge packs (lead with detected stacks)
-		sys = sys.withExtra(kp)
+		sys = sys.withSession(kp)
 	}
 	if o := s.priorSessionOrientation(ctx); o != "" {
-		sys = sys.withExtra(o)
+		sys = sys.withSession(o)
 	}
 	// Promote/demote standing preferences based on accumulated evidence. Silent:
 	// the threshold (≥3 signals, ≥2 sessions, weighted score ≥ 2.0) is the gate.
@@ -127,7 +127,7 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	// weight, ≤10 lines). The model sees these as standing context.
 	prefBlock, prefIDs := s.inlinePrefsTop(ctx)
 	if prefBlock != "" {
-		sys = sys.withExtra(prefBlock)
+		sys = sys.withSession(prefBlock)
 	}
 	// Same rigor for distilled failure lessons: promote what recurred across
 	// sessions, then surface the top lessons as background DATA (never
@@ -135,7 +135,7 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	s.applyLessonPromotions(ctx)
 	lessonBlock, lessonIDs := s.inlineLessonsTop()
 	if lessonBlock != "" {
-		sys = sys.withExtra(lessonBlock)
+		sys = sys.withSession(lessonBlock)
 	}
 	// What memcode is doing, or has stopped doing, unattended. Injected as
 	// context rather than presented as a card: the answer to "should I automate
@@ -143,7 +143,7 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	// CLI repo", "use the v3 path" — and every one of those is a sentence the
 	// task tool already takes.
 	if ab := s.inlineAutomations(ctx); ab != "" {
-		sys = sys.withExtra(ab)
+		sys = sys.withSession(ab)
 	}
 	// Record WHICH rules rode this session's prompt — the adherence judge may
 	// only score rules the model actually saw. Dual-write like every signal:
@@ -169,7 +169,7 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	// User session_start hooks: whatever they print becomes standing context
 	// (env facts, sprint notes — deterministic injection the user owns).
 	if out := s.runSessionHooks(ctx, hooks.SessionStart); out != "" {
-		sys = sys.withExtra("Session-start hook context (user-configured):\n" + out)
+		sys = sys.withSession("Session-start hook context (user-configured):\n" + out)
 	}
 	s.enableCapabilitiesUsedIn(resumedMsgs) // a resumed history's deferred tool calls keep their tools declared
 	st := &ChatState{sys: sys, messages: resumedMsgs}
@@ -503,16 +503,16 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 		base = base.withFact("extramile", "on")
 	}
 	if s.userMd != "" { // user's MEMCODE.md rides every turn (chat + plan), as standing doctrine
-		base = base.withExtra(s.userMd)
+		base = base.withSession(s.userMd)
 	}
 	if s.memoryMd != "" { // durable memory (global + project) rides every turn as background facts
-		base = base.withExtra(s.memoryMd)
+		base = base.withSession(s.memoryMd)
 	}
 	if s.chatReadOnly { // the Shift+Tab / /mode "Read Only" stop: investigate freely, mutate nothing
-		base = base.withExtra("You are in a READ ONLY session: edit_file/apply_patch, bash (any mutating command), todo, artifact publish/update/delete, dispatch, and agent are all UNAVAILABLE this turn — they will be denied if called. You can still investigate/search/browse/reason and answer questions. If the user wants real changes made, use /plan: the plan selector offers leaving Read Only to execute it.")
+		base = base.withSession("You are in a READ ONLY session: edit_file/apply_patch, bash (any mutating command), todo, artifact publish/update/delete, dispatch, and agent are all UNAVAILABLE this turn — they will be denied if called. You can still investigate/search/browse/reason and answer questions. If the user wants real changes made, use /plan: the plan selector offers leaving Read Only to execute it.")
 	}
 	if blk := supplementalBlock(s.supplemental); blk != "" { // caller-supplied context (agent runtime); empty for CLI
-		base = base.withExtra(blk)
+		base = base.withSession(blk)
 	}
 	s.prefetchCapabilities(b.Text)                  // request names a deferred capability → its tool is on for this turn and after
 	if nudge := s.skillNudge(b.Text); nudge != "" { // request names an installed skill → point right at it

@@ -70,7 +70,8 @@ func (s *Session) contextComponents(st *ChatState) []ContextComponent {
 		layout := len(st.sys.facts["layout"])
 		add("doctrine (stable, cached)", len(stable)-layout)
 		add("layout", layout)
-		add("volatile (date, room, pointers, MEMCODE.md, memory)", len(volatile))
+		add("session context (MEMCODE.md, memory, pointers; cached)", len(st.sys.session))
+		add("per-turn volatile (date, room, nudges; uncached)", len(volatile))
 	}
 	if tb, err := json.Marshal(s.toolDefs()); err == nil {
 		add("tool schemas", len(tb))

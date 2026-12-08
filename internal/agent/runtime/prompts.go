@@ -9,6 +9,7 @@ package runtime
 
 import (
 	"math/rand"
+	"strings"
 	stdruntime "runtime"
 
 	"github.com/memcode-ai/memcode/internal/doctrine"
@@ -21,9 +22,23 @@ import (
 // transport's compose hook renders it (cli/internal/doctrine) just before
 // encoding.
 type promptSpec struct {
-	mode  string
-	facts map[string]string
-	extra string
+	mode    string
+	facts   map[string]string
+	extra   string // per-turn text (nudges, scratchpad) — rides after the history
+	session string // session-scoped context — stays in the cached prefix (see wire.Request.SystemSession)
+}
+
+// withSession returns a copy with session-scoped context appended: text that
+// stays the same turn after turn (instruction files, memory, pointers).
+func (p promptSpec) withSession(t string) promptSpec {
+	if t == "" {
+		return p
+	}
+	if p.session != "" {
+		p.session += "\n\n"
+	}
+	p.session += t
+	return p
 }
 
 // withFact returns a copy of the spec with one fact added/replaced (the spec is
@@ -70,6 +85,7 @@ func (p promptSpec) request(r wire.Request) wire.Request {
 		r.Facts = nil
 		r.System = stable
 		r.SystemVolatile = volatile
+		r.SystemSession = p.session
 		return r
 	}
 	// Unknown mode / missing fact: fall through to the legacy stamp — the
@@ -78,6 +94,9 @@ func (p promptSpec) request(r wire.Request) wire.Request {
 	r.Mode = p.mode
 	r.Facts = p.facts
 	r.System = p.extra
+	if p.session != "" {
+		r.System = strings.TrimSpace(p.session + "\n\n" + p.extra)
+	}
 	return r
 }
 

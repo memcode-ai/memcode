@@ -140,7 +140,7 @@ func EstimateToolTokens(tools []wire.ToolDef) int {
 // EstimateRequestTokens estimates the total input prompt tokens of an already-composed
 // wire.Request (system prompt + volatile system facts + tool schemas + messages).
 func EstimateRequestTokens(req wire.Request) int {
-	tok := EstimateTextTokens(req.System) + EstimateTextTokens(req.SystemVolatile)
+	tok := EstimateTextTokens(req.System) + EstimateTextTokens(req.SystemSession) + EstimateTextTokens(req.SystemVolatile)
 	tok += EstimateToolTokens(req.Tools)
 	tok += EstimateTokens(req.Messages)
 	return tok

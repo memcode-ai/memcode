@@ -177,15 +177,15 @@ func TestContextSizes(t *testing.T) {
 			// instruction and memory files are representative fixtures.
 			sp := s.chatSpec(overview)
 			extras := []struct{ name, text string }{
-				{"volatile.capabilities_index", s.capabilitiesIndex()},
-				{"volatile.skills_pointer", skillsPointer(skills.RootsIn(s.root, nil))},
-				{"volatile.knowledge_pointer", knowledgePointer(s.root)},
-				{"volatile.memcode_md(fixture)", strings.Repeat("- prefer table-driven tests in this repo\n", 100)},
-				{"volatile.memory(fixture)", strings.Repeat("- the gateway lives in another repo\n", 50)},
+				{"session.capabilities_index", s.capabilitiesIndex()},
+				{"session.skills_pointer", skillsPointer(skills.RootsIn(s.root, nil))},
+				{"session.knowledge_pointer", knowledgePointer(s.root)},
+				{"session.memcode_md(fixture)", strings.Repeat("- prefer table-driven tests in this repo\n", 100)},
+				{"session.memory(fixture)", strings.Repeat("- the gateway lives in another repo\n", 50)},
 			}
 			for _, e := range extras {
 				add("chat", e.name, len(e.text))
-				sp = sp.withExtra(e.text)
+				sp = sp.withSession(e.text)
 			}
 			return sp
 		}},
@@ -209,6 +209,7 @@ func TestContextSizes(t *testing.T) {
 		layout := spec.facts["layout"]
 		add(mc.name, "doctrine.stable", len(stable)-len(layout))
 		add(mc.name, "doctrine.layout", len(layout))
+		add(mc.name, "doctrine.session", len(spec.session))
 		add(mc.name, "doctrine.volatile", len(volatile))
 		defs := s.toolDefs()
 		if mc.name == "plan" {
@@ -232,7 +233,7 @@ func TestContextSizes(t *testing.T) {
 			summary := "[conversation summary]\n" + strings.Repeat("- decided X because Y\n", 60)
 			add("chat", "compaction.summary_example", len(summary))
 
-			req := wire.Request{System: stable, SystemVolatile: volatile + "\n" + volatileMarker,
+			req := wire.Request{System: stable, SystemSession: spec.session, SystemVolatile: volatile + "\n" + volatileMarker,
 				Tools: defs, Messages: history, MaxTokens: 4096}
 			placements = encodeAll(t, req)
 		}
@@ -260,6 +261,7 @@ func TestContextSizes(t *testing.T) {
 	budgets := map[string]int{
 		"doctrine.stable":   contextBudgetStable,
 		"doctrine.volatile": contextBudgetVolatile,
+		"doctrine.session":  contextBudgetSession,
 		"tools.schemas":     contextBudgetTools,
 	}
 	for _, r := range rows {
@@ -292,12 +294,13 @@ func TestContextSizes(t *testing.T) {
 }
 
 // Byte budgets for TestContextSizes (see the file comment). Measured
-// 2026-12-07: chat stable doctrine 20.6 KB, chat volatile 6.9 KB (with the
-// 4 KB MEMCODE.md + 1.8 KB memory fixtures), tool schemas 26.7 KB (31 tools),
-// provider bodies ≤1.03x the neutral content.
+// 2026-12-07/08: chat stable doctrine 20.6 KB; session context 6.9 KB (with the
+// 4 KB MEMCODE.md + 1.8 KB memory fixtures); per-turn volatile ~0.1 KB; tool
+// schemas 26.7 KB (31 tools); provider bodies ≤1.03x the neutral content.
 const (
 	contextBudgetStable      = 24 << 10
-	contextBudgetVolatile    = 12 << 10
+	contextBudgetVolatile    = 2 << 10  // per-turn only: date, room, voice, nudges
+	contextBudgetSession     = 12 << 10 // instruction files, memory, pointers
 	contextBudgetTools       = 32 << 10
 	contextBudgetEncodeRatio = 1.25
 )

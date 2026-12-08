@@ -187,9 +187,17 @@ type Request struct {
 	// cache-safely — Anthropic as a second, uncached system block, chat/
 	// completions as a trailing system message, so the stable prefix still
 	// auto-caches.
-	SystemVolatile string    `json:"system_volatile,omitempty"`
-	Tools          []ToolDef `json:"tools,omitempty"`
-	MaxTokens      int       `json:"max_tokens,omitempty"`
+	SystemVolatile string `json:"system_volatile,omitempty"`
+
+	// SystemSession is session-scoped context that changes rarely (instruction
+	// files, memory, skill/knowledge/capability pointers, standing preferences).
+	// It is not per-turn, so adapters keep it INSIDE the cached prefix (after the
+	// stable doctrine, before the history); only the small per-turn SystemVolatile
+	// rides after the history. Measured: moving all of it after the history paid
+	// ~900 uncached tokens on every request to save a rare history rewrite.
+	SystemSession string    `json:"system_session,omitempty"`
+	Tools         []ToolDef `json:"tools,omitempty"`
+	MaxTokens     int       `json:"max_tokens,omitempty"`
 
 	// ToolChoice, when set to a tool name, FORCES the model to call that tool — the
 	// reliable cross-provider path to structured output (Anthropic tool_choice / OpenAI

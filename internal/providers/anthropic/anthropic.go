@@ -314,6 +314,12 @@ func buildWire(r wire.Request, maxTok int, stream bool, ccIdentity string) wireR
 		// SEPARATE, uncached block AFTER it (so it's still sent, just never cached).
 		sys = append(sys, sysBlock{Type: "text", Text: r.System, CacheControl: ephemeral1h})
 	}
+	if r.SystemSession != "" {
+		// Session-scoped context: no breakpoint of its own, but it precedes the
+		// history, so the conversation breakpoint caches it (read at 0.1x). It
+		// changes rarely; when it does, the history is re-written once.
+		sys = append(sys, sysBlock{Type: "text", Text: r.SystemSession})
+	}
 	volatileTail := r.SystemVolatile != "" && endsWithUser(r.Messages)
 	if r.SystemVolatile != "" && !volatileTail {
 		// No user message to carry it (an empty or assistant-prefilled

@@ -454,6 +454,9 @@ func (g *Gemini) buildConfig(r wire.Request, maxTok int) *genai.GenerateContentC
 		cfg.MaxOutputTokens = int32(maxTok)
 	}
 	if sys := r.System; sys != "" {
+		if r.SystemSession != "" {
+			sys = strings.TrimRight(sys, "\n") + "\n\n" + r.SystemSession
+		}
 		if r.SystemVolatile != "" {
 			sys = strings.TrimRight(sys, "\n") + "\n\n" + r.SystemVolatile
 		}

@@ -20,7 +20,9 @@
 // third-party tooling:
 //
 //  1. system-messages convention: first system message = cacheable stable
-//     prefix, second = volatile suffix (3+ concatenate into volatile);
+//     prefix, last = per-turn volatile suffix; with 3+, the middle ones are
+//     session-scoped context (instruction files, memory, pointers) that stays
+//     in the cached prefix;
 //  2. `memcode_billing` + `memcode_binding` on the request — the payer
 //     (byok_only | credits) and the execution-binding claim the gateway
 //     VALIDATES and ENFORCES (never chosen server-side). The standard `user`
