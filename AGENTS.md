@@ -25,4 +25,6 @@ Some tests run commands through memcode's OS sandbox (macOS Seatbelt, Linux bubb
 - `MEMCODE_TEST_REQUIRE_SANDBOX=1`: an unavailable sandbox fails the test instead of skipping it. The `sandbox-macos` CI job sets this.
 - New tests: call `sandboxtest.Require(t)` when the test asserts containment, or `sandboxtest.RequireExecution(t)` when it only executes commands through sandboxed paths. Never hand-roll sandbox detection.
 
+The permission model (containment, the gate, remembered rules, `allow_write`) is described in `docs/PERMISSIONS.md`.
+
 In production, a memcode that is nested inside another sandbox refuses commands up front (it never runs them unconfined on its own). `memcode doctor` reports this, and only an approved `outside_sandbox` run executes them.

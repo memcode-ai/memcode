@@ -30,6 +30,8 @@ Sources checked during the audit (2026-12-07/08):
   usage-limit suspension.
 - Accounting: per-request records sum to the ledger (tests). Retried and failed attempts
   are now visible: the live runs recorded 403 retries and limit errors with zero usage.
+- Permissions: contained local work in Auto makes zero judge calls and zero prompts (live
+  session and a replay of 5,041 recorded calls); see "Permissions: contain by default".
 
 **Implemented, verified by tests only:**
 - Anthropic schema determinism.
@@ -46,6 +48,7 @@ Sources checked during the audit (2026-12-07/08):
 - Gemini placement.
 - Native compaction (not recommended yet).
 - Gateway OpenAI access to `gpt-6.2-sol`.
+- Network allowlisting inside the bash sandbox (a domain proxy).
 
 ## How the numbers were taken
 
@@ -490,7 +493,98 @@ the existing `NativeCompactor` seam for API-key sources only, after a live probe
 source. (The code comment previously named the Anthropic beta `compact-2026-09-04`; the
 current docs say `compact-2026-01-12`.)
 
+## Permissions: contain by default (built 2026-12-08, `docs/PERMISSIONS.md`)
+
+Routine commands were prompting or going to the authorization judge for three
+reasons:
+
+- they needed `outside_sandbox` to read this project's own memcode state;
+- "don't ask again" saved rules that couldn't match (a path-invoked `ab.sh`
+  saved as `ab.sh *`);
+- a compound command was matched on one part only.
+
+Now:
+
+- the default bash policy is Workspace containment;
+- in Auto, a contained command whose effects are all local runs with no judge
+  call and no prompt;
+- remembered rules are per part and canonical, and are verified before "won't
+  ask again" is printed.
+
+### Replay of recorded sessions (`tools/permreport`)
+
+5,041 bash and monitor calls from 119 sessions (last 30 days) were replayed
+through the gate before (`d350bee6`) and after (`6f020374`) with the same
+harness:
+
+- a fake judge that always answers "ask";
+- an approver that always approves with "don't ask again";
+- saved rules loaded at session start.
+
+| | before | after | after, own-state reads sandboxed* |
+|---|---|---|---|
+| prompts (all modes) | 41 | 35 | 33 |
+| identical command re-prompted after "don't ask again" | 0 | 0 | 0 |
+| same-head re-prompts (loose) | 12 | 11 | 11 |
+| judge calls (all modes) | 126 | 118 | 114 |
+| Auto: prompts | 8 | 8 | 8 |
+| Auto: judge calls | 95 | 93 | 91 |
+| Auto: judge calls for local work | most of 95 | **0** | **0** |
+| Ask: prompts | 33 | 27 | 25 |
+| LLM risk-refinement calls | 0 | 0 | 0 |
+
+\* 33 of the 119 recorded `outside_sandbox` runs only read memcode's state for
+the project; the shield now allows that, so these runs stay sandboxed.
+
+After the change, Auto's judge calls come from three causes: outside-sandbox
+runs (49), `git push` (38), and privilege (4). `git push` is newly judged
+because it's tagged `vcsRemote`; before, it auto-ran as Medium. Of the
+remaining outside-sandbox runs, 45 really do need to leave the sandbox: the
+host test suite and bench runs that start memcode, which can't nest Seatbelt.
+The remaining Auto prompts are all catastrophic. The loose same-head
+re-prompts are different compounds that share a risk head (an approved
+`python3 …` followed by a `python3 … | paste | awk`). They aren't repeats of
+an approved command.
+
+The first baseline measured 47 prompts and 175 judge calls. That run didn't load
+saved rules at session start, which inflated it. The table above uses the
+corrected harness on both sides.
+
+### Live Auto session (sonnet, `memcode 0.56.24-dev+6f020374`, scratch Go repo)
+
+`ls`, `python3 -c`, `sqlite3` on this project's `state.db` (auto `-readonly`), a
+generated `gen.sh`, `go build`, `go test`, the built binary: all ran with no
+prompt. The session made **0** classify or authorize calls, only 8 main-loop
+requests. Every `permission_decision` note reads `sandboxed` / `execLocal`.
+`touch ~/x` failed with "Operation not permitted", wasn't retried, and the
+file doesn't exist.
+
+### Judge cost (recorded usage, all projects)
+
+The 56 recorded `classify` requests (97,574 tokens, 2.3 s average) are 2.7% of
+the input+output tokens of all requests and about 19% of inference wall time.
+Before this change they mixed the authorization judge with the routing judges.
+The judge is now metered as its own purpose (`authorize`), and `usagereport`
+reports its calls, tokens and latency separately.
+
+### Claude Code and Codex (checked 2026-12-08)
+
+| | Claude Code | Codex CLI | memcode |
+|---|---|---|---|
+| Writable by default | cwd (+ `allowWrite`) | cwd, `/tmp`, `$TMPDIR` (+ `writable_roots`) | each repo root + its git common dir, `/tmp`, `$TMPDIR`, user cache dir, toolchain-reported stores (+ `allow_write` grants) |
+| Protected inside writable | `.claude` settings, `.mcp.json`, shell rc files, `.git` hooks and config | all of `.git` (incl. worktree gitdirs), `.codex`, `.agents` | `.git/hooks`, `.git/config`, shell rc files; `~/.memcode` write-denied |
+| Sandboxed commands run unasked | only with `autoAllowBashIfSandboxed` (default **false** since 2.1.325) | per `approval_policy` (`on-request` / `never`) | Auto: yes when every effect is local; deny, ask and catastrophic still apply |
+| Needs more | per-path `allowWrite`, per-domain network prompts | `--add-dir`, escalated run with approval | `allow_write` prompt (stays sandboxed); `outside_sandbox` digest-bound |
+| Network | proxy, domain allowlist | off in workspace-write | **on** (gap; proxy is the follow-up) |
+
+Sources: code.claude.com/docs/en/sandboxing, developers.openai.com/codex/config-reference,
+openai/codex#15505.
+
 ## Open items
+
+- **Permissions: network inside the sandbox.** Workspace commands keep the
+  network; contained auto-allow catches network writes only by static tagging. A
+  domain-allowlist proxy is the follow-up.
 
 - **Codex path history caching.** Cache reads stop at 9,600 tokens. Find what changes
   in the request after that prefix (reasoning-item round-trip, item ids, or the trailing
