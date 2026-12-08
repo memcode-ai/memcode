@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -384,6 +385,16 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 			s.persistTranscript(st)
 		}
 	}()
+	// What the previous turn left behind, read before this turn resets it: the
+	// task-boundary check below needs it.
+	_, suspendedNow := s.Suspended()
+	boundary := boundaryState{
+		prevFailed:  s.turnFailed.Load() || s.lastErr != nil,
+		openTodos:   pendingTodos(s.todosSnapshot()),
+		runningJobs: s.RunningJobs(),
+		suspended:   suspendedNow || s.pendingResume != nil || b.Text == ResumeAfterLimitInstruction,
+		analytical:  s.planCtl.Analytical() || s.planCtl.IsApplying(),
+	}
 	s.lastErr = nil // fresh turn; set below if the loop returns a terminal error
 	s.turnFailed.Store(false)
 	// A session reopened while parked on a usage limit: wait out what is left
@@ -459,7 +470,16 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	// is what gets routed (keeping the turn on the cheap lane instead of spilling on
 	// context_over_lanes). No-op until the session is long.
 	s.compactIfNeeded(ctx, st)
-	st.messages = appendUserTurn(st.messages, s.userBlocks(ctx, b))
+	// Task boundary: a new, independent request after a finished task stops
+	// carrying that task's tool outputs (deterministic; no model call).
+	userBlocks := s.userBlocks(ctx, b)
+	if res, ok := s.evictAtTaskBoundary(&st.messages, b.Text, boundary); ok {
+		userBlocks = append(userBlocks, wire.TextBlock(boundaryNote(res)))
+		s.printf("%s\n", metaStyle.Render(fmt.Sprintf(
+			"  ⊙ new task: moved %d earlier tool output(s) out of context (~%dK → ~%dK tokens; re-readable)",
+			res.Evicted, res.TokensBefore/1000, res.TokensAfter/1000)))
+	}
+	st.messages = appendUserTurn(st.messages, userBlocks)
 	s.logUser(b) // episodic memory: what the user actually asked, in order
 	// In plan mode the system prompt and tools are research-only; otherwise the room's
 	// mode shapes strategy this turn (repair/explain/explore/…).

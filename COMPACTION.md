@@ -30,9 +30,26 @@ calibrated full-request projection, so on a calibration ratio near 1 the ladder 
 first and this trigger is a backstop. See docs/EFFICIENCY_AUDIT.md for why they aren't
 merged yet.
 
-Finished work is **not** evicted at a task boundary: an unrelated new request carries
-the previous task's tool output until one of the triggers above fires (measured in
-`context_fixtures_test.go`; a task-boundary eviction is proposed in the audit).
+**Task boundary** (`taskboundary.go`): when a new user turn starts after the previous
+task finished, its tool outputs are moved out of context before the new message is
+appended. This is deterministic and makes no model call. The previous task counts as
+finished when:
+- the last message is the assistant's final text;
+- the turn didn't fail;
+- no todo is open;
+- no background job is running;
+- no usage-limit suspension is pending;
+- the session isn't in plan, research or apply mode.
+
+The new message must also read as independent: no continuation opener ("also", "no,",
+"go ahead", …), no back-reference ("it", "that", "the test", …), at least five words, and
+no file or identifier that the earlier tool calls touched. The pass runs only when at
+least 4K tokens of tool output are inline.
+
+Before anything is replaced, the full transcript is archived to
+`sessions/<id>/history/NNN-task-boundary.json`. Non-read outputs are saved as artifacts,
+and read outputs point at their file. Prose, decisions and tool calls stay word for word,
+and the new turn gets a one-line note naming the archive.
 
 Thresholds are configurable via `config.json` (`context`) and `MEMCODE_CONTEXT_*`
 env vars; `MEMCODE_COMPACT_BUDGET` (`off` disables proactive compaction) and
