@@ -154,3 +154,28 @@ func TestFileDigestRoundTrip(t *testing.T) {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }
+
+// Multi-verb tools key rules on the subcommand: approving one verb never
+// pre-approves another (git archive ≠ git push, npm test ≠ npm publish).
+func TestRulesKeyOnSubcommand(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"git -C repo archive HEAD":  "git archive *",
+		"npm test -- --watch=false": "npm test *",
+		"docker build -t x .":       "docker build *",
+		"go test ./...":             "go *",
+	} {
+		if r, _ := RuleFor(cmd, MatchOptions{}); r.Pattern != want {
+			t.Errorf("%q → %q, want %q", cmd, r.Pattern, want)
+		}
+	}
+}
+
+func TestSubcommandRuleMatchesGlobalFlags(t *testing.T) {
+	rules := []Approval{{Pattern: "git archive *"}}
+	if r := MatchCompound(rules, "git -C repo archive HEAD | head -c 10", MatchOptions{}); !r.OK {
+		t.Fatal("git archive * must cover git -C repo archive")
+	}
+	if r := MatchCompound(rules, "git -C repo push", MatchOptions{}); r.OK {
+		t.Fatal("git archive * must not cover a push")
+	}
+}

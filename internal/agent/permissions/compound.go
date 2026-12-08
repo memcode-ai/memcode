@@ -265,7 +265,8 @@ func coverPart(approvals []Approval, p part, opt MatchOptions, depth int) (Appro
 		if !usable(a, opt, p.cat) {
 			continue
 		}
-		if !ruleMatches(a.Pattern, p.text) && (p.raw == "" || !ruleMatches(a.Pattern, p.raw)) {
+		if !ruleMatches(a.Pattern, p.text) && (p.raw == "" || !ruleMatches(a.Pattern, p.raw)) &&
+			strings.TrimSpace(a.Pattern) != partKey(p)+" *" {
 			continue
 		}
 		if opt.Outside && p.subject != "" && opt.AgentWritable != nil && opt.AgentWritable(p.subject) {
@@ -369,9 +370,32 @@ func RulesFor(command string, approvals []Approval, opt MatchOptions) (rules []A
 	return rules, subjects
 }
 
+// subcommandTools have verbs with very different reach (git archive vs git
+// push, npm test vs npm publish): their remembered rules key on the
+// subcommand, so approving one verb never pre-approves another.
+var subcommandTools = set("git", "gh", "glab", "docker", "podman", "kubectl", "helm", "gcloud", "aws", "az",
+	"vercel", "fly", "flyctl", "heroku", "supabase", "netlify", "wrangler", "terraform", "tofu", "pulumi",
+	"npm", "pnpm", "yarn", "bun", "cargo", "pip", "pip3", "gem", "twine", "brew", "systemctl", "launchctl")
+
+// partKey is what a part's rule is keyed on: the canonical executable, plus
+// the subcommand for a multi-verb tool.
+func partKey(p part) string {
+	if subcommandTools[baseHead(p.exe)] {
+		sub := firstNonFlag(p.argv[1:])
+		if baseHead(p.exe) == "git" {
+			sub = gitSubcommand(p.argv[1:]) // skips -C <dir> / -c k=v
+		}
+		if sub != "" && !strings.ContainsAny(sub, "/=_") {
+			return p.exe + " " + sub
+		}
+	}
+	return p.exe
+}
+
 func ruleForPart(p part, opt MatchOptions) (Approval, string) {
-	rule := Approval{Pattern: p.exe + " *"}
-	subject := p.exe
+	key := partKey(p)
+	rule := Approval{Pattern: key + " *"}
+	subject := key
 	if opt.Outside && p.subject != "" && opt.AgentWritable != nil && opt.AgentWritable(p.subject) {
 		if d, err := FileDigest(p.subject); err == nil {
 			rule.Digest = d

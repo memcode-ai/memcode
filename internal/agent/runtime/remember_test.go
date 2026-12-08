@@ -153,3 +153,33 @@ func TestRememberApprovalVerifiesMatch(t *testing.T) {
 		t.Fatalf("unverifiable rule must not be confirmed:\n%s", out.String())
 	}
 }
+
+// "Don't ask again" on a compound covers the whole compound: every part that
+// needed a rule gets one (the catastrophic part's trusted), so the same shape
+// doesn't prompt again. Before, only the riskiest part was saved and the
+// rest re-prompted forever.
+func TestRememberCoversEveryPartOfACompound(t *testing.T) {
+	s, _, _ := containedSession(t, permissions.ModeAsk)
+	prompts := 0
+	s.approve = func(context.Context, ApprovalRequest) ApprovalDecision {
+		prompts++
+		return ApprovalDecision{Allow: true, Remember: true}
+	}
+	ctx := context.Background()
+	first := "rm -rf /tmp/m1 && mkdir -p /tmp/m1/x && git archive HEAD | tar -x -C /tmp/m1/x && cp README.md /tmp/m1/x/"
+	if ok, _, d := s.gateShell(ctx, first, "", false); !ok {
+		t.Fatal(d)
+	}
+	next := "rm -rf /tmp/m2 && mkdir -p /tmp/m2/x && git archive v1 | tar -x -C /tmp/m2/x && cp cli.py /tmp/m2/x/"
+	if ok, _, d := s.gateShell(ctx, next, "", false); !ok || prompts != 1 {
+		t.Fatalf("the same compound shape must not prompt again: ok=%v prompts=%d %s", ok, prompts, d)
+	}
+	// Approving `git archive` as part of a compound doesn't pre-approve git push.
+	if r := s.matchRules(ctx, "git push origin main", "", false); r.OK {
+		t.Fatal("a rule saved for git archive must not cover git push")
+	}
+	// The untrusted parts' rules never cover a catastrophic use of themselves.
+	if r := s.matchRules(ctx, "git reset --hard HEAD~3", "", true); r.OK {
+		t.Fatal("a rule saved for an ordinary git part must not cover git reset --hard")
+	}
+}
