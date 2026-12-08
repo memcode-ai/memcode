@@ -100,7 +100,7 @@ func (s *Session) setCompactionStatus(st CompactionStatus) {
 }
 
 // NativeCompactor is an optional capability a direct single-vendor provider can
-// implement when server-side compaction (e.g. Anthropic compact-2026-09-04 or
+// implement when server-side compaction (e.g. Anthropic compact-2026-01-12 / compact_20260112 or
 // OpenAI /responses/compact) is available and portable for the session. Never
 // assumed present on subscriptions, gateways, or compatible endpoints.
 type NativeCompactor interface {

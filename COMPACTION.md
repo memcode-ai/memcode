@@ -14,10 +14,25 @@ blocks, provider-calibrated token ratios, reserved output budget, and safety
 margin) against the serving model's effective context budget:
 
 - **< 70%** (`prune_pct`): normal operation; message prefix untouched for prompt-cache hits.
+  One exception: at a new user turn, once the transcript passes about half of the
+  compaction budget (`earlyEvictTrigger`), stale tool results beyond the newest 8–32
+  are replaced by artifact pointers (cross-turn early eviction).
 - **70–80%**: safely prune superseded duplicate reads and offload recoverable tool outputs to persistent session artifacts.
 - **80–85%** (`compact_pct`): proactively compact at safe boundaries when hysteresis (`min_gain_pct`, default 15%) confirms real regrowth and recoverable head tokens.
 - **85–90%** (`require_pct`): mandatory compaction before further model requests across chat, reflection, research, planning, synthesis, continuations, and subagents (including verified ID-complete intra-turn compaction `PlanIntraTurn` for marathon single-turn runs).
 - **> 90%** (`hard_cap_pct`): spill oversized individual blocks to lossless session artifacts and block requests that cannot fit before provider dispatch, keeping reactive `ErrContextOverflow` recovery strictly as an emergency fallback.
+
+A second, older trigger also runs at the start of each user turn
+(`compactIfNeeded`): it compares the **uncalibrated, messages-only** estimate against
+`compactBudget()` (80% of the window, or of the serving lane's input budget), with a
+back-off that requires 20% regrowth since the last compaction. The ladder above uses the
+calibrated full-request projection, so on a calibration ratio near 1 the ladder fires
+first and this trigger is a backstop. See docs/EFFICIENCY_AUDIT.md for why they aren't
+merged yet.
+
+Finished work is **not** evicted at a task boundary: an unrelated new request carries
+the previous task's tool output until one of the triggers above fires (measured in
+`context_fixtures_test.go`; a task-boundary eviction is proposed in the audit).
 
 Thresholds are configurable via `config.json` (`context`) and `MEMCODE_CONTEXT_*`
 env vars; `MEMCODE_COMPACT_BUDGET` (`off` disables proactive compaction) and
@@ -76,7 +91,7 @@ Environment variable overrides (validated and clamped to safe non-decreasing bou
 - **Provider-native compaction status (`NativeCompactor` seam vs adapters)**:
   `NativeCompactor` (`internal/agent/runtime/compact.go`) defines the extension
   interface under the single `Session` orchestrator, with automatic fallback to
-  `stagedCheckpointStrategy`. **Live Anthropic (`compact-2026-09-04`) and OpenAI
+  `stagedCheckpointStrategy`. **Live Anthropic (beta `compact-2026-01-12`, edit `compact_20260112`) and OpenAI
   (`/responses/compact`) provider adapters do NOT currently implement
   `NativeCompactor`** — their server-returned compaction blocks/encrypted items are
   vendor-opaque (breaking mid-session `/model` switches across vendors and
@@ -201,6 +216,9 @@ session still compacts to stay cheap and fast. Coarse is fine.
 ## Surface + telemetry
 
 - Manual `/compact` command.
+- `/context` shows the window fill (latest provider-reported input), the estimated
+  composition of the next request, cached vs uncached input, request counts, and the
+  compaction / artifact-eviction history; `--detail` reads `sessions/<id>/usage.jsonl`.
 - Telemetry: `raw_history_tokens`, `summary_tokens`, `compacted_turns`,
   `context_after_compaction`.
 
