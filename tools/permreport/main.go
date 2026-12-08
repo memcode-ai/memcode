@@ -11,6 +11,9 @@
 // The replay is deterministic: the fake judge always answers "ask" and the
 // fake approver always approves with "don't ask again", so a repeated prompt
 // for an equivalent command is a remembered rule that failed to match.
+// -native also replays the outside_sandbox runs that only read memcode's own
+// state as sandboxed (the shield now allows that), estimating the effect of
+// agents no longer needing to leave the sandbox for it.
 // Reading ~/.memcode/projects needs to run outside memcode's sandbox (the
 // shield hides other projects' transcripts); the replay itself writes only
 // under a temporary MEMCODE_HOME.
@@ -79,6 +82,7 @@ func main() {
 	out := flag.String("out", "/tmp/perm-baseline.json", "report path")
 	corpus := flag.String("corpus", "/tmp/perm-corpus.jsonl", "where to write the extracted calls")
 	replay := flag.Bool("replay", true, "replay the calls through the current gate (runs go test)")
+	native := flag.Bool("native", false, "replay own-state-reading outside_sandbox runs as sandboxed")
 	flag.Parse()
 
 	calls, rec, err := extract(*home, time.Now().Add(-*since))
@@ -90,7 +94,7 @@ func main() {
 	}
 	rep := Report{Generated: time.Now().UTC(), Home: *home, Since: since.String(), Recorded: rec}
 	if *replay {
-		raw, err := runReplay(*corpus)
+		raw, err := runReplay(*corpus, *native)
 		if err != nil {
 			rep.ReplayErr = err.Error()
 		}
@@ -286,11 +290,14 @@ func writeCorpus(path string, calls []Call) error {
 
 // runReplay drives runtime's TestPermReplay over the corpus and returns the
 // report it wrote.
-func runReplay(corpus string) (json.RawMessage, error) {
+func runReplay(corpus string, native bool) (json.RawMessage, error) {
 	report := filepath.Join(os.TempDir(), fmt.Sprintf("perm-replay-%d.json", os.Getpid()))
 	defer os.Remove(report)
 	cmd := exec.Command("go", "test", "-count=1", "-run", "^TestPermReplay$", "./internal/agent/runtime/")
 	cmd.Env = append(os.Environ(), "MEMCODE_PERM_CORPUS="+corpus, "MEMCODE_PERM_REPORT="+report)
+	if native {
+		cmd.Env = append(cmd.Env, "MEMCODE_PERM_NATIVE=1")
+	}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("%v\n%s", err, out)
 	}
