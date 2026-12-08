@@ -18,16 +18,27 @@ the user, with a specific reason.
 
 | | Workspace (normal sessions) | ReadOnly (Read Only, explorers) | Analytical (plan/research) |
 |---|---|---|---|
-| Writable | root + git common dir of every repo under it (linked worktrees, nested repos), `/tmp`, `$TMPDIR` (canonical; the command's `TMPDIR` points there), the OS user cache dir and `~/.cache`, toolchain-reported stores, `allow_write` grants | tmp + caches | the session scratchpad only |
-| Write-protected inside | `.git/hooks`, `.git/config`, the root's shell startup files | — | — |
+| Writable | root + git common dir of every repo under it (linked worktrees, nested repos), `/tmp`, `$TMPDIR` (canonical; the command's `TMPDIR` points there), toolchain-reported stores, `allow_write` grants | tmp + toolchain stores | the session scratchpad only |
+| Write-protected inside | `.git/hooks`, `.git/config`, the root's shell startup files (liftable only by an explicit grant of that path, per command or session) | — | — |
 | Network | on | on for Safe commands; **off** for a contained Medium command | off |
 
 Toolchain stores are found by marker file, never a hardcoded home-directory
 list: `go.mod` → `go env GOMODCACHE GOCACHE`; `package.json` → `npm config get
-cache` (+ `pnpm store path` with `pnpm-lock.yaml`); `Cargo.toml` → `$CARGO_HOME`
-or `~/.cargo`; `pyproject.toml` / `requirements*.txt` → `pip cache dir`. Each is
-asked once per process (2s timeout); a store that would open a whole home dir or
-`/` is ignored.
+cache` (+ `pnpm store path` with `pnpm-lock.yaml`); `Cargo.toml` →
+`$CARGO_HOME/registry` and `$CARGO_HOME/git` only (not `credentials.toml`,
+`config.toml` or `bin/`); `pyproject.toml` / `requirements*.txt` → `pip cache
+dir`. Each is asked once per process (2s timeout). A store that would open a
+whole home dir or `/`, or that is, contains or sits inside a credential or
+code-running config tree (`~/.ssh`, `~/.aws`, `~/.config`, `~/.docker`,
+`~/.kube`, `~/.memcode`, `~/.local/bin`, `~/go/bin`, `~/Library/LaunchAgents`,
+…), is ignored. The user cache dirs (`~/Library/Caches`, `~/.cache`) are **not**
+blanket-writable: they hold tokens (`~/.cache/huggingface/token`) and app
+updater payloads. A tool that writes elsewhere gets the blocked-write hint.
+
+Writable caches are still a persistence surface: an agent can alter files in
+the Go module or build cache, or npm's `_npx` installs, that a later
+**unsandboxed** build or `npx` reuses without re-verifying them. Before this
+change every write was allowed; containment narrows it to these stores.
 
 The shield (all modes): memcode's credentials (`~/.config/memcode`, Claude Code's
 and Codex's login files) and other projects' state are unreadable; all of
@@ -69,6 +80,16 @@ project writes, no network.
 
 ## Asking for more: `allow_write`
 
+Protected paths: `git push -u`, `git remote add`, `git config`,
+`--set-upstream-to` and `--track` need to write the repo's `.git/config`, which
+the sandbox protects (a config can set `core.fsmonitor`, `core.hooksPath` or
+aliases that later git commands run, unsandboxed). The failure gets a hint
+naming the exact file; `allow_write: ["/abs/repo/.git/config"]` asks with that
+reason and offers **this command or this session only**, never "don't ask
+again". Granting a parent directory never lifts the protection, and granting
+the config doesn't open the hooks.
+
+
 When a command needs one more writable directory, the agent passes
 `allow_write: ["~/.gradle"]` and the command **stays sandboxed**. The user sees
 "Allow writes to /Users/x/.gradle (stays sandboxed)" with once / this session /
@@ -93,7 +114,6 @@ go *                               any go command
 /private/tmp/bench/ab.sh *         a path-invoked script, canonical (symlinks resolved)
 git archive *                      multi-verb tools key on the subcommand
 rm *	trusted                     may also cover catastrophic rm
-python3 /abs/gen.py *	@sha256:…   outside-sandbox approval bound to the script's bytes
 write:/Users/x/.gradle             a persistent write grant
 ```
 
@@ -104,11 +124,25 @@ write:/Users/x/.gradle             a persistent write grant
   approved command, and only then confirms: "✓ won't ask again for
   `/private/tmp/bench/ab.sh` (any arguments, this repo, saved)". The card shows
   the same text before you choose.
-- Outside the sandbox, a rule for a file the agent can rewrite (under a writable
-  root, or the script handed to `sh`/`python3`/`node`) covers only the approved
-  bytes; a changed file re-prompts with "`ab.sh` changed since you approved
-  running it outside the sandbox". Inside the sandbox the digest is ignored. The
-  digest covers the executable, not files it sources.
+- **Outside-sandbox approvals are never saved.** "Don't ask again" on an
+  `outside_sandbox` run lasts for the session (and covers the same command inside
+  the sandbox, which is less power); saved rules never cover an outside run, so
+  a `go *` rule can't pre-approve running the suite unconfined, and a new session
+  asks again. Reason: an outside run executes code the agent can reach. The
+  suite compiles the repo; a script imports, sources or execs files the agent
+  can edit. No rule can pin all of that, so authority to run unconfined
+  shouldn't outlive the session that granted it.
+- Within the session, an approval of a file the agent can rewrite (under a
+  writable root, or the script handed to `sh`/`python3`/`node`) is bound to its
+  digest: a replaced file re-prompts with "`ab.sh` changed since you approved
+  running it outside the sandbox". The digest pins that one file only, not the
+  modules, sourced scripts or binaries it runs.
+- For repeated unconfined workloads (the host test suite, benches that start
+  memcode and can't nest Seatbelt): in Auto, a standing authorization ("I
+  authorize running the host test suite outside the sandbox") lets the judge
+  allow each run with no prompt; in Ask, "don't ask again" covers the rest of the
+  session. A file rule with `@sha256:` written by hand is still parsed but no
+  longer consulted for outside runs.
 - Old bare-name rules (`ab.sh *`) keep working for bare invocations.
 
 ## Grants
@@ -147,12 +181,31 @@ prompts by cause; `tools/permreport` replays recorded sessions through the gate.
 
 ## Known gaps
 
-- **Network stays open** for Workspace commands. Contained auto-allow relies on
-  static capability tagging to catch network side effects; a script that uploads
-  data runs (as Medium commands already did in Auto). A domain-allowlist proxy
-  (Claude Code's model) is the follow-up.
-- New containment can break tools that write elsewhere (Xcode DerivedData,
-  `~/.gitconfig`, global installs, `gh auth`): the blocked-write hint and
-  `allow_write` cover them; common ones should join the toolchain-reported set.
-- `.git/config` is protected, so `git push -u` can't record its upstream inside
-  the sandbox.
+**Network is not contained.** Workspace commands have unrestricted network,
+and they can read everything except what the shield hides (memcode's
+credentials, Claude Code's and Codex's login files, other projects' memcode
+state). So `~/.ssh`, `~/.aws`, cloud CLI tokens and the like are readable by a
+contained command. In Auto, a command that is auto-allowed as contained is one
+that *static analysis* finds local: curl/wget uploads, `-d @file`,
+secret-bearing variables, piped remote code, `ssh`, `scp`/`rsync` to a host are
+caught and judged. A program that opens its own socket (a Python or Node
+script, a compiled binary) is not. That isn't a new exposure: Auto already ran
+Medium commands like these unsandboxed. But "contained" means *filesystem
+writes*, not data egress. Read Only and Plan cut the network for non-Safe
+commands.
+
+Future network policy (evaluated, not built): (1) read-deny the common
+credential dirs for contained commands, and run commands that need them (git
+over ssh, cloud CLIs, already judged as external) with them; cheap, it removes
+most of what is worth exfiltrating; (2) an egress proxy with a domain
+allowlist (Claude Code's model: package registries and git hosts pre-allowed,
+other domains judged or asked); proxy-ignoring tools then fail closed; (3) no
+network for contained auto-allowed commands, with `allow_network` as a
+capability; simplest, but `go mod download` and `npm install` would need the
+registries allowlisted. Recommended order: (1), then (2).
+
+Other gaps:
+- Containment can break tools that write outside the workspace and toolchain
+  stores (Xcode DerivedData, `~/Library/Caches/<tool>`, `~/.gitconfig`, global
+  installs, `gh auth`); the blocked-write hint and `allow_write` cover them.
+- Writable toolchain caches can be poisoned for later unsandboxed use (above).

@@ -550,6 +550,18 @@ The first baseline measured 47 prompts and 175 judge calls. That run didn't load
 saved rules at session start, which inflated it. The table above uses the
 corrected harness on both sides.
 
+### Review follow-up (same replay, after the scoping fixes)
+
+Outside-sandbox approvals no longer persist, and saved rules no longer cover
+outside runs. The replay rose to 42 prompts and 151 judge calls (Auto: 10
+prompts, all catastrophic; 121 judge calls, of which 78 are outside-sandbox
+runs and 0 are local work). The rise is approvals for unconfined runs that
+before carried over silently: a sandboxed `go *` rule covering an unconfined
+`go test`, and outside approvals from earlier sessions covering later ones.
+The replay's judge answers "ask" for everything. In real use a standing
+authorization lets the judge allow such runs with no prompt. The recorded host
+and bench workload (26 outside runs) came from a single session.
+
 ### Live Auto session (sonnet, `memcode 0.56.24-dev+6f020374`, scratch Go repo)
 
 `ls`, `python3 -c`, `sqlite3` on this project's `state.db` (auto `-readonly`), a
@@ -571,10 +583,10 @@ reports its calls, tokens and latency separately.
 
 | | Claude Code | Codex CLI | memcode |
 |---|---|---|---|
-| Writable by default | cwd (+ `allowWrite`) | cwd, `/tmp`, `$TMPDIR` (+ `writable_roots`) | each repo root + its git common dir, `/tmp`, `$TMPDIR`, user cache dir, toolchain-reported stores (+ `allow_write` grants) |
-| Protected inside writable | `.claude` settings, `.mcp.json`, shell rc files, `.git` hooks and config | all of `.git` (incl. worktree gitdirs), `.codex`, `.agents` | `.git/hooks`, `.git/config`, shell rc files; `~/.memcode` write-denied |
+| Writable by default | cwd (+ `allowWrite`) | cwd, `/tmp`, `$TMPDIR` (+ `writable_roots`) | each repo root + its git common dir, `/tmp`, `$TMPDIR`, toolchain-reported stores (+ `allow_write` grants) |
+| Protected inside writable | `.claude` settings, `.mcp.json`, shell rc files, `.git` hooks and config | all of `.git` (incl. worktree gitdirs), `.codex`, `.agents` | `.git/hooks`, `.git/config` (per-command/session grant), shell rc files; `~/.memcode` write-denied |
 | Sandboxed commands run unasked | only with `autoAllowBashIfSandboxed` (default **false** since 2.1.325) | per `approval_policy` (`on-request` / `never`) | Auto: yes when every effect is local; deny, ask and catastrophic still apply |
-| Needs more | per-path `allowWrite`, per-domain network prompts | `--add-dir`, escalated run with approval | `allow_write` prompt (stays sandboxed); `outside_sandbox` digest-bound |
+| Needs more | per-path `allowWrite`, per-domain network prompts | `--add-dir`, escalated run with approval | `allow_write` prompt (stays sandboxed); `outside_sandbox` approvals session-only, digest-bound |
 | Network | proxy, domain allowlist | off in workspace-write | **on** (gap; proxy is the follow-up) |
 
 Sources: code.claude.com/docs/en/sandboxing, developers.openai.com/codex/config-reference,
@@ -583,8 +595,9 @@ openai/codex#15505.
 ## Open items
 
 - **Permissions: network inside the sandbox.** Workspace commands keep the
-  network; contained auto-allow catches network writes only by static tagging. A
-  domain-allowlist proxy is the follow-up.
+  network and can read non-shielded credentials; contained auto-allow catches
+  egress only by static tagging. Options and the recommended order are in
+  `docs/PERMISSIONS.md` ("Known gaps").
 
 - **Codex path history caching.** Cache reads stop at 9,600 tokens. Find what changes
   in the request after that prefix (reasoning-item round-trip, item ids, or the trailing
