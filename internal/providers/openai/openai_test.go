@@ -3,6 +3,7 @@ package openai
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -437,5 +438,50 @@ func TestOpenAIStreamReasoningTokens(t *testing.T) {
 	}
 	if resp.OutputTokens != 42 || resp.ReasoningTokens != 30 {
 		t.Fatalf("out=%d reasoning=%d, want 42/30", resp.OutputTokens, resp.ReasoningTokens)
+	}
+}
+
+// Every request of a session carries the session id as prompt_cache_key, so
+// OpenAI routes it to where its prefix is cached; an over-long id is hashed to
+// fit the 64-character limit. xAI's dialect gets no key. The Codex backend also
+// gets the session-id header it routes its cache on.
+func TestOpenAIPromptCacheKey(t *testing.T) {
+	var body, hdr string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body, hdr = string(b), r.Header.Get("session-id")
+		w.Header().Set("content-type", "text/event-stream")
+		w.Write([]byte(sampleOpenAISSE))
+	}))
+	defer srv.Close()
+
+	c := NewOpenAI("sk-test")
+	c.baseURL = srv.URL
+	if _, err := c.Stream(context.Background(), wire.Request{Model: catalog.ModelTerra, Session: "sess_abc"}, wire.StreamHandler{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"prompt_cache_key":"sess_abc"`) || hdr != "" {
+		t.Fatalf("api-key path: body has key=%v, session-id header %q", strings.Contains(body, "prompt_cache_key"), hdr)
+	}
+
+	c.SetExtraHeaders(map[string]string{"ChatGPT-Account-Id": "acct", "originator": "codex_cli_rs"})
+	if _, err := c.Stream(context.Background(), wire.Request{Model: catalog.ModelTerra, Session: "sess_abc"}, wire.StreamHandler{}); err != nil {
+		t.Fatal(err)
+	}
+	if hdr != "sess_abc" {
+		t.Fatalf("codex path: session-id header %q, want sess_abc", hdr)
+	}
+
+	if k := promptCacheKey(strings.Repeat("x", 80)); len(k) != 64 {
+		t.Fatalf("long session key len %d, want 64", len(k))
+	}
+
+	g := NewGrok("xai-test")
+	g.baseURL = srv.URL
+	if _, err := g.Stream(context.Background(), wire.Request{Model: "grok-4.6", Session: "sess_abc"}, wire.StreamHandler{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "prompt_cache_key") {
+		t.Fatal("grok must not get prompt_cache_key")
 	}
 }

@@ -10,6 +10,8 @@ package openai
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -126,6 +128,31 @@ func (o *OpenAI) client(extraOpts ...option.RequestOption) oai.Client {
 	}
 	opts = append(opts, extraOpts...)
 	return oai.NewClient(opts...)
+}
+
+// promptCacheKey is the session id as a prompt_cache_key: the id itself when
+// it fits the API's 64-character limit, else its sha256 hex.
+func promptCacheKey(session string) string {
+	if session == "" {
+		return ""
+	}
+	if len(session) <= 64 {
+		return session
+	}
+	sum := sha256.Sum256([]byte(session))
+	return hex.EncodeToString(sum[:])
+}
+
+// sessionHeaders adds the session-id header the ChatGPT/Codex backend routes
+// its prompt cache on (it keys cache affinity on the header, as the Codex CLI
+// sends it, rather than on prompt_cache_key). Only for that backend — it is
+// recognized by the account header its identity carries.
+func (o *OpenAI) sessionHeaders(session string) []option.RequestOption {
+	key := promptCacheKey(session)
+	if key == "" || o.extraHeaders["ChatGPT-Account-Id"] == "" {
+		return nil
+	}
+	return []option.RequestOption{option.WithHeader("session-id", key)}
 }
 
 // normalizeStringErrorMiddleware rewrites non-2xx JSON error bodies where
@@ -251,6 +278,14 @@ func (o *OpenAI) buildParams(r wire.Request, maxTok int) responses.ResponseNewPa
 		// output. An arbitrary default here silently truncated forced-tool verdicts when
 		// a reasoning model spent the whole budget thinking (the gpt-oss-120b incident).
 		p.MaxOutputTokens = oai.Int(int64(maxTok))
+	}
+
+	// Prompt-cache routing: one stable key per session, so every request of a
+	// conversation (its explore scouts included — they carry the parent's
+	// session) lands where its prefix is already cached. OpenAI only: the
+	// Responses API documents prompt_cache_key; xAI's dialect does not.
+	if key := promptCacheKey(r.Session); key != "" && o.backend == "openai" {
+		p.PromptCacheKey = oai.String(key)
 	}
 
 	// System prompt → Instructions: the STABLE half ONLY. Instructions precede the input
@@ -515,7 +550,7 @@ func (o *OpenAI) Stream(ctx context.Context, r wire.Request, h wire.StreamHandle
 // streamOnce runs a single streaming attempt. emitted reports whether any output bytes
 // were forwarded to h (a stream that has started can't be safely retried).
 func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewParams, r wire.Request, h wire.StreamHandler) (_ wire.Response, emitted bool, _ error) {
-	cl := o.client()
+	cl := o.client(o.sessionHeaders(r.Session)...)
 	// Bounded first-event and inactivity timeouts (Codex's own client uses a
 	// 5-minute stream idle bound too): a silent connection becomes a
 	// StreamStallError instead of an indefinite Thinking spinner.
