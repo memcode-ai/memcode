@@ -160,6 +160,12 @@ revises the task, validates the revision, and resumes it — but only if the
 revision can still be shown to work. A repair is a new revision, and the run
 that failed keeps the definition it actually executed.
 
+## Finding suggestions
+
+Run `memcode task suggestions` to see work memcode has identified as worth
+repeating. These suggestions are not shown at the start of a chat. Notices
+about tasks you already delegated still appear if those tasks pause.
+
 ## Commands
 
 ```

@@ -226,9 +226,8 @@ func WouldOfferOnFirstContact(p Proposal) bool {
 
 // Ready reports whether a cluster is worth offering, by EITHER path.
 //
-// Both are checked here because a prospective offer is made in the middle of a
-// session, where nothing may interrupt — so it waits with the historical ones,
-// and would be silently lost if this only knew about accumulated evidence.
+// On-demand discovery shows both prospectively recurring work and capabilities
+// backed by repeated requests.
 func Ready(c Cluster) bool {
 	if !c.Latest.Eligible() {
 		return false

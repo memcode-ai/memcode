@@ -12,13 +12,8 @@ import (
 	"github.com/memcode-ai/memcode/internal/taskdetect"
 )
 
-// Suggestions are surfaced rather than interrupted with.
-//
-// An offer that fires mid-turn would break the standing rule against injecting
-// side concerns into work in progress, and an offer nobody can find later is an
-// offer that only exists if you happen to be looking. So a recognised capability
-// waits here, and at the start of the next session, where answering it is a
-// choice rather than an interruption.
+// Recognised capabilities wait here for on-demand discovery, without
+// interrupting chat.
 
 func openSignals(ctx context.Context) (*taskdetect.Store, error) {
 	return taskdetect.OpenDefault(ctx)

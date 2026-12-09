@@ -6,12 +6,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/taskdetect"
 	"github.com/memcode-ai/memcode/internal/taskrun"
 )
 
-// Paused work comes FIRST. A responsibility the user delegated and memcode has
-// stopped fulfilling outranks anything it might additionally offer to take on.
-func TestPausedAutomationsLeadTheBlock(t *testing.T) {
+// Keep the key details of a pause in the session-start notice.
+func TestPausedAutomationsAppearInTheBlock(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)
 	ctx := context.Background()
@@ -55,6 +55,71 @@ func TestNoAutomationStateMeansNoBlock(t *testing.T) {
 	if got := s.inlineAutomations(context.Background()); got != "" {
 		t.Errorf("expected no block, got:\n%s", got)
 	}
+}
+
+func TestReadySuggestionDoesNotEnterAutomationBlock(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	ctx := context.Background()
+	s := fixtureSession(t, &fixtureProv{}, t.TempDir(), nil)
+	store, err := taskdetect.OpenDefault(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	p := taskdetect.Proposal{
+		Family: "provider-catalog-maintenance", Project: s.root,
+		Operation: "refresh", Target: "provider model catalogs", Scope: "repository",
+		SuggestedEvery: "168h", Trigger: taskdetect.TriggerClock, Confidence: 1,
+		Bounded: true, Reproducible: true, UnattendedSafe: true, Evaluable: true,
+		Recurrence: taskdetect.Recurrence{
+			Kind: taskdetect.RecurrenceExternal, Confidence: 1,
+			Cause: "Providers change their model catalogs independently of this repository.",
+		},
+	}
+	now := time.Now()
+	if _, err := store.Record(ctx, "sess_catalog", p, "updated provider catalogs", now); err != nil {
+		t.Fatal(err)
+	}
+	clusters, err := store.Clusters(ctx, s.root, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(clusters) != 1 || !taskdetect.Ready(clusters[0]) {
+		t.Fatalf("fixture must contain one ready suggestion, got %+v", clusters)
+	}
+	if suppressed, err := store.Suppressed(ctx, clusters[0].Latest); err != nil || suppressed {
+		t.Fatalf("fixture must contain an unsuppressed suggestion: suppressed=%t, err=%v", suppressed, err)
+	}
+
+	t.Run("suggestion only", func(t *testing.T) {
+		chat := s.StartChat(ctx)
+		defer s.EndChat(ctx)
+		if got := chat.sys.session; strings.Contains(got, "AUTONOMOUS WORK") || strings.Contains(got, p.Family) {
+			t.Errorf("a ready suggestion must not produce a prompt block, got:\n%s", got)
+		}
+	})
+	t.Run("alongside a pause", func(t *testing.T) {
+		ledger, err := taskrun.OpenDefault(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer ledger.Close()
+		if err := ledger.Pause(ctx, taskrun.Pause{
+			Task: "dependency-updates", Project: s.root, Reason: "migration needs a decision", Since: now,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		chat := s.StartChat(ctx)
+		defer s.EndChat(ctx)
+		got := chat.sys.session
+		if !strings.Contains(got, "- PAUSED dependency-updates") {
+			t.Errorf("a paused task must still appear, got:\n%s", got)
+		}
+		if strings.Contains(got, p.Family) || strings.Contains(got, "COULD AUTOMATE") {
+			t.Errorf("a ready suggestion must not appear alongside a pause, got:\n%s", got)
+		}
+	})
 }
 
 // The block is orientation, not a queue. Past a handful this belongs in

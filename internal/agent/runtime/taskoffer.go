@@ -15,8 +15,7 @@ import (
 //
 // The standing rule against injecting side concerns into work in progress is
 // not negotiable here: a turn is for the thing the user asked for. What this
-// does is leave evidence behind. Whether that evidence ever becomes an offer is
-// decided later, at a session boundary, where answering is a choice.
+// does is leave evidence behind for on-demand discovery.
 
 // proposeTaskTool is the forced tool the classifier answers through. Forced
 // because a structured proposal is the entire output — prose describing a task
@@ -183,7 +182,7 @@ const taskShapeTimeout = 45 * time.Second
 //
 // Fire and forget, on the session's background context, exactly like
 // distillLesson: the turn has already returned and must not wait on this.
-// Nothing is shown; the offer surfaces at a session boundary.
+// Nothing is shown unless the user runs `memcode task suggestions`.
 func (s *Session) noteTaskShape(request, summary string) {
 	if s.turn == nil || s.turn.taskShapeDone || strings.TrimSpace(request) == "" {
 		return
@@ -227,8 +226,7 @@ func (s *Session) noteTaskShape(request, summary string) {
 
 		d := &taskdetect.Detector{Store: store, Classifier: sessionClassifier{s}}
 		// The decision is deliberately ignored here. Evidence is the product of
-		// this call; acting on it belongs to a moment when the user is not in
-		// the middle of something.
+		// this call; acting on it requires the user to seek out the suggestion.
 		_, _ = d.Evaluate(ctx, taskdetect.Turn{
 			SessionID: sessionID, Project: project, Request: req, Summary: sum,
 		}, time.Now())
