@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"os/exec"
+
+	"github.com/memcode-ai/memcode/internal/llm"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -138,12 +141,11 @@ func TestExecutePlanToolNeedsPlanMode(t *testing.T) {
 	}
 }
 
-// TestExecutePlanToolExitsReadOnly: execute_plan is itself the authorization to leave the
-// session's ambient Read Only stop — the typed "execute" instruction IS the user telling the
-// model to go, so it transitions straight into Applying with chatReadOnly cleared and the mode
-// promoted to Auto (never Ask, never a silent bypass) — and a mutating tool call that would have
-// been denied moments earlier now succeeds.
-func TestExecutePlanToolExitsReadOnly(t *testing.T) {
+// TestExecutePlanToolPreservesReadOnly: plan approval and the Read Only overlay
+// are independent — execute_plan pins the approved contract and enters Applying,
+// while Read Only stays active (and Mode stays unchanged) until the user
+// explicitly changes permissions.
+func TestExecutePlanToolPreservesReadOnly(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -154,12 +156,6 @@ func TestExecutePlanToolExitsReadOnly(t *testing.T) {
 	s := newSess(st, captureProviderNil{}, root, "sonnet", permissions.ModeAsk, io.Discard)
 	s.chatReadOnly = true
 
-	// Sanity: a mutating call is denied BEFORE execute_plan runs.
-	if r := s.dispatch(ctx, wire.Block{Type: "tool_use", ID: "x", Name: tools.EditFile,
-		Input: json.RawMessage(`{"path":"new.txt","old_string":"","new_string":"hello"}`)}); !r.isError {
-		t.Fatalf("edit_file should be denied before execute_plan (still Read Only), got %q", r.text())
-	}
-
 	s.EnterPlan(ctx)
 	s.planCtl.Present("1. create new.txt")
 
@@ -167,23 +163,31 @@ func TestExecutePlanToolExitsReadOnly(t *testing.T) {
 	if r.isError {
 		t.Fatalf("execute_plan should succeed, got error: %s", r.text())
 	}
-	if s.chatReadOnly {
-		t.Error("execute_plan must clear chatReadOnly")
+	if !s.chatReadOnly {
+		t.Error("execute_plan must NOT clear chatReadOnly")
 	}
 	if !s.planCtl.IsApplying() {
 		t.Fatal("execute_plan must enter the apply phase")
 	}
-	if got := s.Mode(); got != permissions.ModeAuto {
-		t.Errorf("execute_plan must promote the mode to Auto, got %v", got)
+	if got := s.Mode(); got != permissions.ModeAsk {
+		t.Errorf("execute_plan must NOT escalate Mode(), got %v", got)
 	}
 	if !strings.Contains(r.text(), "Read Only") {
-		t.Errorf("the tool result should narrate the Read Only exit, got %q", r.text())
+		t.Errorf("the tool result should note Read Only remains active, got %q", r.text())
 	}
 
-	// The SAME mutating call now succeeds (chatReadOnly is false, Applying is not a research phase).
+	// Mutating call stays blocked while Read Only is active, even after approval.
+	if r := s.dispatch(ctx, wire.Block{Type: "tool_use", ID: "x", Name: tools.EditFile,
+		Input: json.RawMessage(`{"path":"new.txt","old_string":"","new_string":"hello"}`)}); !r.isError {
+		t.Fatalf("edit_file must remain denied while Read Only is active, got %q", r.text())
+	}
+
+	// Once the user explicitly leaves Read Only in Auto, the approved plan can mutate.
+	s.SetReadOnlyChat(false)
+	s.SetMode(permissions.ModeAuto)
 	if r := s.dispatch(ctx, wire.Block{Type: "tool_use", ID: "x", Name: tools.EditFile,
 		Input: json.RawMessage(`{"path":"new.txt","old_string":"","new_string":"hello"}`)}); r.isError {
-		t.Fatalf("edit_file should succeed after execute_plan exited Read Only, got %q", r.text())
+		t.Fatalf("edit_file should succeed after explicit mode change, got %q", r.text())
 	}
 }
 
@@ -314,6 +318,132 @@ func TestApplyRejectsPlanReentry(t *testing.T) {
 	}
 	if calls != 2 || s.planCtl.ApplyContract() != contract {
 		t.Fatalf("calls = %d, apply contract = %q", calls, s.planCtl.ApplyContract())
+	}
+}
+
+// TestRestartKeepsApprovedApplyContract exercises the disk boundary without
+// relying on the provider to infer approval from conversation text.
+func TestRestartKeepsApprovedApplyContract(t *testing.T) {
+	root := t.TempDir()
+	const id = "sess_apply_restart"
+	const contract = "1. Write the output once\n2. Verify the output"
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(root, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	first := newSess(st, captureProviderNil{}, root, "opus", permissions.ModeAllowAll, io.Discard)
+	first.setSessionID(id)
+	armApplyForTest(first, contract)
+	first.lastUserText = "Produce the output"
+	first.headSHA = "fixture-head"
+	first.metrics.didEdit = true
+	first.persistTranscript(&ChatState{messages: []wire.Message{
+		{Role: "user", Blocks: []wire.Block{wire.TextBlock("Produce the output")}},
+		{Role: "assistant", Blocks: []wire.Block{{Type: "tool_use", ID: "completed-write", Name: tools.EditFile, Input: json.RawMessage(`{"path":"output.txt","new_string":"done"}`)}}},
+		{Role: "user", Blocks: []wire.Block{{Type: "tool_result", ToolUseID: "completed-write", Text: "wrote output.txt"}}},
+	}})
+	var requests []wire.Request
+	second := newSess(st, provFunc(func(r wire.Request) wire.Response {
+		if r.Mode != "apply" {
+			return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("{}")}}
+		}
+		requests = append(requests, r)
+		if len(requests) == 1 {
+			return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
+				{Type: "tool_use", ID: "stale-plan-entry", Name: tools.EnterPlan, Input: json.RawMessage(`{}`)},
+			}}
+		}
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("Verified output")}}
+	}), root, "opus", permissions.ModeAllowAll, io.Discard)
+	second.SetResume(id)
+	chat := second.StartChat(ctx)
+	x := chat.recoveredExecution
+	if x == nil || x.Objective != "Produce the output" || x.Root != root || x.Head != "fixture-head" || !x.VerificationOutstanding {
+		t.Fatalf("restored execution metadata = %+v", x)
+	}
+	if len(x.Operations) != 1 || x.Operations[0].ID != "completed-write" || !x.Operations[0].ResultRecorded {
+		t.Fatalf("restored operation references = %+v", x.Operations)
+	}
+	if len(chat.messages) != 3 {
+		t.Fatalf("restored %d messages, want 3 including the completed tool pair", len(chat.messages))
+	}
+	if got := second.planCtl.ApplyContract(); got != contract {
+		t.Errorf("restored apply contract = %q, want %q", got, contract)
+	}
+	second.Submit(ctx, chat, "Continue the approved work")
+	if len(requests) != 0 || len(chat.messages) != 3 {
+		t.Fatal("unreconciled recovery must not dispatch or replace the saved history")
+	}
+	if _, _, err := second.runLoop(ctx, second.applySpec(second.planCtl.ApplyContract()), &chat.messages); err != nil {
+		t.Fatal(err)
+	}
+	if len(requests) != 2 {
+		t.Fatalf("got %d requests, want 2", len(requests))
+	}
+	for _, req := range requests {
+		for _, tool := range req.Tools {
+			if tool.Name == tools.EnterPlan || tool.Name == tools.ExecutePlan || tool.Name == tools.CancelPlan {
+				t.Errorf("restored execution advertised planning tool %s", tool.Name)
+			}
+		}
+		found := false
+		for _, msg := range req.Messages {
+			for _, block := range msg.Blocks {
+				if block.Type == "tool_result" && block.ToolUseID == "completed-write" {
+					found = true
+				}
+				if strings.Contains(block.Text, "Entered plan mode") {
+					t.Error("restarted session accepted plan reentry")
+				}
+			}
+		}
+		if !found {
+			t.Error("restored request lost the completed write result")
+		}
+	}
+}
+
+func TestRecoveredApplyKeepsHistoryAndBinding(t *testing.T) {
+	root := t.TempDir()
+	for _, args := range [][]string{{"init"}, {"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "baseline"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	binding := wire.ExecutionBinding{ContextID: "saved", Model: "sol", Provider: "openai", Source: "codex", WireModel: "wire", Destination: "https://example.invalid"}
+	p := &bindingProvider{binding: binding}
+	first := New(st, llm.NewRunner(p), root, "sol", permissions.ModeAllowAll, io.Discard)
+	first.setSessionID("sess_recover_bound")
+	first.headSHA = gitHead(ctx, root)
+	if err := first.RestoreExecutionBinding(binding); err != nil {
+		t.Fatal(err)
+	}
+	armApplyForTest(first, "1. Complete remaining work")
+	if err := first.persistTranscript(&ChatState{messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("Original objective")}}}}); err != nil {
+		t.Fatal(err)
+	}
+	second := New(st, llm.NewRunner(p), root, "sol", permissions.ModeAllowAll, io.Discard)
+	second.SetResume("sess_recover_bound")
+	chat := second.StartChat(ctx)
+	second.Submit(ctx, chat, "Continue")
+	if err := second.LastError(); err != nil {
+		t.Fatal(err)
+	}
+	if len(chat.messages) < 2 || !strings.Contains(chat.messages[0].Blocks[0].Text, "Original objective") || second.planCtl.IsApplying() {
+		t.Fatalf("recovery did not preserve history and finish: %+v", chat.messages)
+	}
+	if got, ok := second.ExecutionBinding(); !ok || got != binding {
+		t.Fatalf("binding = %+v", got)
 	}
 }
 

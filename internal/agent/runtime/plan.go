@@ -42,7 +42,7 @@ func (s *Session) recallPlanTool(_ context.Context, input json.RawMessage) toolR
 		}
 		if !found {
 			s.toolLine(true, "RecallPlan", slug, "not found", true)
-			return errResult("No saved plan named " + slug + ". Available plans: " + recalledList(refs, 12) + ".")
+			return errResult("No saved plan named " + slug + ". Available plans: " + s.recalledList(refs, 12) + ".")
 		}
 	}
 	text, err := target.load()
@@ -61,9 +61,9 @@ func (s *Session) recallPlanTool(_ context.Context, input json.RawMessage) toolR
 		label = clip(target.title, 40)
 	}
 	s.toolLine(true, "RecallPlan", label, target.ts.Format("Jan 2 15:04"), false)
-	out := text
+	out := s.formatPlanProvenance(target) + text
 	if slug == "" && len(refs) > 1 { // defaulted to the latest — surface the others to choose from
-		out += "\n\n---\n(That's the most recent plan. Other saved plans, recall by slug: " + recalledList(refs[1:], 8) + ")"
+		out += "\n\n---\n(That's the most recent plan. Other saved plans, recall by slug: " + s.recalledList(refs[1:], 8) + ")"
 	}
 	return textResult(out)
 }
@@ -72,6 +72,7 @@ func (s *Session) recallPlanTool(_ context.Context, input json.RawMessage) toolR
 // or the user-level store (loaded lazily by slug).
 type recalledPlan struct {
 	slug, title string
+	session     string
 	ts          time.Time
 	text        string // present when from the session log; "" → read from the user store by slug
 }
@@ -83,6 +84,38 @@ func (p recalledPlan) load() (string, error) {
 	return plans.Read(p.slug)
 }
 
+func (s *Session) formatPlanProvenance(p recalledPlan) string {
+	var parts []string
+	if p.slug != "" {
+		parts = append(parts, "plan: "+p.slug)
+	}
+	if !p.ts.IsZero() {
+		parts = append(parts, "saved: "+p.ts.Local().Format("2006-01-02 15:04:05"))
+	}
+	if p.session != "" {
+		parts = append(parts, "session: "+p.session)
+		if st, ok := s.inspectSessionStatus(p.session); ok {
+			if st.HasApprovedPlan {
+				parts = append(parts, fmt.Sprintf("approval: approved (rev %d)", st.ApprovedRevision))
+			} else {
+				parts = append(parts, "approval: unapproved draft")
+			}
+			if st.Status != "" {
+				parts = append(parts, "status: "+st.Status)
+			}
+			if st.TodoSummary != "" {
+				parts = append(parts, "progress: "+st.TodoSummary)
+			}
+		} else {
+			parts = append(parts, "approval: unverified (no snapshot)")
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(parts, " · ") + "]\n\n"
+}
+
 // recallablePlans merges the canonical project session-log plans (full text) with the user-level
 // store (cross-project), deduped by slug (the session log wins — it carries the text), newest first.
 func (s *Session) recallablePlans() []recalledPlan {
@@ -90,7 +123,7 @@ func (s *Session) recallablePlans() []recalledPlan {
 	seen := map[string]bool{}
 	if recs, err := sessionlog.RecentPlans(s.root, 0); err == nil {
 		for _, r := range recs {
-			out = append(out, recalledPlan{slug: r.Slug, title: r.Title, ts: r.TS, text: r.Text})
+			out = append(out, recalledPlan{slug: r.Slug, title: r.Title, session: r.Session, ts: r.TS, text: r.Text})
 			if r.Slug != "" {
 				seen[r.Slug] = true
 			}
@@ -108,8 +141,8 @@ func (s *Session) recallablePlans() []recalledPlan {
 	return out
 }
 
-// recalledList renders up to max plans as "slug (title)" for a recall listing.
-func recalledList(refs []recalledPlan, max int) string {
+// recalledList renders up to max plans as "slug [session · status] (title)" for a recall listing.
+func (s *Session) recalledList(refs []recalledPlan, max int) string {
 	parts := make([]string, 0, len(refs))
 	for i, r := range refs {
 		if i >= max {
@@ -119,6 +152,13 @@ func recalledList(refs []recalledPlan, max int) string {
 		label := r.slug
 		if label == "" {
 			label = "(unsaved)"
+		}
+		if r.session != "" {
+			meta := r.session
+			if st, ok := s.inspectSessionStatus(r.session); ok && st.Status != "" {
+				meta += " " + st.Status
+			}
+			label += " [" + meta + "]"
 		}
 		if r.title != "" {
 			label += " (" + clip(r.title, 50) + ")"

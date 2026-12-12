@@ -24,8 +24,12 @@ func TestSchedulerActorFlow(t *testing.T) {
 	if _, _, ok := s.TakeActive(); ok {
 		t.Fatal("a dispatched active tx must not be handed out twice")
 	}
-	if d := s.Accept("second", GateInput{}); d.Kind != DecisionQueued {
-		t.Fatalf("second (busy) should queue, got %d", d.Kind)
+	if d := s.Accept("steer note", GateInput{}); d.Kind != DecisionSteered {
+		t.Fatalf("unprefixed busy input should steer, got %d", d.Kind)
+	}
+	_ = s.DrainSteers()
+	if d := s.Accept(">second", GateInput{}); d.Kind != DecisionQueued {
+		t.Fatalf("explicit >second (busy) should queue, got %d", d.Kind)
 	}
 	if promoted := s.Finish(TransactionResult{State: TxCompleted}); !promoted {
 		t.Fatal("finish should promote the queued 'second'")
@@ -52,7 +56,7 @@ func TestSchedulerCancelDiscardsQueue(t *testing.T) {
 	if tx == nil {
 		t.Fatal("expected an active tx")
 	}
-	s.Accept("queued one", GateInput{})
+	s.Accept(">queued one", GateInput{})
 	if !s.Cancel() {
 		t.Fatal("cancel should report it acted")
 	}

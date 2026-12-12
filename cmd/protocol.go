@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/protocol"
@@ -17,23 +20,50 @@ import (
 // the sdk/agent wrapper drives as a subprocess. stdout carries ONLY protocol events,
 // so nothing here prints to it; the session's output is redirected into
 // assistant_delta events and diagnostics go to stderr.
-func runStreamJSON(ctx context.Context, mode permissions.Mode, chrome bool) error {
-	st, cfg, _, runner, err := openModelProject(ctx)
+func runStreamJSON(ctx context.Context, mode permissions.Mode, chrome bool, resume, modelFlag string) error {
+	st, cfg, prov, runner, err := openModelProject(ctx)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	// Model is the gateway's call (server-owned selection); the session model is a
-	// display placeholder. Output is redirected by protocol.Run via SetOutput, so the
-	// io.Discard here is never used for protocol bytes.
 	sess := runtime.New(st, runner, cfg.Root, provider.EffectiveModel(cfg.Models.Coder), mode, io.Discard)
 	defer sess.CloseSleepInhibitor()
 	sleepMode, _, _ := config.PreventSleep(cfg)
 	sess.SetPreventSleepMode(sleepMode)
-	// A trial run inside task creation may need a subscription runtime, and only
-	// the CLI knows what this machine has been authorised for. Passed as a
-	// function so a grant made mid-session is visible without a restart.
 	sess.SetRuntimeAuth(loadAuthorizations)
+	onEndpoint := false
+	if epr, ok := prov.(provider.Endpointer); ok {
+		if e, on := epr.Endpoint(); on {
+			onEndpoint = true
+			sess.SetPin(e.Model, e.LimitsFor(e.Model).ContextWindow)
+		}
+	}
+	if !onEndpoint {
+		pin, win, warn := config.ResolvePinSeeded(cfg, modelFlag)
+		if warn != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", warn)
+		}
+		sess.SetPin(pin, win)
+		sess.SetPolicy(sessionPolicy(cfg.Root))
+	}
+	if bm := strings.TrimSpace(os.Getenv(provider.EnvBindModel)); bm != "" {
+		if err := sess.SelectExecutionBinding(bm, strings.TrimSpace(os.Getenv(provider.EnvBindSource))); err != nil {
+			return fmt.Errorf("cannot run on the selected model %s (%s): %w", bm, os.Getenv(provider.EnvBindSource), err)
+		}
+	} else if cfg.ExecutionBinding != nil {
+		_ = sess.RestoreExecutionBinding(*cfg.ExecutionBinding)
+	} else if pin := sess.Pin(); pin != "" {
+		if err := sess.SelectExecutionBinding(pin, ""); err != nil && !errors.Is(err, provider.ErrNotLoggedIn) {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
+	}
+	if resume != "" {
+		id, err := runtime.ResolveSession(cfg.Root, resume)
+		if err != nil {
+			return err
+		}
+		sess.SetResume(id)
+	}
 	if chrome {
 		sess.SetBrowserEnabled(true)
 		defer sess.CloseBrowser()

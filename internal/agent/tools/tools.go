@@ -343,11 +343,13 @@ type (
 		Focus        string `json:"focus,omitempty"`
 		BudgetTokens int    `json:"budget_tokens,omitempty"`
 	}
-	// ExploreInput dispatches a read-only sub-agent investigation of one facet.
+	// ExploreInput dispatches or redirects a read-only sub-agent investigation.
 	ExploreInput struct {
-		Question string `json:"question"`
-		Scope    string `json:"scope,omitempty"` // optional subsystem/path to focus on
-		Focus    string `json:"focus,omitempty"` // optional angle (e.g. "entrypoints, schema, tests")
+		Question string `json:"question,omitempty"`
+		Scope    string `json:"scope,omitempty"`  // optional subsystem/path to focus on
+		Focus    string `json:"focus,omitempty"`  // optional angle (e.g. "entrypoints, schema, tests")
+		Cancel   string `json:"cancel,omitempty"` // handle ID (e.g. "exp_1") or "all" to stop invalidated explore work
+		Wait     string `json:"wait,omitempty"`   // handle ID (e.g. "exp_1") to await a retained running explore
 	}
 	// AskUserInput poses a clarifying question to the user (human-in-the-loop).
 	AskUserInput struct {
@@ -700,13 +702,13 @@ func Defs() []wire.ToolDef {
 				"  memories   — governing claims, doctrine sources, recent decisions\n" +
 				"  claims     — adjudicated claims governing the repo\n" +
 				"  sources    — tracked instruction/doc files\n" +
-				"  session    — target = recent (last N prior sessions) | current | previous | recap | sidequests | commits | search (`query`) | shell (last $ command+output, for explain/fix-last)\n" +
+				"  session    — target = recent | inspect <id> | resume <id> (only when asked to continue) | current | previous | recap | sidequests | commits | search (`query`) | shell\n" +
 				"  acceptance — was recent agent work accepted/corrected/rejected (via git)\n" +
 				"  doctor     — health check of memcode's setup\n" +
 				"  jobs       — background jobs: target = list | tail <id> | kill <id>. Stop a background server HERE, never with shell `kill` (it won't touch the managed job).",
 			InputSchema: obj(map[string]any{
 				"command": enum("which memcode capability to invoke", MemcodeCommands),
-				"target":  str("path/subsystem (context/why), or session subcommand: recent|current|previous|recap|sidequests|commits|search|shell"),
+				"target":  str("path/subsystem (context/why), or session: recent|inspect <id>|resume <id>|current|previous|recap|sidequests|commits|search|shell"),
 				"query":   str("the question (recall) or search term (session search)"),
 				"limit":   map[string]any{"type": "integer", "description": "max results (recall/session)"},
 			}, "command"),
@@ -738,12 +740,14 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        Explore,
-			Description: "Spawn a focused read-only sub-agent to investigate ONE facet of the codebase (or verify ONE claim) in depth. For broad research, emit SEVERAL explore calls in a single turn — they run in parallel and you synthesize. One facet per explore: split distinct sub-questions into separate calls instead of joining them with 'also'/'and', so each scout gets a focused search space. Heavyweight — for genuine multi-area investigation or fan-out verification, not single-file questions you can read directly.",
+			Description: "Spawn a focused read-only sub-agent to investigate ONE facet of the codebase (or verify ONE claim), or pass cancel/wait to redirect a retained scout handle. Emit SEVERAL explore calls in one turn to run in parallel — split distinct sub-questions instead of joining them with 'and'. Heavyweight: for multi-area investigation or verification, not single-file reads.",
 			InputSchema: obj(map[string]any{
-				"question": str("what this sub-agent should find out"),
-				"scope":    str("optional subsystem or path to focus the investigation on"),
+				"question": str("what this sub-agent should find out (required unless cancel or wait is set)"),
+				"scope":    str("optional subsystem or path to focus on"),
 				"focus":    str("optional angle, e.g. 'entrypoints, schema, tests'"),
-			}, "question"),
+				"cancel":   str("retained handle ID (e.g. 'exp_1') or 'all' to cancel invalidated work"),
+				"wait":     str("retained handle ID (e.g. 'exp_1') to await its finished report"),
+			}),
 		},
 		{
 			Name:        AskUser,
@@ -895,7 +899,7 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        RecallPlan,
-			Description: "Retrieve a previously presented plan (every plan is auto-saved to ~/.memcode/plans). Call when the user asks to pick up / resume / revisit a plan. No slug = the most recent plan in full plus a list of older ones; a slug = that specific plan. Read-only recall — returns the plan text to act on.",
+			Description: "Retrieve a saved plan with its session handle, approval revision, and progress. No slug = most recent plan plus older ones; slug = specific plan. Read-only — never starts execution.",
 			InputSchema: obj(map[string]any{
 				"slug": str("optional: a specific saved-plan slug (e.g. \"calm-cooking-otter\"); omit to get the most recent plan"),
 			}),

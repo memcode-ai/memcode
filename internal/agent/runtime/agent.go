@@ -2,10 +2,13 @@ package runtime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -67,6 +70,10 @@ type AgentResult struct {
 // Task primitive: the caller (the LLM via a tool, or plan mode) blocks until the sub-agent
 // finishes, then acts on the result.
 func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, error) {
+	return s.spawnAgentWithSub(ctx, spec, nil)
+}
+
+func (s *Session) spawnAgentWithSub(ctx context.Context, spec AgentSpec, onSub func(*Session)) (AgentResult, error) {
 	// Every worker serves the session's execution binding: the same model on
 	// the same credential source. Saved worker-model policies are not a second
 	// model authority — a worker never runs on anything the user did not select
@@ -107,6 +114,9 @@ func (s *Session) spawnAgent(ctx context.Context, spec AgentSpec) (AgentResult, 
 	// its elapsed time and tool count, not only once it finishes.
 	s.trackSub(sub, subLabel(spec), spec.Task)
 	defer s.untrackSub(sub)
+	if onSub != nil {
+		onSub(sub)
+	}
 	// The run's capability ceiling binds its workers too.
 	sub.denyCommands = append([]string(nil), s.denyCommands...)
 	if spec.Site != nil {
@@ -271,4 +281,241 @@ func (s *Session) RunningSubagents() []SubagentStatus {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Elapsed > out[j].Elapsed })
 	return out
+}
+
+type exploreHandle struct {
+	id        string
+	sessionID string
+	epoch     int64
+	scope     string
+	question  string
+	cancel    context.CancelFunc
+	done      chan struct{}
+	sub       atomic.Pointer[Session]
+
+	mu          sync.Mutex
+	finished    bool
+	detached    bool
+	cancelled   bool
+	consumed    bool
+	deliveredBg bool
+	res         AgentResult
+	err         error
+}
+
+func (h *exploreHandle) setSub(sub *Session) {
+	h.sub.Store(sub)
+}
+
+func (h *exploreHandle) scopeLabel() string {
+	if strings.TrimSpace(h.scope) == "" {
+		return "repo"
+	}
+	return h.scope
+}
+
+func (h *exploreHandle) partialSummary(redact func(string) string) string {
+	sub := h.sub.Load()
+	if sub == nil {
+		return "0 tool calls yet"
+	}
+	toolsRun := int(sub.liveTools.Load())
+	sub.mu.Lock()
+	crumbs := append([]string(nil), sub.recentBreadcrumbs...)
+	sub.mu.Unlock()
+	var parts []string
+	parts = append(parts, fmt.Sprintf("%d tool call(s)", toolsRun))
+	if len(crumbs) > 0 {
+		parts = append(parts, "inspected: "+strings.Join(crumbs, ", "))
+	}
+	if p := sub.latestText.Load(); p != nil && strings.TrimSpace(*p) != "" {
+		note := strings.TrimSpace(*p)
+		if redact != nil {
+			note = redact(note)
+		}
+		parts = append(parts, "interim notes: "+clip(note, 320))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func (s *Session) startExploreHandle(question, scope string) *exploreHandle {
+	id := fmt.Sprintf("exp_%d", s.exploreSeq.Add(1))
+	baseCtx := s.bgCtx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	hctx, cancel := context.WithCancel(baseCtx)
+	h := &exploreHandle{
+		id:        id,
+		sessionID: s.sessionID,
+		epoch:     s.exploreEpoch.Load(),
+		scope:     scope,
+		question:  question,
+		cancel:    cancel,
+		done:      make(chan struct{}),
+	}
+	s.exploreMu.Lock()
+	if s.explores == nil {
+		s.explores = map[string]*exploreHandle{}
+	}
+	s.explores[id] = h
+	s.exploreMu.Unlock()
+
+	go func() {
+		res, err := s.spawnAgentWithSub(hctx, AgentSpec{
+			Task:     question,
+			ReadOnly: true,
+			Scope:    scope,
+			Purpose:  llm.Explore,
+		}, h.setSub)
+		s.finishExploreHandle(h, res, err)
+	}()
+	return h
+}
+
+func (s *Session) detachExploreHandle(h *exploreHandle) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.finished {
+		return false
+	}
+	h.detached = true
+	return true
+}
+
+func (s *Session) finishExploreHandle(h *exploreHandle, res AgentResult, err error) {
+	epochOK := h.epoch == s.exploreEpoch.Load() && h.sessionID == s.sessionID
+	h.mu.Lock()
+	h.finished = true
+	h.res = res
+	h.err = err
+	shouldPostBg := h.detached && !h.cancelled && !h.consumed && epochOK
+	if !shouldPostBg {
+		h.consumed = true
+	}
+	close(h.done)
+	h.mu.Unlock()
+
+	if !epochOK {
+		s.removeExploreHandle(h.id)
+		return
+	}
+	if shouldPostBg {
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				s.postBackgroundTagged("explore:"+h.id, fmt.Sprintf("[retained Explore %s (%s) failed]\nquestion: %s\nerror: %s",
+					h.id, h.scopeLabel(), h.question, s.redactor.Redact(err.Error())))
+			}
+			return
+		}
+		body := s.spillReport("explore-"+h.scopeLabel(), s.redactor.Redact(res.Text))
+		s.postBackgroundTagged("explore:"+h.id, fmt.Sprintf("[completed retained Explore %s (%s) · %d tools]\nquestion: %s\n\n%s",
+			h.id, h.scopeLabel(), res.ToolCalls, h.question, body))
+	}
+}
+
+func (s *Session) getExploreHandle(id string) *exploreHandle {
+	s.exploreMu.Lock()
+	defer s.exploreMu.Unlock()
+	if s.explores == nil {
+		return nil
+	}
+	return s.explores[id]
+}
+
+func (s *Session) removeExploreHandle(id string) {
+	s.exploreMu.Lock()
+	defer s.exploreMu.Unlock()
+	delete(s.explores, id)
+}
+
+func (s *Session) markExploreDeliveredBg(id string) {
+	h := s.getExploreHandle(id)
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.deliveredBg = true
+	h.consumed = true
+	h.mu.Unlock()
+}
+
+// CancelActiveExplores immediately cancels all active and retained Explore
+// handles on this session, advances the explore objective epoch so late
+// completions cannot steer a newer objective, and purges queued background
+// explore reports. Returns the number of in-flight handles stopped.
+func (s *Session) CancelActiveExplores() int {
+	if s == nil {
+		return 0
+	}
+	s.exploreEpoch.Add(1)
+	s.dropBackgroundPrefix("explore:")
+	s.exploreMu.Lock()
+	handles := make([]*exploreHandle, 0, len(s.explores))
+	for _, h := range s.explores {
+		handles = append(handles, h)
+	}
+	s.explores = nil
+	s.exploreMu.Unlock()
+
+	stopped := 0
+	for _, h := range handles {
+		h.mu.Lock()
+		wasRunning := !h.finished && !h.cancelled
+		h.cancelled = true
+		h.consumed = true
+		h.mu.Unlock()
+		h.cancel()
+		if wasRunning {
+			stopped++
+		}
+	}
+	return stopped
+}
+
+func (s *Session) cancelExploreByTarget(target string) (cancelled []string, summaries []string, found bool) {
+	target = strings.TrimSpace(target)
+	if target == "" {
+		return nil, nil, false
+	}
+	if strings.EqualFold(target, "all") {
+		s.dropBackgroundPrefix("explore:")
+		s.exploreMu.Lock()
+		ids := make([]string, 0, len(s.explores))
+		for id := range s.explores {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		handles := make([]*exploreHandle, 0, len(ids))
+		for _, id := range ids {
+			handles = append(handles, s.explores[id])
+		}
+		s.explores = nil
+		s.exploreMu.Unlock()
+		for _, h := range handles {
+			h.mu.Lock()
+			h.cancelled = true
+			h.consumed = true
+			h.mu.Unlock()
+			h.cancel()
+			cancelled = append(cancelled, h.id)
+			summaries = append(summaries, fmt.Sprintf("%s (%s): %s", h.id, h.scopeLabel(), h.partialSummary(s.redactor.Redact)))
+		}
+		return cancelled, summaries, len(handles) > 0
+	}
+
+	s.dropBackgroundTag("explore:" + target)
+	s.exploreMu.Lock()
+	h := s.explores[target]
+	delete(s.explores, target)
+	s.exploreMu.Unlock()
+	if h == nil {
+		return nil, nil, false
+	}
+	h.mu.Lock()
+	h.cancelled = true
+	h.consumed = true
+	h.mu.Unlock()
+	h.cancel()
+	return []string{h.id}, []string{fmt.Sprintf("%s (%s): %s", h.id, h.scopeLabel(), h.partialSummary(s.redactor.Redact))}, true
 }

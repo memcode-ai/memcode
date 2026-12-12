@@ -175,12 +175,16 @@ func (s *schedState) newTx(text string, now time.Time, state TxState) *Transacti
 // non-mutating outcomes (await-verdict / plan-deferred / busy-declined) mint NOTHING, so
 // the old Accept-then-Cancel undo dance is gone.
 func (s *schedState) accept(line string, gate GateInput, now time.Time) Decision {
-	route := input.Queue
-	if strings.HasPrefix(strings.TrimSpace(line), "+") {
-		route = input.Steer // the explicit-steer lexical marker; bypasses the plan gate
+	trimmed := strings.TrimSpace(line)
+	route := input.Steer
+	if gate.Internal || strings.HasPrefix(trimmed, ">") {
+		route = input.Queue
 	}
 	action := decideIntake(route, gate, s.active != nil, len(s.queue), s.last, now)
-	text := stripMarker(line)
+	text := trimmed
+	if !gate.Internal {
+		text = stripMarker(line)
+	}
 
 	switch action {
 	case ActAwaitVerdict:
@@ -240,6 +244,13 @@ func (s *schedState) cancel() bool {
 		return false
 	}
 	s.active.State = TxCancelling
+	for _, e := range s.active.stagedSteers {
+		if e.tx != nil {
+			e.tx.State = TxCancelled
+			e.tx.Delivery = DeliveryDiscarded
+		}
+	}
+	s.active.stagedSteers = nil
 	for _, e := range s.active.steers {
 		if e.tx != nil {
 			e.tx.State = TxCancelled
@@ -272,6 +283,13 @@ func (s *schedState) finish(result TransactionResult, now time.Time) *Transactio
 		s.active.Result = result
 		s.active.EndedAt = now
 		if st == TxCancelled {
+			for _, e := range s.active.stagedSteers {
+				if e.tx != nil {
+					e.tx.State = TxCancelled
+					e.tx.Delivery = DeliveryDiscarded
+				}
+			}
+			s.active.stagedSteers = nil
 			for _, e := range s.active.steers {
 				if e.tx != nil {
 					e.tx.State = TxCancelled
@@ -279,14 +297,16 @@ func (s *schedState) finish(result TransactionResult, now time.Time) *Transactio
 				}
 			}
 			s.active.steers = nil
-		} else if len(s.active.steers) > 0 {
-			// A steer that was folded in right as the turn ended (never drained by
-			// drainSteers, so still in DeliverySteerQueued and NEVER seen by the finished
-			// model call) is returned to DeliveryPending at the FRONT of the queue so
-			// promote() runs it once instead of losing it.
-			requeued := make([]*Transaction, 0, len(s.active.steers))
-			for _, e := range s.active.steers {
-				if e.tx != nil && e.tx.Delivery == DeliverySteerQueued {
+		} else if len(s.active.stagedSteers) > 0 || len(s.active.steers) > 0 {
+			// Any steer buffered or staged right as the turn ended (never dispatched in a
+			// provider request, so still DeliverySteerStaged or DeliverySteerQueued) is
+			// returned to DeliveryPending at the FRONT of the queue in FIFO order.
+			combined := make([]SteerEvent, 0, len(s.active.stagedSteers)+len(s.active.steers))
+			combined = append(combined, s.active.stagedSteers...)
+			combined = append(combined, s.active.steers...)
+			requeued := make([]*Transaction, 0, len(combined))
+			for _, e := range combined {
+				if e.tx != nil && (e.tx.Delivery == DeliverySteerQueued || e.tx.Delivery == DeliverySteerStaged) {
 					e.tx.Delivery = DeliveryPending
 					e.tx.State = TxQueued
 					e.tx.classified = true
@@ -298,6 +318,7 @@ func (s *schedState) finish(result TransactionResult, now time.Time) *Transactio
 					requeued = append(requeued, leftover)
 				}
 			}
+			s.active.stagedSteers = nil
 			s.active.steers = nil
 			if len(requeued) > 0 {
 				s.queue = append(requeued, s.queue...)
@@ -326,9 +347,9 @@ func (s *schedState) promote(now time.Time) *Transaction {
 	return nil
 }
 
-// drainSteers pops and returns the active transaction's pending steer texts (FIFO),
-// marking each as terminal DeliverySteered so it can never be re-queued or promoted.
-func (s *schedState) drainSteers() []string {
+// stageSteers moves buffered steers into stagedSteers (DeliverySteerStaged) for
+// request assembly without marking them dispatched until a provider request runs.
+func (s *schedState) stageSteers() []string {
 	if s.active == nil || s.active.State != TxRunning || len(s.active.steers) == 0 {
 		return nil
 	}
@@ -336,10 +357,70 @@ func (s *schedState) drainSteers() []string {
 	for i, e := range s.active.steers {
 		out[i] = e.Text
 		if e.tx != nil {
+			e.tx.Delivery = DeliverySteerStaged
+		}
+		s.active.stagedSteers = append(s.active.stagedSteers, e)
+	}
+	s.active.steers = nil
+	return out
+}
+
+// markSteersDispatched transitions staged steers to terminal DeliverySteered
+// once a provider request carrying them has actually been dispatched.
+func (s *schedState) markSteersDispatched() {
+	if s.active == nil || len(s.active.stagedSteers) == 0 {
+		return
+	}
+	for _, e := range s.active.stagedSteers {
+		if e.tx != nil {
 			e.tx.Delivery = DeliverySteered
 		}
 	}
-	s.active.steers = nil
+	s.active.stagedSteers = nil
+}
+
+// unstageSteers moves staged steers back to buffered DeliverySteerQueued if
+// request assembly aborted before reaching provider dispatch.
+func (s *schedState) unstageSteers() {
+	if s.active == nil || len(s.active.stagedSteers) == 0 {
+		return
+	}
+	for _, e := range s.active.stagedSteers {
+		if e.tx != nil && e.tx.Delivery == DeliverySteerStaged {
+			e.tx.Delivery = DeliverySteerQueued
+		}
+	}
+	s.active.steers = append(s.active.stagedSteers, s.active.steers...)
+	s.active.stagedSteers = nil
+}
+
+// pendingSteers returns steers buffered or staged on the active transaction
+// that have not yet been dispatched to a provider call.
+func (s *schedState) pendingSteers() []string {
+	if s.active == nil || s.active.State != TxRunning {
+		return nil
+	}
+	n := len(s.active.stagedSteers) + len(s.active.steers)
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, 0, n)
+	for _, e := range s.active.stagedSteers {
+		out = append(out, e.Text)
+	}
+	for _, e := range s.active.steers {
+		out = append(out, e.Text)
+	}
+	return out
+}
+
+// drainSteers pops and returns the active transaction's pending steer texts (FIFO),
+// marking each as terminal DeliverySteered (single-step convenience for unit tests).
+func (s *schedState) drainSteers() []string {
+	out := s.stageSteers()
+	if len(out) > 0 {
+		s.markSteersDispatched()
+	}
 	return out
 }
 

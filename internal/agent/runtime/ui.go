@@ -468,6 +468,9 @@ func (s *Session) Policy() *policy.Resolver { return s.policy }
 // Planning reports whether the session is currently in plan mode.
 func (s *Session) Planning() bool { return s.planCtl.Planning() }
 
+// IsApplying reports whether an approved plan contract is currently active.
+func (s *Session) IsApplying() bool { return s.planCtl.IsApplying() }
+
 // Researching reports whether the session is currently in research mode.
 func (s *Session) Researching() bool { return s.planCtl.Researching() }
 
@@ -522,13 +525,14 @@ func (s *Session) applyPlanEffects(ctx context.Context, eff plan.Effects) {
 
 // EnterPlan switches the session into plan mode: research-only tools, the
 // reasoning model, and the planning system prompt. Records plan_started.
-// Delegates to the plan.Controller machine; already planning/applying → no-op.
-func (s *Session) EnterPlan(ctx context.Context, opts ...PlanOpt) {
+// Delegates to the plan.Controller machine; already planning/applying → no-op
+// returning false so callers only announce real transitions.
+func (s *Session) EnterPlan(ctx context.Context, opts ...PlanOpt) bool {
 	if s.planCtl.Researching() {
 		s.ExitPlan(ctx, false)
 	}
 	if s.planCtl.InFlow() {
-		return // the machine would refuse anyway; bail before wiping session-side state
+		return false // the machine would refuse anyway; bail before wiping session-side state
 	}
 	// The commit-gate one-shot lives IN the machine now — Enter clears it structurally
 	// (the stale-latch reset that used to live here as a remember-to-do line).
@@ -539,25 +543,30 @@ func (s *Session) EnterPlan(ctx context.Context, opts ...PlanOpt) {
 	// drains synchronously after every turn that leaves planning — this nil catches what
 	// neither could (panic recovery mid-session), where silently replaying stale text
 	// into the NEW plan would be worse.
+	s.CancelActiveExplores()
 	s.planDeferredMu.Lock()
 	s.planDeferred = nil
 	s.planDeferredMu.Unlock()
 	s.applyPlanEffects(ctx, s.planCtl.Enter(s.model, opts...))
+	return s.planCtl.Planning()
 }
 
 // EnterResearch switches the session into research mode on the shared analytical
-// lifecycle controller (plan.Controller with mode="research").
-func (s *Session) EnterResearch(ctx context.Context, topic string) {
+// lifecycle controller (plan.Controller with mode="research"). Returns true only
+// when research mode actually started.
+func (s *Session) EnterResearch(ctx context.Context, topic string) bool {
 	if s.planCtl.Analytical() {
 		s.ExitPlan(ctx, false)
 	}
 	if s.planCtl.InFlow() {
-		return
+		return false
 	}
+	s.CancelActiveExplores()
 	s.planDeferredMu.Lock()
 	s.planDeferred = nil
 	s.planDeferredMu.Unlock()
 	s.applyPlanEffects(ctx, s.planCtl.Enter(s.model, plan.WithMode("research"), WithTask(topic)))
+	return s.planCtl.Researching()
 }
 
 // ExitPlan leaves plan or research mode, restoring the prior model. approved distinguishes
@@ -567,6 +576,7 @@ func (s *Session) ExitPlan(ctx context.Context, approved bool) {
 	if !s.planCtl.Analytical() {
 		return
 	}
+	s.CancelActiveExplores()
 	wasResearch := s.planCtl.Researching()
 	task := strings.TrimSpace(s.planCtl.Slug())
 	if task == "" {

@@ -358,6 +358,36 @@ func (c *Controller) ConsumeCommitGate() bool {
 	return armed
 }
 
+// ApplySnapshot is the durable approval state, independent of permissions.
+type ApplySnapshot struct {
+	Contract string `json:"contract"`
+	Revision int    `json:"revision"`
+}
+
+func (c *Controller) SnapshotApply() *ApplySnapshot {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.phase != Applying || strings.TrimSpace(c.applyText) == "" {
+		return nil
+	}
+	return &ApplySnapshot{Contract: c.applyText, Revision: c.revision}
+}
+
+// RestoreApply restores an existing approval without emitting a new approval event.
+func (c *Controller) RestoreApply(saved ApplySnapshot) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.phase != Idle || strings.TrimSpace(saved.Contract) == "" || saved.Revision < 0 {
+		return false
+	}
+	c.phase, c.applyText, c.revision = Applying, saved.Contract, saved.Revision
+	c.epoch++
+	return true
+}
+
 // ApplyDone ends the apply turn: Applying → Idle, contract cleared. It is one
 // of exactly two clears of the apply state (with ApplyAborted) — the raw
 // tuple-assignment clears that used to live in runtime are gone.

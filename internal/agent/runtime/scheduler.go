@@ -46,6 +46,10 @@ const (
 	cmdTake
 	cmdFinish
 	cmdDrain
+	cmdStageSteers
+	cmdMarkSteersDispatched
+	cmdUnstageSteers
+	cmdPendingSteers
 	cmdSnapshot
 	cmdPending
 	cmdFold
@@ -184,7 +188,27 @@ func (s *Scheduler) run(parent context.Context) {
 				c.reply <- schedReply{tx: next, ok: next != nil} // ok = a tx was promoted → kick the executor
 				notify()
 			case cmdDrain:
-				c.reply <- schedReply{steers: st.drainSteers()}
+				steers := st.drainSteers()
+				c.reply <- schedReply{steers: steers}
+				if len(steers) > 0 {
+					notify()
+				}
+			case cmdStageSteers:
+				steers := st.stageSteers()
+				c.reply <- schedReply{steers: steers}
+				if len(steers) > 0 {
+					notify()
+				}
+			case cmdMarkSteersDispatched:
+				st.markSteersDispatched()
+				c.reply <- schedReply{ok: true}
+				notify()
+			case cmdUnstageSteers:
+				st.unstageSteers()
+				c.reply <- schedReply{ok: true}
+				notify()
+			case cmdPendingSteers:
+				c.reply <- schedReply{steers: st.pendingSteers()}
 			case cmdPending:
 				activeID, active, pending := st.pendingClassification()
 				c.reply <- schedReply{activeID: activeID, active: active, pending: pending}
@@ -253,6 +277,22 @@ func (s *Scheduler) Finish(result TransactionResult) (promoted bool) {
 // DrainSteers returns and clears the active transaction's pending steers — called at the
 // runLoop safe boundary to fold `+input` into the active turn.
 func (s *Scheduler) DrainSteers() []string { return s.send(schedCmd{kind: cmdDrain}).steers }
+
+// StageSteers moves buffered steers into DeliverySteerStaged for request assembly
+// without marking them dispatched until MarkSteersDispatched is called.
+func (s *Scheduler) StageSteers() []string { return s.send(schedCmd{kind: cmdStageSteers}).steers }
+
+// MarkSteersDispatched marks staged steers as DeliverySteered once a provider
+// request carrying them has been dispatched.
+func (s *Scheduler) MarkSteersDispatched() { _ = s.send(schedCmd{kind: cmdMarkSteersDispatched}) }
+
+// UnstageSteers returns staged steers to buffered DeliverySteerQueued if request
+// assembly failed before provider dispatch.
+func (s *Scheduler) UnstageSteers() { _ = s.send(schedCmd{kind: cmdUnstageSteers}) }
+
+// PendingSteers returns steers buffered or staged on the active transaction that
+// have not yet been dispatched in a provider request.
+func (s *Scheduler) PendingSteers() []string { return s.send(schedCmd{kind: cmdPendingSteers}).steers }
 
 // PendingClassification returns the active task's text and immutable value snapshots of
 // the queued transactions the background follow-up classifier hasn't examined yet

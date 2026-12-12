@@ -133,6 +133,105 @@ const mainMaxTokens = 16384
 // joined list as singular "it" — but the instruction stays "fold them all in", matching the
 // singular case. (Genuinely SEPARATE/disparate requests are a different path entirely: they
 // stay queued, not steered, and get tracked as their own todo — see RunFollowupClassifier.)
+func (s *Session) hasPendingSteers() bool {
+	if s.readOnly || s.purpose != llm.MainLoop {
+		return false
+	}
+	s.mu.Lock()
+	hasBuffered := len(s.recoveredSteers) > 0 || len(s.preStagedSteers) > 0
+	s.mu.Unlock()
+	if hasBuffered {
+		return true
+	}
+	if s.pendingSteerSnap != nil {
+		return len(s.pendingSteerSnap()) > 0
+	}
+	s.steerPeekMu.Lock()
+	defer s.steerPeekMu.Unlock()
+	s.mu.Lock()
+	if len(s.recoveredSteers) > 0 || len(s.preStagedSteers) > 0 {
+		s.mu.Unlock()
+		return true
+	}
+	s.mu.Unlock()
+	if s.steerStage != nil {
+		if staged := s.steerStage(); len(staged) > 0 {
+			s.mu.Lock()
+			s.preStagedSteers = append(s.preStagedSteers, staged...)
+			s.mu.Unlock()
+			return true
+		}
+	} else if s.steerDrain != nil {
+		if drained := s.steerDrain(); len(drained) > 0 {
+			s.mu.Lock()
+			s.recoveredSteers = append(s.recoveredSteers, drained...)
+			s.mu.Unlock()
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Session) stageAvailableSteers() []string {
+	var out []string
+	s.mu.Lock()
+	if len(s.recoveredSteers) > 0 {
+		out = append(out, s.recoveredSteers...)
+		s.recoveredSteers = nil
+	}
+	if len(s.preStagedSteers) > 0 {
+		out = append(out, s.preStagedSteers...)
+		s.preStagedSteers = nil
+	}
+	s.mu.Unlock()
+	if s.steerStage != nil {
+		out = append(out, s.steerStage()...)
+	} else if s.steerDrain != nil {
+		out = append(out, s.steerDrain()...)
+	}
+	return out
+}
+
+func (s *Session) commitStagedSteers() {
+	if s.steerDispatched != nil {
+		s.steerDispatched()
+	}
+}
+
+func (s *Session) rollbackStagedSteers(restoredRecovered []string) {
+	if len(restoredRecovered) > 0 {
+		s.mu.Lock()
+		s.recoveredSteers = append(append([]string(nil), restoredRecovered...), s.recoveredSteers...)
+		s.mu.Unlock()
+	}
+	if s.steerUnstage != nil {
+		s.steerUnstage()
+	}
+}
+
+func (s *Session) foldPendingSteers(messages *[]wire.Message, announce bool) []string {
+	if messages == nil || s.purpose != llm.MainLoop {
+		return nil
+	}
+	steers := s.stageAvailableSteers()
+	if len(steers) == 0 {
+		return nil
+	}
+	s.recordSteerConstraint(steers)
+	note := buildSteerNote(steers)
+	*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: note}})
+	if announce {
+		s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into this task"))
+	}
+	for _, st := range steers {
+		s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
+	}
+	if s.conversational {
+		_ = s.persistTranscript(&ChatState{messages: *messages})
+	}
+	return steers
+}
+
 func buildSteerNote(steers []string) string {
 	if len(steers) > 1 {
 		return fmt.Sprintf("[steering — the user added %d notes while you were working. They are "+
@@ -163,6 +262,10 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		c := ctx
 		prevSleepCtx := s.activeTurnSleepCtx.Swap(&c)
 		defer s.activeTurnSleepCtx.Store(prevSleepCtx)
+	}
+	if !s.readOnly {
+		stopCancel := context.AfterFunc(ctx, func() { _ = s.CancelActiveExplores() })
+		defer stopCancel()
 	}
 	s.turnRunning.Store(true)
 	defer s.turnRunning.Store(false)
@@ -320,6 +423,8 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		committedOut += resp.OutputTokens
 		if txt := strings.TrimSpace(resp.Text()); txt != "" {
 			s.lastText = txt
+			cp := txt
+			s.latestText.Store(&cp)
 		}
 		uses := resp.ToolUses()
 		// Tool-call-leak self-heal: a GLM-family model on streaming endpoints sometimes emits
@@ -338,6 +443,22 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 			}
 		}
 		if len(uses) == 0 {
+			// Deliver any pending steering that arrived during the in-flight call
+			// BEFORE finalizing an obsolete no-tool reply or plan synthesis.
+			if steers := s.stageAvailableSteers(); len(steers) > 0 {
+				s.recordSteerConstraint(steers)
+				note := buildSteerNote(steers)
+				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
+				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
+				s.printf("%s\n", metaStyle.Render("  ↳ steering — received your update before finishing; continuing"))
+				for _, st := range steers {
+					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
+				}
+				if s.conversational {
+					_ = s.persistTranscript(&ChatState{messages: *messages})
+				}
+				continue
+			}
 			if s.analysisPolicy(ctx) == nil {
 				// CONTRACT CONTINUATION (apply): an approved plan's completion is a STATE the
 				// runtime owns — every contract step done, or an explicit stop put to the user
@@ -461,10 +582,21 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
 		// Read-only calls in this turn run concurrently; mutating ones stay serial.
 		// (Hooked: user pre_tool_use hooks can veto a call — see hooks.go.)
+		checkpointApply := s.conversational && s.planCtl.IsApplying()
+		if err := s.beginApplyBatch(*messages, uses); err != nil {
+			*messages = (*messages)[:len(*messages)-1]
+			return iterations, false, fmt.Errorf("checkpoint before tool dispatch: %w", err)
+		}
 		batchStart := time.Now()
 		results := s.executeBatchHooked(ctx, uses)
 		bc := batchContext{dur: time.Since(batchStart), mutated: changedState(uses, results), now: time.Now()}
 		*messages = append(*messages, wire.Message{Role: "user", Blocks: results})
+		s.clearApplyBatch()
+		if checkpointApply && s.turn.fatalErr == nil {
+			if err := s.persistTranscript(&ChatState{messages: *messages}); err != nil {
+				return iterations, false, fmt.Errorf("checkpoint after tool dispatch: %w", err)
+			}
+		}
 		s.recordTurn(resp.Text(), uses) // episodic log: assistant text + meaningful actions
 
 		// Stall evidence, not a call count: identical calls with identical
@@ -501,28 +633,14 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 		if startPhase.Planning() && s.planCtl.IsApplying() {
 			return iterations, true, nil
 		}
+		if s.hasStagedResume() {
+			return iterations, true, nil
+		}
 
 		// SAFE BOUNDARY for mid-turn steering: tool_use/tool_result are now paired and the
-		// next model call hasn't started, so folding in the user's `+steer` here can't split
-		// a tool pair. The scheduler recorded it the instant the user submitted; we apply it
-		// to THIS active transaction's next iteration (a steer can't change an in-flight call
-		// — that's cancel).
-		// Mid-turn steers fold in here. A steer arrives two ways, both already on the active
-		// transaction's steer list by now: an explicit `+message`, and a plain queued
-		// follow-up the background classifier judged RELATED and promoted (see
-		// Session.RunFollowupClassifier). Either way the drain injects it as a high-priority
-		// refinement of the current task.
-		if s.steerDrain != nil {
-			if steers := s.steerDrain(); len(steers) > 0 {
-				s.recordSteerConstraint(steers)
-				note := buildSteerNote(steers)
-				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
-				s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into this task"))
-				for _, st := range steers {
-					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
-				}
-			}
-		}
+		// next model call hasn't started. Stage buffered steers into *messages now; they
+		// are marked dispatched only when completeOnce sends a provider request carrying them.
+		s.foldPendingSteers(messages, true)
 
 		// SAME safe boundary: results of background work this agent started (a report-back
 		// agent or background shell finished mid-turn) join the running turn as runtime
@@ -1098,6 +1216,9 @@ func (s *Session) completeOnce(ctx context.Context, purpose llm.Purpose, req wir
 	var resp wire.Response
 	var err error
 	for streamRetries, stallRetries := 0, 0; ; {
+		if ctx.Err() == nil && (purpose == llm.MainLoop || purpose == llm.Synth) && s.purpose == llm.MainLoop {
+			s.commitStagedSteers()
+		}
 		s.beginCall()
 		resp, err = s.runner.Stream(ctx, purpose, req, wire.StreamHandler{
 			Reasoning: s.onReasoning,
@@ -1145,6 +1266,10 @@ var streamRetryBackoff = func(attempt int) time.Duration {
 }
 
 func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wire.Message, committedOut, iterations *int) (wire.Response, string, error) {
+	if !s.readOnly {
+		stopCancel := context.AfterFunc(ctx, func() { _ = s.CancelActiveExplores() })
+		defer stopCancel()
+	}
 	var resp wire.Response
 	overflowRetries := 0
 	// No routing hint rides this call any more. It used to carry the turn's risk
@@ -1169,6 +1294,17 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		*committedOut += resp.OutputTokens
 		uses := resp.ToolUses()
 		if len(uses) == 0 {
+			if steers := s.stageAvailableSteers(); len(steers) > 0 {
+				s.recordSteerConstraint(steers)
+				note := buildSteerNote(steers)
+				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
+				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
+				s.printf("%s\n", metaStyle.Render("  ↳ steering — updating plan with your latest instructions"))
+				for _, st := range steers {
+					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
+				}
+				continue
+			}
 			return resp, strings.TrimSpace(resp.Text()), nil // prose, no tool call → this is the plan
 		}
 		// A final read, an investigation, or a clarifying ask_user — execute and loop rather than
@@ -1179,6 +1315,9 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		bc := batchContext{dur: time.Since(batchStart), mutated: changedState(uses, results), now: time.Now()}
 		*messages = append(*messages, wire.Message{Role: "user", Blocks: results})
 		s.recordTurn(resp.Text(), uses)
+		if n := s.foldBackground(messages); n > 0 {
+			s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ↳ background work finished — folding %d result(s) into plan", n)))
+		}
 		switch verdict, why := s.turn.loops.observeCtx(uses, results, bc); verdict {
 		case loopNudge:
 			*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: loopNudgeText(why)}})
@@ -1207,48 +1346,48 @@ func (s *Session) completeManaged(
 	suppressText bool,
 	safeBoundary bool,
 ) (wire.Response, error) {
+	var snapshotBefore []wire.Message
+	var hadPreSteers bool
+	var recoveredBefore []string
+	if messages != nil && (purpose == llm.MainLoop || purpose == llm.Synth) && s.purpose == llm.MainLoop {
+		s.mu.Lock()
+		recoveredBefore = append([]string(nil), s.recoveredSteers...)
+		s.mu.Unlock()
+		snapshotBefore = append([]wire.Message(nil), (*messages)...)
+		if steers := s.foldPendingSteers(messages, true); len(steers) > 0 {
+			hadPreSteers = true
+			req.Messages = *messages
+		}
+	}
 	seqBefore := s.compactionSeq.Load()
 	proj, err := s.prepareRequestContext(ctx, purpose, &req, messages, safeBoundary)
 	if err != nil {
+		if hadPreSteers && messages != nil {
+			*messages = snapshotBefore
+			s.rollbackStagedSteers(recoveredBefore)
+		}
 		return wire.Response{}, err
 	}
 	// If compaction ran while preparing this call and the user submitted a steer
-	// during the compaction window, fold it in right now so it lands on this call
-	// rather than waiting another tool round-trip.
-	if messages != nil && s.compactionSeq.Load() != seqBefore && s.steerDrain != nil {
-		if steers := s.steerDrain(); len(steers) > 0 {
-			s.recordSteerConstraint(steers)
-			note := buildSteerNote(steers)
-			if n := len(*messages); n > 0 && (*messages)[n-1].Role == "user" {
-				(*messages)[n-1].Blocks = append((*messages)[n-1].Blocks, wire.Block{Type: "text", Text: note})
-			} else {
-				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
-			}
-			s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into this task"))
-			for _, st := range steers {
-				s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
-			}
+	// during the compaction window, fold it in right now so it lands on this call.
+	if messages != nil && s.compactionSeq.Load() != seqBefore && (purpose == llm.MainLoop || purpose == llm.Synth) && s.purpose == llm.MainLoop {
+		if steers := s.foldPendingSteers(messages, true); len(steers) > 0 {
 			req.Messages = *messages
 			proj = s.ProjectRequestUsage(ctx, purpose, req)
 		}
 	}
-	resp, err := s.complete(ctx, purpose, req, committedOut, suppressText)
+	resp, err := s.completeWithMessages(ctx, purpose, req, messages, committedOut, suppressText)
 	if err == nil && resp.TotalInput() > 0 {
 		s.recordResponseCalibration(proj.RawReqTokens, proj.RawMsgTokens, resp)
 	}
 	return resp, err
 }
 
-// complete runs one model call THROUGH THE METERED GATEWAY (s.runner), so token +
-// cost accounting is automatic — no per-call accrue, no sub-agent rollup. The
-// Runner streams if the provider can (live deltas + a climbing ↓ token estimate,
-// snapped to the authoritative count when usage arrives), else falls back to a
-// single Complete; either way it records usage to the shared Ledger under purpose.
-// committedOut is the output-token total already streamed this turn (so ↓ keeps
-// climbing across tool iterations); suppressText hides streamed prose (plan-mode
-// research turns) while still metering. purpose attributes the spend (main_loop /
-// reflect / synth) in the ledger.
 func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Request, committedOut int, suppressText bool) (wire.Response, error) {
+	return s.completeWithMessages(ctx, purpose, req, nil, committedOut, suppressText)
+}
+
+func (s *Session) completeWithMessages(ctx context.Context, purpose llm.Purpose, req wire.Request, messages *[]wire.Message, committedOut int, suppressText bool) (wire.Response, error) {
 	// memcode does NOT stream model output. It's an agentic CLI — most turns are tool calls,
 	// not prose, so live token-by-token display is low value; and streaming GLM-family tool
 	// calls trips an upstream streaming tool-call PARSER bug (vLLM #42400/#39757/#36857, worse
@@ -1289,6 +1428,23 @@ func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Re
 			err = werr
 			break
 		}
+		if (purpose == llm.MainLoop || purpose == llm.Synth) && s.purpose == llm.MainLoop {
+			if steers := s.stageAvailableSteers(); len(steers) > 0 {
+				s.recordSteerConstraint(steers)
+				note := buildSteerNote(steers)
+				req.Messages = appendUserTurn(req.Messages, []wire.Block{{Type: "text", Text: note}})
+				if messages != nil {
+					*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: note}})
+					if s.conversational {
+						_ = s.persistTranscript(&ChatState{messages: *messages})
+					}
+				}
+				s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into resumed request"))
+				for _, st := range steers {
+					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
+				}
+			}
+		}
 	}
 	if err != nil && resp.Model != "" {
 		s.recordServed(func(v *servedState) {
@@ -1297,7 +1453,13 @@ func (s *Session) complete(ctx context.Context, purpose llm.Purpose, req wire.Re
 			}
 		})
 	}
+	if err != nil && ctx.Err() != nil && s.sessionAlive() && purpose == llm.MainLoop && s.purpose == llm.MainLoop {
+		s.clearActiveWakeupSuspension()
+	}
 	if err == nil {
+		if purpose == llm.MainLoop && s.purpose == llm.MainLoop {
+			s.clearActiveWakeupSuspension()
+		}
 		s.notifyTokens(committedOut + resp.OutputTokens) // snap the ↓ estimate to the real count
 		if !suppressText {
 			if txt := strings.TrimSpace(resp.Text()); txt != "" {

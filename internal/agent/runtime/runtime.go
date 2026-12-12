@@ -165,18 +165,24 @@ type Session struct {
 
 	planCtl *plan.Controller // plan-mode state (active/revision/models/apply), owned by EnterPlan/ExitPlan (plan.go)
 
-	metrics           metricsState         // session accounting counters (tool calls, reads, edit/verify seqs) (metricsstate.go)
-	served            servedState          // backend/routing telemetry of the last main call (servedstate.go)
-	dispMu            sync.Mutex           // guards served + turnEffort: the TUI render goroutine reads them every frame while the engine writes them mid-turn (separate from mu so a render read never blocks on output I/O)
-	turnEffort        wire.Effort          // thinking effort for THIS turn: the session's effort, or the model's own adjustment via the reasoning tool — read under dispMu
-	inflightIn        int                  // input tokens the provider has reported for the call in flight (0 between calls) — read under dispMu
-	inflightOut       int                  // output tokens the provider has reported for the call in flight; never estimated — read under dispMu
-	reasoningTail     string               // the end of this turn's latest streamed reasoning summary, for the status line — read under dispMu
-	reasoningNewCall  bool                 // the next reasoning delta starts a new call's summary (replaces reasoningTail) — under dispMu
-	lastStreamAt      time.Time            // when the in-flight model call started or last received a chunk (zero between calls) — under dispMu
-	liveTools         atomic.Int64         // tool calls this session has run, readable by the render goroutine without s.mu
+	metrics           metricsState // session accounting counters (tool calls, reads, edit/verify seqs) (metricsstate.go)
+	served            servedState  // backend/routing telemetry of the last main call (servedstate.go)
+	dispMu            sync.Mutex   // guards served + turnEffort: the TUI render goroutine reads them every frame while the engine writes them mid-turn (separate from mu so a render read never blocks on output I/O)
+	turnEffort        wire.Effort  // thinking effort for THIS turn: the session's effort, or the model's own adjustment via the reasoning tool — read under dispMu
+	inflightIn        int          // input tokens the provider has reported for the call in flight (0 between calls) — read under dispMu
+	inflightOut       int          // output tokens the provider has reported for the call in flight; never estimated — read under dispMu
+	reasoningTail     string       // the end of this turn's latest streamed reasoning summary, for the status line — read under dispMu
+	reasoningNewCall  bool         // the next reasoning delta starts a new call's summary (replaces reasoningTail) — under dispMu
+	lastStreamAt      time.Time    // when the in-flight model call started or last received a chunk (zero between calls) — under dispMu
+	liveTools         atomic.Int64 // tool calls this session has run, readable by the render goroutine without s.mu
+	latestText        atomic.Pointer[string]
+	recentBreadcrumbs []string             // bounded read/search breadcrumbs on explorer sub-agents (under s.mu)
 	subMu             sync.Mutex           // guards liveSubs
 	liveSubs          map[*Session]liveSub // this session's sub-agents while they run, for the live status rows
+	exploreMu         sync.Mutex
+	explores          map[string]*exploreHandle
+	exploreSeq        atomic.Int64
+	exploreEpoch      atomic.Int64
 	servingDefault    string               // the everyday serving model (gateway cheap lane) shown before any turn runs — read under dispMu
 	turn              *turnState           // per-turn loop state, reset each runLoop (turnstate.go)
 	skills            []skills.Skill       // discovered skill catalog (own + Claude Code plugins)
@@ -249,11 +255,26 @@ type Session struct {
 	// ephemeral ChatState and never switch models mid-flight.
 	liveChat *ChatState
 
-	// steerDrain, when set, returns any `+steer` text the user submitted into the ACTIVE
-	// transaction while this turn was running; runLoop folds it in at the safe boundary
-	// (after tool_results, before the next model call). Nil in headless Run() — no
-	// interactive steering there. Wired by the TUI to the scheduler's DrainSteers.
-	steerDrain func() []string
+	batchCkptMu            sync.Mutex
+	transcriptMu           sync.Mutex
+	batchCkpt              *applyBatchCheckpoint // active tool-batch dispatch checkpointing during apply
+	relevantPaths          []string              // repo-relative paths touched by side-effecting tools in this apply
+	detachedJobIDs         []string              // detached job IDs spawned during this session
+	activeWakeupSuspension *suspendedMarker      // usage-limit marker retained across wakeup until durable progress
+	recoveryBanner         string                // concise recovery notice from StartChat for front-ends
+	stagedResumeID         string                // session ID staged by memcode{session:"resume <id>"} for turn-boundary handoff
+
+	// steerDrain, when set, returns any mid-turn steer text the user submitted into the ACTIVE
+	// transaction while this turn was running; runLoop folds it in at the safe boundary.
+	// steerStage / steerDispatched / steerUnstage separate staging from actual provider dispatch.
+	steerDrain       func() []string
+	steerStage       func() []string
+	steerDispatched  func()
+	steerUnstage     func()
+	pendingSteerSnap func() []string
+	steerPeekMu      sync.Mutex
+	preStagedSteers  []string
+	recoveredSteers  []string
 
 	// planDeferred holds messages the plan-intake classifier judged SEPARATE from the plan
 	// being drafted (unrelated to planCtl.Task) — parked here instead of ever reaching the
@@ -274,6 +295,19 @@ type Session struct {
 // SetSteerDrain wires the interactive steer source (the transaction scheduler). runLoop
 // calls it between tool iterations to fold mid-turn `+steer` input into the active turn.
 func (s *Session) SetSteerDrain(f func() []string) { s.steerDrain = f }
+
+// SetSteerStage wires two-phase steering: stage moves buffered steers into request
+// assembly, dispatched records actual provider dispatch, and unstage rolls back on
+// pre-dispatch failure.
+func (s *Session) SetSteerStage(stage func() []string, dispatched, unstage func()) {
+	s.steerStage = stage
+	s.steerDispatched = dispatched
+	s.steerUnstage = unstage
+}
+
+// SetPendingSteersSnapshot wires a reader of buffered/staged steers not yet
+// dispatched to a provider call so session checkpoints can persist them.
+func (s *Session) SetPendingSteersSnapshot(f func() []string) { s.pendingSteerSnap = f }
 
 // Result reports measurable outcomes of a session (used by the A/B harness).
 type Result struct {
@@ -753,6 +787,7 @@ func (s *Session) askApproval(ctx context.Context, req ApprovalRequest) Approval
 		s.turn.interrupted = true
 		s.credGrants.clear()
 		s.auth.revokeAll("cancelled: the user stopped the task", time.Now())
+		s.CancelActiveExplores()
 		s.emit(ctx, events.KindInputInterrupted, map[string]any{"during": req.Label})
 	}
 	if d.Redirect {

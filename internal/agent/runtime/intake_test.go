@@ -8,10 +8,10 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 )
 
-// TestDecideIntake is the exhaustive decision table: phase × route × verdict ×
-// active × busy, with the clock pinned. Every row is a contract; the priority
-// order (plan gate > steer > busy-collision > start > coalesce > queue) is the
-// thing being pinned, not just individual outcomes.
+// TestDecideIntake pins the deterministic intake contract: ordinary input starts
+// when idle and steers when active (both in chat/apply and during planning) with
+// zero LLM relevance-gate latency; explicit `>` queueing and Internal system
+// follow-ups stay queued behind the active transaction.
 func TestDecideIntake(t *testing.T) {
 	base := t0
 	recent := base.Add(100 * time.Millisecond) // inside queueCoalesceWindow
@@ -30,34 +30,26 @@ func TestDecideIntake(t *testing.T) {
 		last, now  time.Time
 		want       RouteAction
 	}{
-		// Plain chat (zero gate) — the scheduler's classic rules.
-		{"idle plain starts", input.Queue, GateInput{}, false, 0, base, later, ActStartTurn},
-		{"idle steer starts (nothing to steer)", input.Steer, GateInput{}, false, 0, base, later, ActStartTurn},
-		{"active plain queues", input.Queue, GateInput{}, true, 0, base, later, ActQueue},
-		{"active steer steers", input.Steer, GateInput{}, true, 0, base, later, ActSteer},
-		{"rapid burst coalesces", input.Queue, GateInput{}, true, 1, base, recent, ActCoalesce},
-		{"slow follow-up queues (no coalesce)", input.Queue, GateInput{}, true, 1, base, later, ActQueue},
+		// Ordinary chat & steering.
+		{"idle steer starts", input.Steer, GateInput{}, false, 0, base, later, ActStartTurn},
+		{"idle queue starts", input.Queue, GateInput{}, false, 0, base, later, ActStartTurn},
+		{"active steer steers immediately", input.Steer, GateInput{}, true, 0, base, later, ActSteer},
+		{"active explicit queue queues", input.Queue, GateInput{}, true, 0, base, later, ActQueue},
+		{"rapid explicit queue burst coalesces", input.Queue, GateInput{}, true, 1, base, recent, ActCoalesce},
+		{"internal burst never coalesces", input.Queue, GateInput{Internal: true}, true, 1, base, recent, ActQueue},
+		{"slow explicit queue stays separate", input.Queue, GateInput{}, true, 1, base, later, ActQueue},
 
-		// The plan gate: outranks everything except an explicit steer.
-		{"planning unclassified awaits verdict", input.Queue, planning(VerdictNone, 0, 3), false, 0, base, later, ActAwaitVerdict},
-		{"planning separate defers", input.Queue, planning(VerdictSeparate, 3, 3), false, 0, base, later, ActDeferForPlan},
-		{"planning related falls through to start", input.Queue, planning(VerdictRelated, 3, 3), false, 0, base, later, ActStartTurn},
-		{"planning related mid-turn queues", input.Queue, planning(VerdictRelated, 3, 3), true, 0, base, later, ActQueue},
-		{"planning explicit steer bypasses the gate", input.Steer, planning(VerdictNone, 0, 3), true, 0, base, later, ActSteer},
-
-		// Stale epoch: a verdict from plan A must never act against plan B.
-		{"stale separate re-awaits (never mis-defers)", input.Queue, planning(VerdictSeparate, 2, 3), false, 0, base, later, ActAwaitVerdict},
-		{"stale related re-awaits (never mis-folds)", input.Queue, planning(VerdictRelated, 2, 3), false, 0, base, later, ActAwaitVerdict},
-		// Plan exited while classifying: the gate is out of the way; route normally.
-		{"verdict after plan exit routes normally", input.Queue,
-			GateInput{Phase: plan.Idle, Verdict: VerdictSeparate, PlanEpoch: 2, CurrentEpoch: 4}, false, 0, base, later, ActStartTurn},
-		{"verdict lands during the apply phase routes normally", input.Queue,
-			GateInput{Phase: plan.Applying, Verdict: VerdictSeparate, PlanEpoch: 2, CurrentEpoch: 4}, true, 0, base, later, ActQueue},
+		// Planning: no relevance gate on ordinary input — starts when idle, steers when active.
+		{"planning idle starts without relevance gate", input.Steer, planning(VerdictNone, 0, 3), false, 0, base, later, ActStartTurn},
+		{"planning active steers without relevance gate", input.Steer, planning(VerdictNone, 0, 3), true, 0, base, later, ActSteer},
+		{"planning explicit queue queues", input.Queue, planning(VerdictNone, 0, 3), true, 0, base, later, ActQueue},
+		{"planning explicit separate verdict defers", input.Queue, planning(VerdictSeparate, 3, 3), false, 0, base, later, ActDeferForPlan},
+		{"stale separate verdict ignored", input.Queue, planning(VerdictSeparate, 2, 3), false, 0, base, later, ActStartTurn},
 
 		// Busy-collision: an async op owns the surface while the scheduler is idle.
-		{"idle + async busy declines", input.Queue, GateInput{Busy: OwnerAsync}, false, 0, base, later, ActRejectBusy},
-		{"active + async busy still queues (turn machinery works)", input.Queue, GateInput{Busy: OwnerAsync}, true, 0, base, later, ActQueue},
-		{"idle + turn busy starts (busy owner is the scheduler's own turn)", input.Queue, GateInput{Busy: OwnerTurn}, false, 0, base, later, ActStartTurn},
+		{"idle + async busy declines", input.Steer, GateInput{Busy: OwnerAsync}, false, 0, base, later, ActRejectBusy},
+		{"active + async busy still steers", input.Steer, GateInput{Busy: OwnerAsync}, true, 0, base, later, ActSteer},
+		{"idle + turn busy starts", input.Steer, GateInput{Busy: OwnerTurn}, false, 0, base, later, ActStartTurn},
 	}
 	for _, c := range cases {
 		if got := decideIntake(c.route, c.g, c.hasActive, c.queueDepth, c.last, c.now); got != c.want {
@@ -66,17 +58,10 @@ func TestDecideIntake(t *testing.T) {
 	}
 }
 
-// TestAcceptGateOutcomesMutateNothing: the three frontend-action decisions
-// (await/defer/decline) mint no transaction and touch no queue — the old
-// Accept-then-Cancel undo dance must have nothing to undo.
 func TestAcceptGateOutcomesMutateNothing(t *testing.T) {
 	var s schedState
 
-	d := s.accept("muse", GateInput{Phase: plan.Researching}, t0)
-	if d.Kind != DecisionAwaitVerdict || s.active != nil || len(s.queue) != 0 {
-		t.Fatalf("await must mutate nothing: %+v active=%v queue=%d", d, s.active, len(s.queue))
-	}
-	d = s.accept("muse", GateInput{Phase: plan.Researching, Verdict: VerdictSeparate}, t0)
+	d := s.accept(">muse", GateInput{Phase: plan.Researching, Verdict: VerdictSeparate}, t0)
 	if d.Kind != DecisionPlanDeferred || s.active != nil || len(s.queue) != 0 {
 		t.Fatalf("defer must mutate nothing: %+v", d)
 	}
@@ -84,26 +69,30 @@ func TestAcceptGateOutcomesMutateNothing(t *testing.T) {
 	if d.Kind != DecisionBusyDeclined || s.active != nil || len(s.queue) != 0 {
 		t.Fatalf("decline must mutate nothing: %+v", d)
 	}
-	// A related verdict falls through identically to a plain accept.
-	d = s.accept("do it", GateInput{Phase: plan.Researching, Verdict: VerdictRelated}, t0)
+	// Ordinary input while planning starts immediately without awaiting a classifier.
+	d = s.accept("do it", GateInput{Phase: plan.Researching}, t0)
 	if d.Kind != DecisionStarted || s.active == nil {
-		t.Fatalf("related verdict must start: %+v", d)
+		t.Fatalf("planning input must start without relevance gate: %+v", d)
+	}
+	// Ordinary input while planning is active steers directly.
+	d2 := s.accept("actually keep recall model-driven", GateInput{Phase: plan.Researching}, at(1000))
+	if d2.Kind != DecisionSteered || len(s.pendingSteers()) != 1 {
+		t.Fatalf("active planning input must steer directly: %+v steers=%v", d2, s.pendingSteers())
 	}
 }
 
 // TestInternalAcceptSkipsFollowupClassification: system-generated accepts (the
 // apply instruction, deferred replays) are pre-marked classified so the
-// background follow-up classifier never judges them against the active task —
-// folding "Begin implementing the approved plan" as a steer broke the apply.
+// background follow-up classifier never judges them against the active task.
 func TestInternalAcceptSkipsFollowupClassification(t *testing.T) {
 	var s schedState
 	s.accept("the active task", GateInput{}, t0)
 	s.accept("Begin implementing the approved plan now, working its steps in order.", GateInput{Internal: true}, at(1000))
-	s.accept("a real user follow-up", GateInput{}, at(6000))
+	s.accept(">a real user queued follow-up", GateInput{}, at(6000))
 
 	_, _, items := s.pendingClassification()
-	if len(items) != 1 || items[0].Text != "a real user follow-up" {
-		t.Fatalf("only the user follow-up may reach the classifier, got %+v", items)
+	if len(items) != 1 || items[0].Text != "a real user queued follow-up" {
+		t.Fatalf("only the explicit queued user follow-up may reach pendingClassification, got %+v", items)
 	}
 }
 

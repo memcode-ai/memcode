@@ -106,6 +106,10 @@ func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Bl
 	}
 	sem := make(chan struct{}, maxParallelTools)
 	var wg sync.WaitGroup
+	if !s.readOnly {
+		stopCancel := context.AfterFunc(ctx, func() { _ = s.CancelActiveExplores() })
+		defer stopCancel()
+	}
 	batchDispCtx, endBatchDisp := s.BeginSleepWork(ctx, "tool-batch")
 	for i, u := range uses {
 		// Honor an interrupt MID-BATCH: when the user denies one action and chooses to
@@ -122,9 +126,20 @@ func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Bl
 			continue
 		}
 		if !isParallelSafe(u.Name) {
+			if err := s.beforeSideEffectingTool(u); err != nil {
+				s.turn.interrupted = true
+				s.turn.fatalErr = fmt.Errorf("checkpoint before %s (%s): %w", u.Name, u.ID, err)
+				msg := "aborted: pre-dispatch checkpoint failed before executing side-effecting tool"
+				results[i] = wire.Block{Type: "tool_result", ToolUseID: u.ID, Content: msg, ContentBlocks: []wire.Block{wire.TextBlock(msg)}, IsError: true}
+				continue
+			}
 			toolCtx, endTool := s.BeginSleepWork(batchDispCtx, "tool:"+u.Name)
 			result(toolCtx, i, u) // mutating tool: serial, in place
 			endTool()
+			if err := s.afterToolResult(u, results[i], true); err != nil {
+				s.turn.interrupted = true
+				s.turn.fatalErr = fmt.Errorf("checkpoint after %s (%s): %w", u.Name, u.ID, err)
+			}
 			continue
 		}
 		toolCtx, endTool := s.BeginSleepWork(ctx, "tool:"+u.Name)
@@ -132,9 +147,22 @@ func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Bl
 		go func(toolCtx context.Context, endTool func(), i int, u wire.Block) {
 			defer wg.Done()
 			defer endTool()
-			sem <- struct{}{}
-			defer func() { <-sem }()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-toolCtx.Done():
+				msg := "cancelled before execution: " + toolCtx.Err().Error()
+				results[i] = wire.Block{
+					Type:          "tool_result",
+					ToolUseID:     u.ID,
+					Content:       msg,
+					ContentBlocks: []wire.Block{wire.TextBlock(msg)},
+					IsError:       true,
+				}
+				return
+			}
 			result(toolCtx, i, u)
+			_ = s.afterToolResult(u, results[i], false)
 		}(toolCtx, endTool, i, u)
 	}
 	endBatchDisp()
@@ -162,6 +190,9 @@ func (s *Session) execute(ctx context.Context, u wire.Block) toolResult {
 	s.mu.Lock()
 	s.metrics.toolCalls++
 	seq := s.metrics.toolCalls
+	if s.readOnly {
+		s.noteExplorerBreadcrumbLocked(u)
+	}
 	s.mu.Unlock()
 	s.liveTools.Add(1)
 	// Redact the tool input before it is persisted — the model may pass a secret
@@ -487,8 +518,7 @@ func (s *Session) enterPlanTool(ctx context.Context, in json.RawMessage) toolRes
 	if p.Yolo {
 		opts = append(opts, WithYolo())
 	}
-	s.EnterPlan(ctx, opts...)
-	if !s.planCtl.Planning() {
+	if !s.EnterPlan(ctx, opts...) {
 		return errResult("Plan mode did not start. No new plan was opened.")
 	}
 	s.AnnouncePlan(p.Yolo)
@@ -496,11 +526,12 @@ func (s *Session) enterPlanTool(ctx context.Context, in json.RawMessage) toolRes
 }
 
 // AnnouncePlan prints the standard ⏺ Plan tool-marker line for both /plan
-// (slash command) and enter_plan (tool call).
-func (s *Session) AnnouncePlan(yolo bool) {
+// (slash command) and enter_plan (tool call). Auto-approval is a plan-handoff
+// option, never a permission mode.
+func (s *Session) AnnouncePlan(autoApprove bool) {
 	status := "entering plan mode"
-	if yolo {
-		status = "entering yolo mode"
+	if autoApprove {
+		status = "entering plan mode (auto-approve)"
 	}
 	s.toolLine(true, "Plan", "", status, false)
 }
@@ -532,19 +563,20 @@ func (s *Session) executePlanTool(ctx context.Context, _ json.RawMessage) toolRe
 	if !s.planCtl.Planning() {
 		return textResult("not in plan mode — there's no plan to execute.")
 	}
-	exited := s.ExitReadOnlyForExecution(permissions.ModeAuto) // typed "execute" IS the authorization to leave Read Only
-	s.ExitPlan(ctx, true)                                      // approved=true: pin the plan as the contract, enter the apply phase
+	if _, draft := s.planCtl.Snapshot(); strings.TrimSpace(draft) == "" && strings.TrimSpace(s.lastText) == "" {
+		return errResult("no plan has been proposed yet — present the plan first, then execute once the user approves.")
+	}
+	s.ExitPlan(ctx, true) // approved=true: pin the plan as the contract, enter the apply phase
 	if !s.planCtl.IsApplying() {
 		// ExitPlan only arms the apply when there's a plan to run; nothing was pinned.
 		return errResult("no plan has been proposed yet — present the plan first, then execute once the user approves.")
 	}
-	note := ""
-	if exited {
-		s.toolLine(true, "Plan", "", "exiting Read Only → executing in auto", false)
-		note = " (exiting Read Only → executing in auto)"
+	if s.ReadOnlyChat() {
+		s.toolLine(true, "Plan", "", "approved (Read Only active)", false)
+		return textResult("Plan approved — Read Only remains active, so mutating tools stay blocked until the user explicitly switches permission mode (/mode or Shift+Tab).")
 	}
-	s.toolLine(true, "Plan", "", "executing", false)
-	return textResult("Plan approved — entering the execution phase now" + note + ". Implement the plan's steps in order.")
+	s.toolLine(true, "Plan", "", "approved — executing", false)
+	return textResult("Plan approved — entering the execution phase now. Implement the plan's steps in order.")
 }
 
 // exploreTool spawns a read-only sub-agent to investigate one facet and returns
@@ -558,35 +590,156 @@ func (s *Session) exploreTool(ctx context.Context, input json.RawMessage) toolRe
 	if err := json.Unmarshal(input, &in); err != nil {
 		return errResult(err.Error())
 	}
+	if cancelTarget := strings.TrimSpace(in.Cancel); cancelTarget != "" {
+		cancelled, summaries, found := s.cancelExploreByTarget(cancelTarget)
+		if !found {
+			if strings.EqualFold(cancelTarget, "all") {
+				s.toolLine(true, "Explore", "cancel", "none active", false)
+				return textResult("No active retained Explore handles were running.")
+			}
+			s.toolLine(true, "Explore", cancelTarget, "not active", false)
+			return textResult(fmt.Sprintf("Explore handle %q is no longer active (already finished or cancelled).", cancelTarget))
+		}
+		s.toolLine(true, "Explore", strings.Join(cancelled, ","), "cancelled", false)
+		return textResult("Cancelled retained Explore work (" + strings.Join(cancelled, ", ") + ") and suppressed any stale background report.\nPartial progress before cancellation:\n- " + strings.Join(summaries, "\n- "))
+	}
+	if waitID := strings.TrimSpace(in.Wait); waitID != "" {
+		h := s.getExploreHandle(waitID)
+		if h == nil {
+			return errResult(fmt.Sprintf("unknown or already-completed explore handle %q.", waitID))
+		}
+		h.mu.Lock()
+		wasCancelled := h.cancelled
+		alreadyDelivered := h.deliveredBg
+		res, err := h.res, h.err
+		h.mu.Unlock()
+		if wasCancelled {
+			return errResult(fmt.Sprintf("explore handle %s was cancelled.", waitID))
+		}
+		if alreadyDelivered {
+			s.removeExploreHandle(waitID)
+			if err != nil {
+				return s.workerFailed("explore", err)
+			}
+			return textResult(s.spillReport("explore-"+h.scopeLabel(), s.redactor.Redact(res.Text)))
+		}
+		return s.awaitExploreHandle(ctx, h)
+	}
+
 	q := strings.TrimSpace(in.Question)
 	if q == "" {
-		return errResult("explore needs a `question`.")
+		return errResult("explore needs a `question` (or `cancel` / `wait` for a retained handle).")
 	}
 	if f := strings.TrimSpace(in.Focus); f != "" {
 		q += " (focus on: " + f + ")"
 	}
-	// Explore is the read-only RESEARCH flavor of the one agent engine (spawnAgent): a cheap
-	// scout (Tier Fast, Purpose Explore) whose spend is auto-attributed via the forked runner's
-	// shared ledger. Multiple explore calls run concurrently (explore is parallel-safe).
-	res, err := s.spawnAgent(ctx, AgentSpec{Task: q, ReadOnly: true, Scope: in.Scope, Purpose: llm.Explore})
-	// Claude-Code-style marker: ⏺ Explore(scope) with a status-colored bullet
-	// (green done / red failed) and the question dimmed beneath.
-	scope := in.Scope
-	if scope == "" {
-		scope = "repo"
+	h := s.startExploreHandle(q, in.Scope)
+	return s.awaitExploreHandle(ctx, h)
+}
+
+func (s *Session) awaitExploreHandle(ctx context.Context, h *exploreHandle) toolResult {
+	scope := h.scopeLabel()
+	finishInline := func() toolResult {
+		h.mu.Lock()
+		h.consumed = true
+		res, err := h.res, h.err
+		h.mu.Unlock()
+		s.dropBackgroundTag("explore:" + h.id)
+		s.removeExploreHandle(h.id)
+		if err != nil {
+			s.toolLine(true, "Explore", scope, "failed", true)
+			s.printf("%s\n", metaStyle.Render("  ⎿ failed: "+clip(err.Error(), 200)))
+			return s.workerFailed("explore", err)
+		}
+		status := fmt.Sprintf("%d tools", res.ToolCalls)
+		if res.ServedBy != "" {
+			status += " · " + res.ServedBy
+		}
+		s.toolLine(true, "Explore", scope, status, false)
+		s.printf("%s\n", metaStyle.Render("   "+strings.TrimSpace(h.question)))
+		return textResult(s.spillReport("explore-"+scope, s.redactor.Redact(res.Text)))
 	}
-	if err != nil {
-		s.toolLine(true, "Explore", scope, "failed", true)
-		s.printf("%s\n", metaStyle.Render("  ⎿ failed: "+clip(err.Error(), 200)))
-		return s.workerFailed("explore", err)
+
+	ticker := time.NewTicker(15 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-h.done:
+			return finishInline()
+		case <-ctx.Done():
+			_, _, _ = s.cancelExploreByTarget(h.id)
+			<-h.done
+			s.toolLine(true, "Explore", scope, "failed", true)
+			s.printf("%s\n", metaStyle.Render("  ⎿ failed: "+clip(ctx.Err().Error(), 200)))
+			return s.workerFailed("explore", ctx.Err())
+		case <-ticker.C:
+			if s.turn != nil && s.turn.interrupted {
+				_, _, _ = s.cancelExploreByTarget(h.id)
+				<-h.done
+				s.toolLine(true, "Explore", scope, "interrupted", true)
+				return errResult("explore interrupted: the user stopped this turn")
+			}
+			if s.canYieldExploreOnSteer() && s.hasPendingSteers() {
+				if !s.detachExploreHandle(h) {
+					<-h.done
+					return finishInline()
+				}
+				partial := h.partialSummary(s.redactor.Redact)
+				s.toolLine(true, "Explore", scope, "retained "+h.id, false)
+				return textResult(fmt.Sprintf(
+					"[Explore retained as handle %s while reading new user steering]\n"+
+						"scope: %s\nquestion: %s\nprogress so far: %s\n\n"+
+						"This read-only investigation is still running in the background so useful work is not discarded. "+
+						"Read the user's steering message that follows:\n"+
+						"- If their correction invalidates or supersedes this investigation, cancel it immediately with explore{\"cancel\":%q} (or \"all\").\n"+
+						"- If their guidance is additive and you still want these findings now, call explore{\"wait\":%q} — or continue other work and its finished report will fold in automatically.",
+					h.id, scope, h.question, partial, h.id, h.id))
+			}
+		}
 	}
-	status := fmt.Sprintf("%d tools", res.ToolCalls)
-	if res.ServedBy != "" {
-		status += " · " + res.ServedBy // who served this scout (always the session's bound model and source)
+}
+
+func (s *Session) canYieldExploreOnSteer() bool {
+	return !s.readOnly && s.purpose == llm.MainLoop
+}
+
+func (s *Session) noteExplorerBreadcrumbLocked(u wire.Block) {
+	if len(s.recentBreadcrumbs) >= 6 {
+		return
 	}
-	s.toolLine(true, "Explore", scope, status, false)
-	s.printf("%s\n", metaStyle.Render("   "+strings.TrimSpace(q)))
-	return textResult(s.spillReport("explore-"+scope, s.redactor.Redact(res.Text)))
+	var crumb string
+	switch u.Name {
+	case tools.ReadFile:
+		var in tools.ReadFileInput
+		if json.Unmarshal(u.Input, &in) == nil && in.Path != "" {
+			crumb = in.Path
+		}
+	case tools.Ripgrep:
+		var in tools.RipgrepInput
+		if json.Unmarshal(u.Input, &in) == nil && in.Query != "" {
+			crumb = "rg:" + clip(in.Query, 32)
+		}
+	case tools.Glob:
+		var in tools.GlobInput
+		if json.Unmarshal(u.Input, &in) == nil && in.Pattern != "" {
+			crumb = "glob:" + clip(in.Pattern, 32)
+		}
+	case tools.ListDir:
+		var in tools.ListDirInput
+		if json.Unmarshal(u.Input, &in) == nil && in.Path != "" {
+			crumb = "ls:" + in.Path
+		}
+	}
+	if crumb == "" {
+		crumb = u.Name
+	}
+	crumb = s.redactor.Redact(crumb)
+	for _, existing := range s.recentBreadcrumbs {
+		if existing == crumb {
+			return
+		}
+	}
+	s.recentBreadcrumbs = append(s.recentBreadcrumbs, crumb)
 }
 
 const (
@@ -656,8 +809,12 @@ func sanitizeReportKind(kind string) string {
 // calls over 12 minutes before the run gave up on a timeout, with the real cause
 // never surfacing anywhere the user could see it.
 func (s *Session) workerFailed(kind string, err error) toolResult {
-	if llm.IsTerminal(err) && s.turn.fatalErr == nil {
-		s.turn.fatalErr = fmt.Errorf("%s: %w", kind, err)
+	if llm.IsTerminal(err) {
+		s.mu.Lock()
+		if s.turn != nil && s.turn.fatalErr == nil {
+			s.turn.fatalErr = fmt.Errorf("%s: %w", kind, err)
+		}
+		s.mu.Unlock()
 	}
 	return errResult(kind + " failed: " + err.Error())
 }
@@ -691,6 +848,7 @@ func (s *Session) agentTool(ctx context.Context, input json.RawMessage) toolResu
 			s.toolLine(true, "Agent", clip(task, 60), "failed", true)
 			return errResult("agent (background) failed to start: " + err.Error())
 		}
+		s.noteDetachedJob(job.ID)
 		s.toolLine(true, "Agent", clip(task, 60), "background "+job.ID, false)
 		return textResult(fmt.Sprintf("started background agent %s (pid %d). It runs detached; "+
 			"its RESULT will be delivered back to you as a new turn when it finishes — keep working in the "+
@@ -762,6 +920,7 @@ func (s *Session) dispatchTool(ctx context.Context, input json.RawMessage) toolR
 		s.printf("%s\n", metaStyle.Render("  ⎿ failed: "+clip(err.Error(), 200)))
 		return s.workerFailed("dispatch", err)
 	}
+	s.noteDetachedJob(job.ID)
 	s.toolLine(true, "Dispatch", clip(task, 60), fmt.Sprintf("started %s (pid %d)", job.ID, job.PID), false)
 	return textResult(fmt.Sprintf("dispatched sub-agent %s (pid %d) — running hands-off in %s mode.\n"+
 		"this is FIRE-AND-FORGET: the result goes to the USER (footer agent count + scrollback notification), NOT back to you as a tool result.\n"+

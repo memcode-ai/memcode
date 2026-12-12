@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
-	"github.com/memcode-ai/memcode/internal/agent/runtime"
 )
 
 // labelsOf extracts the plain labels from a planOptions() result, for assertion convenience.
@@ -33,10 +32,8 @@ func mustOpts(as *appState) []choice {
 	return opts
 }
 
-// TestPlanOptionsReadOnly locks the THIRD, orthogonal axis planOptions() composes when the
-// session is in Read Only: "Execute" (stays Ask) and "Execute in Auto" instead of a single
-// "Execute" row — composed with the existing dirty-tree commit split exactly as that axis
-// composes today, so a dirty tree + Read Only legitimately shows all 4 variants.
+// TestPlanOptionsReadOnly verifies that Read Only is never lifted or escalated
+// through plan approval: the selector approves the plan while keeping Read Only active.
 func TestPlanOptionsReadOnly(t *testing.T) {
 	as, sess, _, _ := newRecRunnerCapture(t)
 	sess.EnterPlan(context.Background())
@@ -44,93 +41,105 @@ func TestPlanOptionsReadOnly(t *testing.T) {
 
 	as.planCommitAsk = false
 	labels := labelsOf(mustOpts(as))
-	for _, want := range []string{"Execute", "Execute in Auto"} {
-		if !containsLabel(labels, want) {
-			t.Errorf("clean tree + Read Only: missing %q, got %v", want, labels)
-		}
+	if !containsLabel(labels, "Approve plan (Read Only stays active)") {
+		t.Errorf("Read Only plan selector missing explicit Read Only approval row, got %v", labels)
+	}
+	if containsLabel(labels, "Execute in Auto") {
+		t.Errorf("Read Only plan selector must not offer automatic permission escalation, got %v", labels)
 	}
 
-	as.planCommitAsk = true
-	labels = labelsOf(mustOpts(as))
-	for _, want := range []string{
-		"Commit first, then execute", "Execute without committing",
-		"Commit first, then execute in Auto", "Execute in Auto without committing",
-	} {
-		if !containsLabel(labels, want) {
-			t.Errorf("dirty tree + Read Only: missing %q, got %v", want, labels)
-		}
-	}
-
-	// Not Read Only: byte-for-byte unchanged — a single "Execute" row (clean tree).
+	// Outside Read Only: plain "Execute" (clean tree) or commit-gate variants (dirty tree).
 	sess.SetReadOnlyChat(false)
 	as.planCommitAsk = false
 	labels = labelsOf(mustOpts(as))
-	if containsLabel(labels, "Execute in Auto") {
-		t.Errorf("outside Read Only there must be no \"Execute in Auto\" row, got %v", labels)
-	}
 	if !containsLabel(labels, "Execute") {
-		t.Errorf("outside Read Only, plain \"Execute\" must still be offered, got %v", labels)
+		t.Errorf("outside Read Only, plain \"Execute\" must be offered, got %v", labels)
+	}
+	as.planCommitAsk = true
+	labels = labelsOf(mustOpts(as))
+	for _, want := range []string{"Commit first, then execute", "Execute without committing"} {
+		if !containsLabel(labels, want) {
+			t.Errorf("dirty tree outside Read Only: missing %q, got %v", want, labels)
+		}
 	}
 }
 
-// TestPlanExecuteAsLeavesReadOnlyInChosenMode locks planExecuteAs: picking "Execute" keeps
-// Ask, picking "Execute in Auto" promotes to Auto — either way chatReadOnly clears and the
-// plan actually executes (ExitPlan leaves plan mode).
-func TestPlanExecuteAsLeavesReadOnlyInChosenMode(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		mode permissions.Mode
-	}{
-		{"ask", permissions.ModeAsk},
-		{"auto", permissions.ModeAuto},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+// TestPlanApprovalPreservesPermissionModesAndReadOnly verifies that entering,
+// approving, or cancelling a plan preserves Ask, Auto, AllowAll, and Read Only.
+func TestPlanApprovalPreservesPermissionModesAndReadOnly(t *testing.T) {
+	for _, mode := range []permissions.Mode{permissions.ModeAsk, permissions.ModeAuto, permissions.ModeAllowAll} {
+		t.Run(string(mode), func(t *testing.T) {
 			as, sess, be, runner := newRecRunnerCapture(t)
 			now := time.Now()
-			sess.EnterPlan(context.Background(), runtime.WithTask("do a thing"))
-			as.submit("draft the plan")
-			waitFor(t, be, runner, now, func() bool { return sess.PlanPresentable() })
-			// The selector only opens once the planning turn has fully returned
-			// (app.go raises it after RunTransaction). Approving before that
-			// races the turn's own tail, which no user can do.
+			as.setMode(mode)
+			as.planStart("do a thing", false)
+			waitFor(t, be, runner, now, func() bool { return sess.PlanPresentable() && !as.busy() })
+			if got := sess.Mode(); got != mode {
+				t.Fatalf("entering/drafting plan changed Mode() = %v, want %v", got, mode)
+			}
+			as.planExecute()
 			waitFor(t, be, runner, now, func() bool { return !as.busy() })
-			sess.SetReadOnlyChat(true)
-
-			as.planExecuteAs(tc.mode)
-
-			if sess.ReadOnlyChat() {
-				t.Error("planExecuteAs must clear chatReadOnly")
+			if got := sess.Mode(); got != mode {
+				t.Fatalf("approving plan changed Mode() = %v, want %v", got, mode)
 			}
-			if got := sess.Mode(); got != tc.mode {
-				t.Errorf("Mode() = %v, want %v", got, tc.mode)
+			if strings.Contains(be.recorded(), "yolo") {
+				t.Errorf("plan flow emitted stale yolo wording: %s", be.recorded())
 			}
-			if sess.Planning() {
-				t.Error("planExecuteAs must leave plan mode (ExitPlan approved)")
-			}
-			waitFor(t, be, runner, now, func() bool { return !as.busy() })
 		})
 	}
+
+	t.Run("read-only", func(t *testing.T) {
+		as, sess, be, runner := newRecRunnerCapture(t)
+		now := time.Now()
+		as.setMode(permissions.ModeAsk)
+		sess.SetReadOnlyChat(true)
+		as.planStart("do a thing", false)
+		waitFor(t, be, runner, now, func() bool { return sess.PlanPresentable() && !as.busy() })
+
+		as.planExecute()
+
+		if !sess.ReadOnlyChat() {
+			t.Error("plan approval must NOT lift Read Only")
+		}
+		if got := sess.Mode(); got != permissions.ModeAsk {
+			t.Errorf("Mode() = %v, want %v", got, permissions.ModeAsk)
+		}
+		if !sess.IsApplying() {
+			t.Error("plan approval under Read Only must still pin the approved contract")
+		}
+		if !strings.Contains(be.recorded(), "Read Only remains active") {
+			t.Errorf("expected explicit Read Only notice on approval, got: %s", be.recorded())
+		}
+	})
 }
 
-// TestYoloFromReadOnlyExitsAndAnnouncesAuto drives a full plan→present turn with /yolo
-// started from a Read Only session: the auto-execute path must leave Read Only — hardcoded
-// Auto, never Ask — announce the transition to scrollback, and actually run the apply phase.
-func TestYoloFromReadOnlyExitsAndAnnouncesAuto(t *testing.T) {
+// TestAutoApproveFromReadOnlyKeepsReadOnlyAndAvoidsYoloWording verifies /yolo
+// auto-approves the plan without lifting Read Only, escalating Mode, or printing
+// "entering yolo mode".
+func TestAutoApproveFromReadOnlyKeepsReadOnlyAndAvoidsYoloWording(t *testing.T) {
 	as, sess, be, runner := newRecRunnerCapture(t)
 	now := time.Now()
+	as.setMode(permissions.ModeAsk)
 	sess.SetReadOnlyChat(true)
-	sess.EnterPlan(context.Background(), runtime.WithYolo(), runtime.WithTask("do a thing"))
 
-	as.submit("draft the plan")
+	as.planStart("do a thing", true)
 
 	waitFor(t, be, runner, now, func() bool {
-		return strings.Contains(be.recorded(), "exiting Read Only")
+		return strings.Contains(be.recorded(), "Read Only remains active") && !as.busy()
 	})
-	if sess.ReadOnlyChat() {
-		t.Error("yolo auto-execute from Read Only must clear chatReadOnly")
+	if !sess.ReadOnlyChat() {
+		t.Error("auto-approval must NOT clear chatReadOnly")
 	}
-	if got := sess.Mode(); got != permissions.ModeAuto {
-		t.Errorf("yolo auto-execute must land in Auto, got %v", got)
+	if got := sess.Mode(); got != permissions.ModeAsk {
+		t.Errorf("auto-approval must NOT escalate Mode(), got %v", got)
 	}
-	waitFor(t, be, runner, now, func() bool { return !as.busy() })
+	if !sess.IsApplying() {
+		t.Error("auto-approval must pin the approved plan contract")
+	}
+	if strings.Contains(be.recorded(), "entering yolo mode") {
+		t.Errorf("must not print stale 'entering yolo mode', got: %s", be.recorded())
+	}
+	if !strings.Contains(be.recorded(), "entering plan mode (auto-approve)") {
+		t.Errorf("expected 'entering plan mode (auto-approve)', got: %s", be.recorded())
+	}
 }

@@ -15,20 +15,67 @@ import (
 // queue behind the turn, and the model never mistakes a result for something the user
 // typed. Whatever the running turn did not reach (it ended on that model call) is
 // taken back by the frontend at turn end and starts a turn of its own.
+type bgItem struct {
+	tag  string
+	text string
+}
+
 type bgEvents struct {
 	mu    sync.Mutex
-	items []string
+	items []bgItem
 }
 
 // PostBackground queues a finished background result for the ACTIVE turn. Safe from
 // any goroutine. The text is the same report the idle path hands over as a turn.
 func (s *Session) PostBackground(text string) {
+	s.postBackgroundTagged("", text)
+}
+
+func (s *Session) postBackgroundTagged(tag, text string) {
 	if strings.TrimSpace(text) == "" {
 		return
 	}
 	s.bg.mu.Lock()
-	s.bg.items = append(s.bg.items, text)
+	s.bg.items = append(s.bg.items, bgItem{tag: tag, text: text})
 	s.bg.mu.Unlock()
+}
+
+func (s *Session) dropBackgroundTag(tag string) bool {
+	if tag == "" {
+		return false
+	}
+	s.bg.mu.Lock()
+	defer s.bg.mu.Unlock()
+	removed := false
+	kept := s.bg.items[:0]
+	for _, it := range s.bg.items {
+		if it.tag == tag {
+			removed = true
+			continue
+		}
+		kept = append(kept, it)
+	}
+	s.bg.items = kept
+	return removed
+}
+
+func (s *Session) dropBackgroundPrefix(prefix string) int {
+	if prefix == "" {
+		return 0
+	}
+	s.bg.mu.Lock()
+	defer s.bg.mu.Unlock()
+	removed := 0
+	kept := s.bg.items[:0]
+	for _, it := range s.bg.items {
+		if strings.HasPrefix(it.tag, prefix) {
+			removed++
+			continue
+		}
+		kept = append(kept, it)
+	}
+	s.bg.items = kept
+	return removed
 }
 
 // TakeBackground removes and returns every background result not yet delivered. The
@@ -36,9 +83,19 @@ func (s *Session) PostBackground(text string) {
 // a turn for results the finished turn never reached.
 func (s *Session) TakeBackground() []string {
 	s.bg.mu.Lock()
-	defer s.bg.mu.Unlock()
-	out := s.bg.items
+	raw := s.bg.items
 	s.bg.items = nil
+	s.bg.mu.Unlock()
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]string, len(raw))
+	for i, it := range raw {
+		out[i] = it.text
+		if id, ok := strings.CutPrefix(it.tag, "explore:"); ok {
+			s.markExploreDeliveredBg(id)
+		}
+	}
 	return out
 }
 

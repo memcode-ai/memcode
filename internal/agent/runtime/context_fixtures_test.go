@@ -18,14 +18,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/compaction"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/todos"
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -377,4 +380,198 @@ func TestFixtureResumeResendsHistory(t *testing.T) {
 	if after.toolResultB < before.toolResultB {
 		t.Fatalf("resume dropped history: %d tool-result bytes before, %d after", before.toolResultB, after.toolResultB)
 	}
+}
+
+type overheadMeasureProv struct {
+	mu              sync.Mutex
+	mainReqs        []wire.Request
+	classifierCalls int
+	step            int
+	binding         wire.ExecutionBinding
+}
+
+func (p *overheadMeasureProv) ServingSources(string) []string { return []string{p.binding.Source} }
+
+func (p *overheadMeasureProv) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
+	return p.NewExecutionBinding(model, p.binding.Source)
+}
+
+func (p *overheadMeasureProv) NewExecutionBinding(model, _ string) (wire.ExecutionBinding, error) {
+	b := p.binding
+	b.Model = model
+	if b.ContextID == "" {
+		b.ContextID = "ctx-overhead"
+	}
+	return b, nil
+}
+
+func (p *overheadMeasureProv) Complete(_ context.Context, r wire.Request) (wire.Response, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if r.Mode == "plan_intake" || r.Mode == "followup" {
+		p.classifierCalls++
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock(`{"verdict":"related"}`)}}, nil
+	}
+	if r.Purpose != "main_loop" && r.Mode != "apply" && r.Mode != "chat" {
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock(`{"tier":"standard"}`)}}, nil
+	}
+	cp := r
+	cp.Messages = append([]wire.Message(nil), r.Messages...)
+	p.mainReqs = append(p.mainReqs, cp)
+	idx := p.step
+	p.step++
+	switch idx {
+	case 0:
+		// First apply session: create checklist + write step1.txt, then pause on blocked step 2.
+		return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
+			tu("td1", tools.Todo, `{"action":"create","items":[{"title":"write step1","status":"done"},{"title":"write step2","status":"blocked"}]}`),
+			tu("ed1", tools.EditFile, `{"path":"step1.txt","old_string":"","new_string":"step1-ok\n"}`),
+		}}, nil
+	case 1:
+		// Pause on step 2 (blocked/paused) so we restart from a small checkpoint.
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("Step 1 done; pausing before step 2.")}}, nil
+	case 2:
+		// Resumed session: finish step 2 without repeating step 1!
+		return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
+			tu("ed2", tools.EditFile, `{"path":"step2.txt","old_string":"","new_string":"step2-ok\n"}`),
+			tu("td2", tools.Todo, `{"action":"done","index":2}`),
+		}}, nil
+	default:
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("All steps complete.")}}, nil
+	}
+}
+
+func (p *overheadMeasureProv) Stream(ctx context.Context, r wire.Request, _ wire.StreamHandler) (wire.Response, error) {
+	return p.Complete(ctx, r)
+}
+
+func TestFixtureRecoveryAndSteeringOverheadWithArchivedTranscript(t *testing.T) {
+	ctx := context.Background()
+	root, files := fixtureRepo(t)
+	for _, args := range [][]string{
+		{"init"},
+		{"add", "."},
+		{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-m", "baseline"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Phase 1: Produce ~80 KB of investigation output and cross a task boundary so
+	// a large archive exists on disk behind a compact active checkpoint.
+	const taskB = "write a short summary of what the README describes for new contributors"
+	initProv := &fixtureProv{step: map[string]int{}, script: map[string][]wire.Response{
+		"investigate the parser": {readCalls("a", files),
+			{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("The parser investigation is complete.")}}},
+		taskB: {{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("Ready.")}}},
+	}}
+	s1 := fixtureSession(t, initProv, root, st)
+	chat1 := s1.StartChat(ctx)
+	sessID := s1.SessionID()
+	s1.Submit(ctx, chat1, "investigate the parser")
+	s1.Submit(ctx, chat1, taskB)
+	s1.EndChat(ctx)
+	assertBoundaryRecoverable(t, root, sessID, 6)
+
+	// Re-open the same session, enter plan mode, approve revision 1, execute step 1, and pause on step 2.
+	binding := wire.ExecutionBinding{
+		ContextID:   "ctx-overhead-1",
+		Model:       "sonnet",
+		Provider:    "anthropic",
+		Source:      "claude-sub",
+		WireModel:   "claude-sonnet-5",
+		Destination: "https://api.anthropic.com",
+	}
+	mprov1 := &overheadMeasureProv{binding: binding}
+	sApply := newSess(st, mprov1, root, "sonnet", permissions.ModeAuto, io.Discard)
+	sApply.SetPin("sonnet", 200_000)
+	if err := sApply.RestoreExecutionBinding(binding); err != nil {
+		t.Fatal(err)
+	}
+	sApply.SetApprover(func(context.Context, ApprovalRequest) ApprovalDecision { return ApprovalDecision{Allow: true} })
+	sApply.SetResume(sessID)
+	chatApply := sApply.StartChat(ctx)
+	// Spill a ~70 KB sub-agent report into the session artifact directory as well.
+	_ = sApply.spillReport("explore-parser", strings.Repeat("LARGE_SPILLED_REPORT_LINE_DO_NOT_INLINE\n", 1800))
+	if !sApply.EnterPlan(ctx, WithTask("two-step rollout")) {
+		t.Fatal("EnterPlan failed")
+	}
+	planText := "## Goal\nTwo-step rollout.\n\n## Steps\n1. Write step1.txt\n2. Write step2.txt\n"
+	sApply.lastText = planText
+	eff, _ := sApply.planCtl.Present(planText)
+	sApply.applyPlanEffects(ctx, eff)
+	sApply.notePlanTurn(ctx)
+	sApply.ExitPlan(ctx, true)
+	sApply.Submit(ctx, chatApply, "execute")
+	sApply.EndChat(ctx)
+
+	// Measure historical retrieval depth (recent -> inspect <id>, bounded without loading archives).
+	observerProv := &overheadMeasureProv{step: 99, binding: binding}
+	sLookup := newSess(st, observerProv, root, "sonnet", permissions.ModeAsk, io.Discard)
+	sLookup.SetPin("sonnet", 200_000)
+	recentOut := sLookup.dispatch(ctx, tu("m1", tools.Memcode, `{"command":"session","target":"recent"}`))
+	inspectOut := sLookup.dispatch(ctx, tu("m2", tools.Memcode, fmt.Sprintf(`{"command":"session","target":"inspect %s"}`, sessID)))
+	if recentOut.isError || inspectOut.isError || !strings.Contains(inspectOut.text(), "approved (rev 1)") {
+		t.Fatalf("retrieval failed: recent=%q inspect=%q", recentOut.text(), inspectOut.text())
+	}
+
+	// Measure steering intake latency & 0 relevance-classifier calls.
+	sched := NewScheduler(ctx, nil, nil)
+	sched.Accept("initial", GateInput{Phase: sApply.planCtl.Phase(), PlanEpoch: 1})
+	_, _, _ = sched.TakeActive()
+	t0 := time.Now()
+	dec := sched.Accept("use concise comments in step2.txt", GateInput{Phase: sApply.planCtl.Phase(), PlanEpoch: 1})
+	steerLatency := time.Since(t0)
+	if dec.Kind != DecisionSteered {
+		t.Fatalf("expected DecisionSteered without relevance gate, got %+v", dec)
+	}
+
+	// Phase 2: Resume in a fresh Session and measure first-resume request tokens vs archived bytes.
+	mprov2 := &overheadMeasureProv{step: 2, binding: binding}
+	s2 := newSess(st, mprov2, root, "sonnet", permissions.ModeAuto, io.Discard)
+	s2.SetPin("sonnet", 200_000)
+	s2.SetApprover(func(context.Context, ApprovalRequest) ApprovalDecision { return ApprovalDecision{Allow: true} })
+	s2.SetResume(sessID)
+	chat2 := s2.StartChat(ctx)
+	s2.Submit(ctx, chat2, "continue finishing step 2")
+	if err := s2.LastError(); err != nil {
+		t.Fatalf("s2.Submit failed: %v", err)
+	}
+	s2.EndChat(ctx)
+
+	mprov2.mu.Lock()
+	reqs := append([]wire.Request(nil), mprov2.mainReqs...)
+	classifiers := mprov2.classifierCalls
+	mprov2.mu.Unlock()
+	if len(reqs) == 0 {
+		t.Fatal("expected resumed apply request")
+	}
+	firstResumeReq := reqs[0]
+	resumeReqTokens := compaction.EstimateRequestTokens(provider.ComposedForEstimate(firstResumeReq))
+	resumeMsgTokens := compaction.EstimateTokens(firstResumeReq.Messages)
+	hc := historyComponents(firstResumeReq.Messages)
+
+	// Verify both the ~166 KB archived parser outputs and the ~70 KB spilled report
+	// stayed completely out of the resumed request unless explicitly fetched.
+	for _, m := range firstResumeReq.Messages {
+		for _, b := range m.Blocks {
+			txt := b.Content + "\n" + b.Text
+			if strings.Contains(txt, "line of parser file") || strings.Contains(txt, "LARGE_SPILLED_REPORT_LINE_DO_NOT_INLINE") {
+				t.Fatal("archived transcript or spilled report leaked into resumed request without explicit fetch")
+			}
+		}
+	}
+	if classifiers != 0 {
+		t.Fatalf("expected 0 relevance-classifier LLM calls, got %d", classifiers)
+	}
+	t.Logf("MEASURED OVERHEAD: first_resume_request_tokens=%d first_resume_message_tokens=%d resume_tool_result_bytes=%d retrieval_depth=2(recent=%dB,inspect=%dB) relevance_calls=%d steer_intake_latency=%s",
+		resumeReqTokens, resumeMsgTokens, hc["history.tool_results"], len(recentOut.text()), len(inspectOut.text()), classifiers, steerLatency)
 }

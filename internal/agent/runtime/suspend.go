@@ -152,12 +152,14 @@ func (s *Session) awaitUsageReset(ctx context.Context, exh *provider.ErrQuotaExh
 		// shutdown (session/root context gone, SIGTERM) or a killed process
 		// keeps it, so the next launch resumes the outstanding work.
 		if main && s.sessionAlive() {
+			s.clearActiveWakeupSuspension()
 			s.clearSuspendedMarker()
 		}
 		return err
 	}
 	if main {
-		s.clearSuspendedMarker()
+		marker := suspendedMarker{SessionID: s.sessionID, ResetAt: exh.ResetAt.UTC(), Notice: notice, SavedAt: time.Now().UTC()}
+		s.setActiveWakeupSuspension(&marker)
 	}
 	s.printf("%s\n", metaStyle.Render("  ↻ usage limit reset — resuming where execution stopped"))
 	s.emit(ctx, events.KindNote, map[string]any{"note": "usage_limit_resumed"})
@@ -166,6 +168,27 @@ func (s *Session) awaitUsageReset(ctx context.Context, exh *provider.ErrQuotaExh
 
 // sessionAlive reports whether the session (not just the turn) is running.
 func (s *Session) sessionAlive() bool { return s.bgCtx == nil || s.bgCtx.Err() == nil }
+
+func (s *Session) setActiveWakeupSuspension(m *suspendedMarker) {
+	s.mu.Lock()
+	if m == nil {
+		s.activeWakeupSuspension = nil
+	} else {
+		cp := *m
+		s.activeWakeupSuspension = &cp
+	}
+	s.mu.Unlock()
+}
+
+func (s *Session) clearActiveWakeupSuspension() {
+	s.mu.Lock()
+	had := s.activeWakeupSuspension != nil
+	s.activeWakeupSuspension = nil
+	s.mu.Unlock()
+	if had {
+		s.clearSuspendedMarker()
+	}
+}
 
 // ── persistence across restarts ────────────────────────────────────────────
 
@@ -189,8 +212,9 @@ func (s *Session) persistSuspended(msgs []wire.Message, reset time.Time, notice 
 	if s.sessionID == "" || len(msgs) == 0 {
 		return
 	}
-	s.persistTranscript(&ChatState{messages: msgs})
-	b, err := json.Marshal(suspendedMarker{SessionID: s.sessionID, ResetAt: reset.UTC(), Notice: notice, SavedAt: time.Now().UTC()})
+	marker := suspendedMarker{SessionID: s.sessionID, ResetAt: reset.UTC(), Notice: notice, SavedAt: time.Now().UTC()}
+	s.persistTranscript(&ChatState{messages: msgs, snapshotSuspension: &marker})
+	b, err := json.Marshal(marker)
 	if err != nil {
 		return
 	}
@@ -251,19 +275,27 @@ func (s *Session) awaitPendingResume(ctx context.Context) error {
 		return nil
 	}
 	if !m.ResetAt.After(suspendClock.Now()) {
-		s.clearSuspendedMarker()
-		return ctx.Err()
+		if ctx.Err() != nil {
+			if s.sessionAlive() {
+				s.clearActiveWakeupSuspension()
+				s.clearSuspendedMarker()
+			}
+			return ctx.Err()
+		}
+		s.setActiveWakeupSuspension(m)
+		return nil
 	}
 	s.printf("\n■ %s\n", m.Notice)
 	s.suspension.cur.Store(&Suspension{Until: m.ResetAt, Notice: m.Notice})
 	defer s.suspension.cur.Store(nil)
 	if err := waitUntil(ctx, m.ResetAt.Add(resetGrace)); err != nil {
 		if s.sessionAlive() {
+			s.clearActiveWakeupSuspension()
 			s.clearSuspendedMarker() // the user chose to stop: don't auto-resume next launch
 		}
 		return err
 	}
-	s.clearSuspendedMarker()
+	s.setActiveWakeupSuspension(m)
 	s.printf("%s\n", metaStyle.Render("  ↻ usage limit reset — resuming outstanding work"))
 	return nil
 }

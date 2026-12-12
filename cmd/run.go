@@ -47,7 +47,8 @@ for local gateway development. Never store keys in .memcode.`,
 		// sdk/agent wrapper speaks to; turns arrive as user_turn messages, so any task
 		// args are ignored.
 		if p, _ := cmd.Flags().GetString("protocol"); p == "stream-json" {
-			return runStreamJSON(ctx, mode, chrome)
+			modelFlag, _ := cmd.Flags().GetString("model")
+			return runStreamJSON(ctx, mode, chrome, resumeRef(cmd), modelFlag)
 		}
 
 		// No task on the command line but a piped stdin → the task IS the pipe
@@ -126,10 +127,14 @@ for local gateway development. Never store keys in .memcode.`,
 
 		// Retention (daily, best-effort): never the session this run continues.
 		keep := []string{gwSession}
+		var resolvedResume string
 		if resume := resumeRef(cmd); resume != "" {
-			if id, err := runtime.ResolveSession(cfg.Root, resume); err == nil {
-				keep = append(keep, id)
+			id, err := runtime.ResolveSession(cfg.Root, resume)
+			if err != nil {
+				return err
 			}
+			resolvedResume = id
+			keep = append(keep, id)
 		}
 		autoPruneSessions(ctx, st, cfg, keep...)
 
@@ -319,11 +324,7 @@ for local gateway development. Never store keys in .memcode.`,
 		// Resumed one-shot: drive the CHAT seams (StartChat consumes the saved
 		// transcript, Submit runs the turn, EndChat closes the log) so the new
 		// turn lands in the same conversation and re-saves it.
-		if resume := resumeRef(cmd); resume != "" {
-			id, err := runtime.ResolveSession(cfg.Root, resume)
-			if err != nil {
-				return err
-			}
+		if id := resolvedResume; id != "" {
 			sess.SetResume(id)
 			fmt.Printf("memcode run · model %s · mode %s · resuming %s\n", model, mode, id)
 			chat := sess.StartChat(ctx)

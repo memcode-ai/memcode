@@ -13,13 +13,16 @@ import (
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// chatGateProvider mirrors vxui's planGateProvider for the HEADLESS (line-REPL) intake
-// gate: a plan_followup_intent call returns the forced verdict; any other request (the
-// plan turn itself) returns a fixed ACKTOKEN reply.
-type chatGateProvider struct{ verdict string }
+// chatGateProvider verifies that headless Submit during plan mode delivers user
+// instructions directly without making a plan_followup_intent relevance call.
+type chatGateProvider struct {
+	verdict         string
+	classifierCalls int
+}
 
-func (p chatGateProvider) Complete(_ context.Context, r wire.Request) (wire.Response, error) {
+func (p *chatGateProvider) Complete(_ context.Context, r wire.Request) (wire.Response, error) {
 	if r.Mode == "plan_followup_intent" {
+		p.classifierCalls++
 		return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
 			{Type: "tool_use", Name: "record_plan_relevance", ID: "t1", Input: json.RawMessage(p.verdict)},
 		}}, nil
@@ -27,10 +30,10 @@ func (p chatGateProvider) Complete(_ context.Context, r wire.Request) (wire.Resp
 	return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "ACKTOKEN"}}}, nil
 }
 
-// TestChatSubmitDefersSeparateWhilePlanning: the headless Submit path (chat.go's run
-// closure) has the same intake gate as the TUI — a SEPARATE verdict parks the message
-// instead of running it as a plan-mode turn.
-func TestChatSubmitDefersSeparateWhilePlanning(t *testing.T) {
+// TestChatSubmitDeliversWhilePlanningWithoutRelevanceGate: headless Submit during
+// planning routes user follow-ups straight into the active planning session
+// without an LLM relevance gate that could defer corrections.
+func TestChatSubmitDeliversWhilePlanningWithoutRelevanceGate(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -39,25 +42,24 @@ func TestChatSubmitDefersSeparateWhilePlanning(t *testing.T) {
 	defer st.Close()
 
 	var out bytes.Buffer
-	s := newSess(st, chatGateProvider{`{"related":false,"title":"Fix the flaky CI job"}`}, t.TempDir(), "sonnet", permissions.ModeAsk, &out)
+	prov := &chatGateProvider{verdict: `{"related":false,"title":"Fix the flaky CI job"}`}
+	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAsk, &out)
 	chat := s.StartChat(ctx)
 	s.EnterPlan(ctx, WithTask("migrate the billing service"))
 
-	s.Submit(ctx, chat, "unrelated but the CI job keeps flaking, can you look at it")
+	s.Submit(ctx, chat, "actually skip billing and fix the flaky CI job first")
 
-	if len(s.planDeferred) != 1 {
-		t.Fatalf("expected the message parked, planDeferred=%#v", s.planDeferred)
+	if prov.classifierCalls != 0 {
+		t.Fatalf("expected 0 plan_followup_intent classifier calls, got %d", prov.classifierCalls)
 	}
-	if !strings.Contains(out.String(), "separate") {
-		t.Fatalf("expected the separate note in output, got %q", out.String())
+	if len(s.planDeferred) != 0 {
+		t.Fatalf("message must not be parked behind relevance gate, planDeferred=%#v", s.planDeferred)
 	}
-	if strings.Contains(out.String(), "ACKTOKEN") {
-		t.Fatalf("a separate message must not run a turn, output=%q", out.String())
+	if !strings.Contains(out.String(), "ACKTOKEN") {
+		t.Fatalf("expected message to run as a planning turn, output=%q", out.String())
 	}
 }
 
-// TestChatSubmitRoutesRelatedWhilePlanning: a related verdict flows through to a real
-// (plan-mode) turn, exactly like before the gate existed.
 func TestChatSubmitRoutesRelatedWhilePlanning(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -67,7 +69,8 @@ func TestChatSubmitRoutesRelatedWhilePlanning(t *testing.T) {
 	defer st.Close()
 
 	var out bytes.Buffer
-	s := newSess(st, chatGateProvider{`{"related":true,"title":""}`}, t.TempDir(), "sonnet", permissions.ModeAsk, &out)
+	prov := &chatGateProvider{verdict: `{"related":true,"title":""}`}
+	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAsk, &out)
 	chat := s.StartChat(ctx)
 	s.EnterPlan(ctx, WithTask("migrate the billing service"))
 

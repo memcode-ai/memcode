@@ -180,8 +180,9 @@ func (s *appState) queuedRows() []ui.Widget {
 	if s.w != nil && s.w.sess != nil {
 		deferred = s.w.sess.PlanDeferredTitles()
 	}
+	showSteers := s.busy() && len(s.pendingSteers) > 0
 	showQueued := s.busy() && len(s.queued) > 0
-	if !showQueued && len(deferred) == 0 {
+	if !showSteers && !showQueued && len(deferred) == 0 {
 		return nil
 	}
 	max := s.width - 6
@@ -196,6 +197,15 @@ func (s *appState) queuedRows() []ui.Widget {
 		return string(line)
 	}
 	var rows []ui.Widget
+	if showSteers {
+		for _, st := range s.pendingSteers {
+			rows = append(rows, ui.RichText{Spans: []ui.TextSpan{
+				{Text: "  ↳ ", Style: s.sty.muted},
+				{Text: clipLine(st), Style: s.sty.dim},
+			}})
+		}
+		rows = append(rows, s.hintRow("    steering at next safe boundary"))
+	}
 	if showQueued {
 		for _, q := range s.queued {
 			rows = append(rows, ui.RichText{Spans: []ui.TextSpan{
@@ -203,7 +213,7 @@ func (s *appState) queuedRows() []ui.Widget {
 				{Text: clipLine(q), Style: s.sty.dim},
 			}})
 		}
-		rows = append(rows, s.hintRow("    ctrl+enter to send now"))
+		rows = append(rows, s.hintRow("    queued (`>`) · ctrl+enter to send now"))
 	}
 	if len(deferred) > 0 {
 		for _, d := range deferred {

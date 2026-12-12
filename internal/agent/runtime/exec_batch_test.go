@@ -2,12 +2,18 @@ package runtime
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
@@ -362,4 +368,497 @@ func TestDispatchNoApprovalGateInAutoMode(t *testing.T) {
 	if prompted {
 		t.Fatal("auto mode should NOT prompt for dispatch approval")
 	}
+}
+
+type blockingExploreProvider struct {
+	started atomic.Int32
+	unblock chan struct{}
+}
+
+func (p *blockingExploreProvider) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
+	if r.Mode == "scout" {
+		p.started.Add(1)
+		select {
+		case <-ctx.Done():
+			return wire.Response{}, ctx.Err()
+		case <-p.unblock:
+			return wire.Response{Blocks: []wire.Block{{Type: "text", Text: "done"}}}, nil
+		}
+	}
+	return wire.Response{Blocks: []wire.Block{{Type: "text", Text: "ok"}}}, nil
+}
+
+func TestExecuteBatchSemaphoreWaitHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	prov := &blockingExploreProvider{unblock: make(chan struct{})}
+	defer close(prov.unblock)
+	s := newSess(st, prov, dir, "sonnet", permissions.ModeAuto, io.Discard)
+	s.sessionID = "sess_sem_cancel"
+
+	total := maxParallelTools + 4
+	uses := make([]wire.Block, total)
+	for i := range uses {
+		uses[i] = tu(fmt.Sprintf("exp_%d", i), tools.Explore, fmt.Sprintf(`{"question":"q %d","scope":"pkg%d"}`, i, i))
+	}
+
+	done := make(chan []wire.Block, 1)
+	go func() {
+		done <- s.executeBatch(ctx, uses)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for int(prov.started.Load()) < maxParallelTools && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := int(prov.started.Load()); got != maxParallelTools {
+		t.Fatalf("expected %d active scouts saturating semaphore, got %d", maxParallelTools, got)
+	}
+
+	// Cancel while the remaining 4 calls are blocked waiting for semaphore slots.
+	cancel()
+
+	select {
+	case results := <-done:
+		if len(results) != total {
+			t.Fatalf("got %d results, want %d", len(results), total)
+		}
+		for i, r := range results {
+			if r.Type != "tool_result" || r.ToolUseID != uses[i].ID {
+				t.Fatalf("result[%d] pairing broken: %+v", i, r)
+			}
+			if !r.IsError {
+				t.Fatalf("result[%d] expected cancelled error, got %+v", i, r)
+			}
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("executeBatch hung on semaphore wait after context cancellation")
+	}
+}
+
+type redirectExploreProvider struct {
+	mu              sync.Mutex
+	mainReqs        []wire.Request
+	billingEntered  chan struct{}
+	billingCanceled chan struct{}
+	onBillingRead   func()
+}
+
+func (p *redirectExploreProvider) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
+	switch r.Mode {
+	case "scout":
+		firstMsg := ""
+		if len(r.Messages) > 0 && len(r.Messages[0].Blocks) > 0 {
+			firstMsg = r.Messages[0].Blocks[0].Text
+		}
+		switch {
+		case strings.Contains(firstMsg, "auth"):
+			return wire.Response{Blocks: []wire.Block{{Type: "text", Text: "AUTH_FINDING: jwt middleware"}}}, nil
+		case strings.Contains(firstMsg, "billing"):
+			if len(r.Messages) == 1 {
+				return wire.Response{Blocks: []wire.Block{
+					tu("sub_r1", tools.ReadFile, `{"path":"billing.go"}`),
+				}}, nil
+			}
+			if p.onBillingRead != nil {
+				p.onBillingRead()
+			}
+			select {
+			case <-p.billingEntered:
+			default:
+				close(p.billingEntered)
+			}
+			<-ctx.Done()
+			select {
+			case <-p.billingCanceled:
+			default:
+				close(p.billingCanceled)
+			}
+			return wire.Response{}, ctx.Err()
+		case strings.Contains(firstMsg, "payments"):
+			return wire.Response{Blocks: []wire.Block{{Type: "text", Text: "PAYMENTS_FINDING: stripe webhook"}}}, nil
+		}
+	case "chat", "exec":
+		p.mu.Lock()
+		callIdx := len(p.mainReqs)
+		cp := r
+		cp.Messages = append([]wire.Message(nil), r.Messages...)
+		p.mainReqs = append(p.mainReqs, cp)
+		p.mu.Unlock()
+
+		switch callIdx {
+		case 0:
+			return wire.Response{Blocks: []wire.Block{
+				tu("u_auth", tools.Explore, `{"question":"how does auth work","scope":"auth"}`),
+				tu("u_bill", tools.Explore, `{"question":"how does billing work","scope":"billing"}`),
+			}}, nil
+		case 1:
+			// Must see preserved AUTH_FINDING, retained handle for billing, AND the user's steer.
+			handleID := extractRetainedHandle(cp.Messages)
+			cancelIn, _ := json.Marshal(tools.ExploreInput{Cancel: handleID})
+			return wire.Response{Blocks: []wire.Block{
+				{Type: "tool_use", ID: "u_cancel", Name: tools.Explore, Input: cancelIn},
+				tu("u_pay", tools.Explore, `{"question":"how does payments work","scope":"payments"}`),
+			}}, nil
+		default:
+			return wire.Response{Blocks: []wire.Block{
+				{Type: "text", Text: "Got it — switched from billing to payments and kept auth findings."},
+			}}, nil
+		}
+	}
+	return wire.Response{Blocks: []wire.Block{{Type: "text", Text: `{"tier":"standard"}`}}}, nil
+}
+
+var retainedHandleRe = regexp.MustCompile(`exp_\d+`)
+
+func extractRetainedHandle(msgs []wire.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		for _, b := range msgs[i].Blocks {
+			if m := retainedHandleRe.FindString(b.Content); m != "" {
+				return m
+			}
+			if m := retainedHandleRe.FindString(b.Text); m != "" {
+				return m
+			}
+		}
+	}
+	return ""
+}
+
+func assertValidToolPairing(t *testing.T, msgs []wire.Message) {
+	t.Helper()
+	for i := 0; i < len(msgs); i++ {
+		if msgs[i].Role != "assistant" {
+			continue
+		}
+		var wantIDs []string
+		for _, b := range msgs[i].Blocks {
+			if b.Type == "tool_use" {
+				wantIDs = append(wantIDs, b.ID)
+			}
+		}
+		if len(wantIDs) == 0 {
+			continue
+		}
+		if i+1 >= len(msgs) || msgs[i+1].Role != "user" {
+			t.Fatalf("assistant tool_use at msg[%d] missing paired user tool_result message", i)
+		}
+		gotIDs := map[string]bool{}
+		for _, b := range msgs[i+1].Blocks {
+			if b.Type == "tool_result" {
+				gotIDs[b.ToolUseID] = true
+			}
+		}
+		for _, id := range wantIDs {
+			if !gotIDs[id] {
+				t.Fatalf("tool_use %q at msg[%d] missing paired tool_result in msg[%d]", id, i, i+1)
+			}
+		}
+	}
+}
+
+func TestExploreSteeringYieldsPreservesCompletedAndCancelsInvalidatedWork(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "billing.go"), []byte("package billing\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sched := NewScheduler(ctx, nil, nil)
+	var steerOnce sync.Once
+	prov := &redirectExploreProvider{
+		billingEntered:  make(chan struct{}),
+		billingCanceled: make(chan struct{}),
+		onBillingRead: func() {
+			steerOnce.Do(func() {
+				dec := sched.Accept("stop checking billing; check payments instead", GateInput{})
+				if dec.Kind != DecisionSteered {
+					t.Errorf("expected DecisionSteered, got %+v", dec)
+				}
+			})
+		},
+	}
+
+	s := newSess(st, prov, dir, "sonnet", permissions.ModeAuto, io.Discard)
+	s.SetSteerStage(sched.StageSteers, sched.MarkSteersDispatched, sched.UnstageSteers)
+	s.SetPendingSteersSnapshot(sched.PendingSteers)
+	cs := s.StartChat(ctx)
+	defer s.EndChat(ctx)
+
+	if dec := sched.Accept("investigate auth and billing", GateInput{}); dec.Kind != DecisionStarted {
+		t.Fatalf("expected DecisionStarted, got %+v", dec)
+	}
+	tx, txCtx, ok := sched.TakeActive()
+	if !ok {
+		t.Fatal("expected active transaction")
+	}
+	s.Submit(txCtx, cs, tx.Text)
+	sched.Finish(TransactionResult{State: TxCompleted})
+
+	select {
+	case <-prov.billingCanceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("invalidated billing Explore was not cancelled promptly when primary agent called explore{cancel}")
+	}
+
+	prov.mu.Lock()
+	reqs := append([]wire.Request(nil), prov.mainReqs...)
+	prov.mu.Unlock()
+	if len(reqs) < 3 {
+		t.Fatalf("expected 3 primary requests (initial -> steered redirect -> synthesis), got %d", len(reqs))
+	}
+	for idx, req := range reqs {
+		assertValidToolPairing(t, req.Messages)
+		for _, m := range req.Messages {
+			for _, b := range m.Blocks {
+				if strings.Contains(b.Text, "BILLING_STALE") || strings.Contains(b.Content, "BILLING_STALE") {
+					t.Fatalf("req[%d] leaked cancelled explore output", idx)
+				}
+			}
+		}
+	}
+
+	// Second request (right after yield) must carry preserved AUTH_FINDING, partial breadcrumb billing.go, and the steer.
+	var sawAuth, sawRetained, sawSteer bool
+	for _, m := range reqs[1].Messages {
+		for _, b := range m.Blocks {
+			txt := b.Text + "\n" + b.Content
+			if strings.Contains(txt, "AUTH_FINDING") {
+				sawAuth = true
+			}
+			if strings.Contains(txt, "Explore retained as handle") && strings.Contains(txt, "billing.go") {
+				sawRetained = true
+			}
+			if strings.Contains(txt, "stop checking billing; check payments instead") {
+				sawSteer = true
+			}
+		}
+	}
+	if !sawAuth || !sawRetained || !sawSteer {
+		t.Fatalf("steered request missing expected state: sawAuth=%v sawRetained=%v sawSteer=%v", sawAuth, sawRetained, sawSteer)
+	}
+	if bg := s.TakeBackground(); len(bg) != 0 {
+		t.Fatalf("expected zero leftover background events from cancelled scout, got %v", bg)
+	}
+}
+
+type additiveExploreProvider struct {
+	mu          sync.Mutex
+	mainReqs    []wire.Request
+	scoutSpawns atomic.Int32
+	allowFinish chan struct{}
+	onScoutRead func()
+}
+
+func (p *additiveExploreProvider) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
+	switch r.Mode {
+	case "scout":
+		if len(r.Messages) == 1 {
+			p.scoutSpawns.Add(1)
+			return wire.Response{Blocks: []wire.Block{
+				tu("sub_auth_1", tools.ReadFile, `{"path":"auth.go"}`),
+			}}, nil
+		}
+		if p.onScoutRead != nil {
+			p.onScoutRead()
+		}
+		select {
+		case <-ctx.Done():
+			return wire.Response{}, ctx.Err()
+		case <-p.allowFinish:
+			return wire.Response{Blocks: []wire.Block{{Type: "text", Text: "AUTH_DEEP_REPORT: cookie TTL is 24h"}}}, nil
+		}
+	case "chat", "exec":
+		p.mu.Lock()
+		callIdx := len(p.mainReqs)
+		cp := r
+		cp.Messages = append([]wire.Message(nil), r.Messages...)
+		p.mainReqs = append(p.mainReqs, cp)
+		p.mu.Unlock()
+
+		switch callIdx {
+		case 0:
+			return wire.Response{Blocks: []wire.Block{
+				tu("u_exp", tools.Explore, `{"question":"inspect auth session config","scope":"auth"}`),
+			}}, nil
+		case 1:
+			// Additive guidance -> do NOT cancel; wait for the retained handle!
+			close(p.allowFinish)
+			handleID := extractRetainedHandle(cp.Messages)
+			waitIn, _ := json.Marshal(tools.ExploreInput{Wait: handleID})
+			return wire.Response{Blocks: []wire.Block{
+				{Type: "tool_use", ID: "u_wait", Name: tools.Explore, Input: waitIn},
+			}}, nil
+		default:
+			return wire.Response{Blocks: []wire.Block{
+				{Type: "text", Text: "Got it — auth uses 24h cookie TTL."},
+			}}, nil
+		}
+	}
+	return wire.Response{Blocks: []wire.Block{{Type: "text", Text: `{"tier":"standard"}`}}}, nil
+}
+
+func TestExploreAdditiveSteeringRetainsRunningScoutWithoutRerunning(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "auth.go"), []byte("package auth\nconst CookieTTL = 24\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	sched := NewScheduler(ctx, nil, nil)
+	var steerOnce sync.Once
+	prov := &additiveExploreProvider{
+		allowFinish: make(chan struct{}),
+		onScoutRead: func() {
+			steerOnce.Do(func() {
+				sched.Accept("also include the cookie TTL in the answer", GateInput{})
+			})
+		},
+	}
+
+	s := newSess(st, prov, dir, "sonnet", permissions.ModeAuto, io.Discard)
+	s.SetSteerStage(sched.StageSteers, sched.MarkSteersDispatched, sched.UnstageSteers)
+	s.SetPendingSteersSnapshot(sched.PendingSteers)
+	cs := s.StartChat(ctx)
+	defer s.EndChat(ctx)
+
+	sched.Accept("explain auth session handling", GateInput{})
+	tx, txCtx, ok := sched.TakeActive()
+	if !ok {
+		t.Fatal("expected active transaction")
+	}
+	s.Submit(txCtx, cs, tx.Text)
+	sched.Finish(TransactionResult{State: TxCompleted})
+
+	if spawns := prov.scoutSpawns.Load(); spawns != 1 {
+		t.Fatalf("additive steering should retain the single running scout without re-running; scoutSpawns=%d", spawns)
+	}
+	prov.mu.Lock()
+	reqs := append([]wire.Request(nil), prov.mainReqs...)
+	prov.mu.Unlock()
+	if len(reqs) != 3 {
+		t.Fatalf("expected 3 primary requests, got %d", len(reqs))
+	}
+	for _, req := range reqs {
+		assertValidToolPairing(t, req.Messages)
+	}
+	foundDeep := false
+	for _, m := range reqs[2].Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Content, "AUTH_DEEP_REPORT: cookie TTL is 24h") {
+				foundDeep = true
+			}
+		}
+	}
+	if !foundDeep {
+		t.Fatal("expected explore{wait} to deliver AUTH_DEEP_REPORT without re-spawning")
+	}
+	if bg := s.TakeBackground(); len(bg) != 0 {
+		t.Fatalf("awaited explore handle should not double-post via background queue, got %v", bg)
+	}
+}
+
+func TestExplicitRevocationStopsExploreImmediatelyAndSideEffectsAreNotPreempted(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	targetFile := filepath.Join(dir, "target.txt")
+	if err := os.WriteFile(targetFile, []byte("before"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(ctx, filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	scoutCanceled := make(chan struct{})
+	scoutStarted := make(chan struct{})
+	prov := &funcExploreProvider{fn: func(ctx context.Context, r wire.Request) (wire.Response, error) {
+		if r.Mode == "scout" {
+			close(scoutStarted)
+			<-ctx.Done()
+			close(scoutCanceled)
+			return wire.Response{}, ctx.Err()
+		}
+		return wire.Response{Blocks: []wire.Block{{Type: "text", Text: "ok"}}}, nil
+	}}
+
+	s := newSess(st, prov, dir, "sonnet", permissions.ModeAsk, io.Discard)
+	s.sessionID = "sess_revoke"
+
+	// 1. Side-effecting edit_file runs to completion even when a steer is pending!
+	s.SetPendingSteersSnapshot(func() []string { return []string{"new guidance while editing"} })
+	s.approve = func(context.Context, ApprovalRequest) ApprovalDecision {
+		return ApprovalDecision{Allow: true}
+	}
+	editRes := s.executeBatch(ctx, []wire.Block{
+		tu("e1", tools.EditFile, `{"path":"target.txt","old_string":"before","new_string":"after"}`),
+	})
+	if len(editRes) != 1 || editRes[0].IsError {
+		t.Fatalf("side-effecting edit_file should not be preempted by pending steering: %+v", editRes)
+	}
+	if got, _ := os.ReadFile(targetFile); string(got) != "after" {
+		t.Fatalf("target.txt = %q, want 'after'", got)
+	}
+
+	// 2. Authorization revocation (Interrupt on approval) cancels active Explore immediately
+	// without waiting for model interpretation.
+	s.SetPendingSteersSnapshot(nil)
+	h := s.startExploreHandle("long investigation", "pkg")
+	<-scoutStarted
+	s.approve = func(context.Context, ApprovalRequest) ApprovalDecision {
+		return ApprovalDecision{Interrupt: true, Reason: "stop right now"}
+	}
+	_ = s.askApproval(ctx, ApprovalRequest{Label: "Edit file", Title: "edit"})
+
+	select {
+	case <-scoutCanceled:
+	case <-time.After(1 * time.Second):
+		t.Fatal("authorization revocation / approval interrupt did not immediately cancel active Explore")
+	}
+	<-h.done
+
+	// 3. Stale completion across plan epoch is dropped and never posted to background.
+	stale := &exploreHandle{
+		id:        "exp_999",
+		sessionID: s.sessionID,
+		epoch:     s.exploreEpoch.Load(),
+		scope:     "old",
+		question:  "old plan question",
+		cancel:    func() {},
+		done:      make(chan struct{}),
+		detached:  true,
+	}
+	s.EnterPlan(ctx, WithTask("brand new objective"))
+	s.finishExploreHandle(stale, AgentResult{Text: "STALE_OLD_PLAN_RESULT", ToolCalls: 2}, nil)
+	if bg := s.TakeBackground(); len(bg) != 0 {
+		t.Fatalf("stale explore result from earlier plan epoch must be dropped, got %v", bg)
+	}
+}
+
+type funcExploreProvider struct {
+	fn func(context.Context, wire.Request) (wire.Response, error)
+}
+
+func (f *funcExploreProvider) Complete(ctx context.Context, r wire.Request) (wire.Response, error) {
+	return f.fn(ctx, r)
 }

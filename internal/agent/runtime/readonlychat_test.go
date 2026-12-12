@@ -9,6 +9,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // TestChatReadOnlyDeniesMutation locks the hard "nothing may mutate" guarantee of the
@@ -86,6 +87,74 @@ func TestExitReadOnlyForExecution(t *testing.T) {
 	}
 	if s.Mode() != permissions.ModeAuto {
 		t.Errorf("a no-op call must not change the mode: Mode() = %v, want ModeAuto", s.Mode())
+	}
+}
+
+func TestExecutePlanToolNeverLiftsReadOnlyOrEscalatesMode(t *testing.T) {
+	ctx := context.Background()
+	s := newTodoSession(t)
+	s.SetMode(permissions.ModeAsk)
+	s.SetReadOnlyChat(true)
+	s.EnterPlan(ctx, WithTask("plan something"))
+
+	// Before any plan is proposed: execute_plan fails AND must NOT lift Read Only or escalate Mode.
+	r := s.executePlanTool(ctx, []byte(`{}`))
+	if !r.isError {
+		t.Fatalf("execute_plan without a presented plan must fail, got %q", r.text())
+	}
+	if !s.ReadOnlyChat() || s.Mode() != permissions.ModeAsk {
+		t.Fatalf("failed execute_plan mutated ReadOnlyChat=%v Mode=%v", s.ReadOnlyChat(), s.Mode())
+	}
+
+	// After a plan is proposed: execute_plan approves the contract while keeping Read Only + ModeAsk intact.
+	s.planCtl.Present(longPlan("PROPOSED PLAN"))
+	r = s.executePlanTool(ctx, []byte(`{}`))
+	if r.isError {
+		t.Fatalf("execute_plan with a presented plan failed: %q", r.text())
+	}
+	if !s.IsApplying() {
+		t.Fatal("execute_plan must arm the approved contract")
+	}
+	if !s.ReadOnlyChat() || s.Mode() != permissions.ModeAsk {
+		t.Fatalf("execute_plan mutated ReadOnlyChat=%v Mode=%v", s.ReadOnlyChat(), s.Mode())
+	}
+
+	// Model switch and duplicate enter_plan must preserve both Applying phase and permissions.
+	s.SetPin("sonnet", 200000)
+	if !s.IsApplying() || !s.ReadOnlyChat() || s.Mode() != permissions.ModeAsk {
+		t.Fatalf("SetPin mutated phase/permissions: applying=%v ro=%v mode=%v", s.IsApplying(), s.ReadOnlyChat(), s.Mode())
+	}
+	dup := s.enterPlanTool(ctx, []byte(`{"yolo":true}`))
+	if !dup.isError || !s.IsApplying() {
+		t.Fatalf("duplicate enter_plan during apply must fail without announcing: %+v", dup)
+	}
+}
+
+func TestRecoveryNeverRestoresSessionOnlyOrCredentialGrants(t *testing.T) {
+	ctx := context.Background()
+	s := newTodoSession(t)
+	s.setSessionID("sess_grants")
+	s.writes.add("/tmp/extra-write")
+	s.credGrants.add("ssh")
+	s.outsideRules = []permissions.Approval{{Pattern: "git status"}}
+	s.editsAllowed = true
+	armApplyForTest(s, "1. Safe step")
+	if err := s.persistTranscript(&ChatState{messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("run")}}}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Resuming on the same or a new Session clears all session-only, credential, and outside-sandbox grants.
+	s.SetResume("sess_grants")
+	_ = s.StartChat(ctx)
+	defer s.EndChat(ctx)
+	if got := s.writes.list(); len(got) != 0 {
+		t.Errorf("session write grants leaked across StartChat: %v", got)
+	}
+	if got := s.credGrants.list(); len(got) != 0 {
+		t.Errorf("credential grants leaked across StartChat: %v", got)
+	}
+	if len(s.outsideRules) != 0 || s.editsAllowed {
+		t.Errorf("outsideRules=%v editsAllowed=%v leaked across StartChat", s.outsideRules, s.editsAllowed)
 	}
 }
 

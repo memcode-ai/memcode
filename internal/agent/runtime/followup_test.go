@@ -16,66 +16,38 @@ import (
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// TestRunFollowupClassifierSeparateStaysQueuedSilent verifies that an unrelated follow-up
-// (related=false) stays strictly in the scheduler queue, is NOT folded as a steer, and
-// produces no informational side-channel injection.
-func TestRunFollowupClassifierSeparateStaysQueuedSilent(t *testing.T) {
+func TestExplicitQueueStaysQueuedWhileOrdinaryInputSteers(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer st.Close()
-
-	prov := toolProvider{`{"items":[{"index":0,"related":false,"title":"Unrelated separate task"}]}`}
-	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAsk, io.Discard)
-
 	sched := NewScheduler(ctx, nil, time.Now)
-	kick := make(chan struct{}, 1)
-	go s.RunFollowupClassifier(ctx, sched, kick)
 
-	sched.Accept("active work", GateInput{})             // starts the active transaction
-	sched.Accept("unrelated separate task", GateInput{}) // queues — the classifier will judge it
-	kick <- struct{}{}
+	sched.Accept("active work", GateInput{})
+	sched.Accept("ordinary correction steers now", GateInput{})
+	sched.Accept(">explicit queued follow-up", GateInput{})
 
-	time.Sleep(followupDebounce + 300*time.Millisecond)
-
-	if steers := sched.DrainSteers(); len(steers) != 0 {
-		t.Fatalf("a separate follow-up must not be folded as a steer, got %#v", steers)
+	if steers := sched.StageSteers(); len(steers) != 1 || steers[0] != "ordinary correction steers now" {
+		t.Fatalf("expected ordinary input staged as steer, got %#v", steers)
 	}
-	if snap := sched.Snapshot(); len(snap) != 1 || snap[0] != "unrelated separate task" {
-		t.Fatalf("separate follow-up must remain queued for promotion after Finish, got %#v", snap)
+	if snap := sched.Snapshot(); len(snap) != 1 || snap[0] != "explicit queued follow-up" {
+		t.Fatalf("explicit > item must remain queued for promotion after Finish, got %#v", snap)
+	}
+	sched.MarkSteersDispatched()
+	if pending := sched.PendingSteers(); len(pending) != 0 {
+		t.Fatalf("expected 0 pending steers after dispatch, got %#v", pending)
 	}
 }
 
-// followupE2EProvider drives a full multi-turn Session + Scheduler + RunFollowupClassifier
-// scenario to lock mutually exclusive delivery even when the classifier misclassifies a
-// "don't do X" message as related=false alongside a related=true message.
-type followupE2EProvider struct {
-	mu          sync.Mutex
-	verdictJSON string
-	classified  chan struct{}
-	mainReqs    []wire.Request
-	mainStep    int
+type directSteerE2EProvider struct {
+	mu       sync.Mutex
+	onFirst  func()
+	mainReqs []wire.Request
+	mainStep int
 }
 
-func (p *followupE2EProvider) Complete(_ context.Context, r wire.Request) (wire.Response, error) {
-	if r.Mode == "followup_intent" {
-		select {
-		case <-p.classified:
-		default:
-			close(p.classified)
-		}
-		return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
-			{Type: "tool_use", Name: "record_followups", ID: "c1", Input: json.RawMessage(p.verdictJSON)},
-		}}, nil
-	}
+func (p *directSteerE2EProvider) Complete(_ context.Context, r wire.Request) (wire.Response, error) {
 	if r.Mode != "chat" {
-		// Side-channel classifiers (risk_refine, task_detect, outcome checks) use their own Mode.
 		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{{Type: "text", Text: "{}"}}}, nil
 	}
-
 	p.mu.Lock()
 	step := p.mainStep
 	p.mainStep++
@@ -83,10 +55,9 @@ func (p *followupE2EProvider) Complete(_ context.Context, r wire.Request) (wire.
 	p.mu.Unlock()
 
 	if step == 0 {
-		// Pause Turn 1 across a read-only tool call until the background classifier finishes,
-		// so runLoop hits its safe boundary right after classification.
-		<-p.classified
-		time.Sleep(50 * time.Millisecond)
+		if p.onFirst != nil {
+			p.onFirst()
+		}
 		return wire.Response{StopReason: "tool_use", Blocks: []wire.Block{
 			{Type: "tool_use", ID: "t1", Name: tools.ListDir, Input: json.RawMessage(`{"path":"."}`)},
 		}}, nil
@@ -96,18 +67,10 @@ func (p *followupE2EProvider) Complete(_ context.Context, r wire.Request) (wire.
 	}}, nil
 }
 
-// TestMutuallyExclusiveFollowupDeliveryNoDuplicate reproduces the exact double-delivery
-// scenario: during an active turn, one follow-up is classified related=true ("reasoning
-// blocks should also render backticks") and another is classified related=false ("don't
-// render the history on startup" — intentionally testing classifier inaccuracy too!).
-//
-// Invariants verified:
-//  1. The related=true message is steered into Turn 1 at the safe boundary, removed from
-//     the queue, and NEVER promoted as a subsequent turn.
-//  2. The related=false message is NEVER injected into Turn 1's wire.Request messages
-//     (not even as an informational FYI note), stays in the queue during Turn 1, and
-//     runs as Turn 2's promoted transaction EXACTLY ONCE.
-func TestMutuallyExclusiveFollowupDeliveryNoDuplicate(t *testing.T) {
+// TestDirectSteeringAndExplicitQueueDeliveryNoDuplicate verifies:
+//  1. Ordinary mid-turn input steers Turn 1 directly without any relevance-classifier call.
+//  2. Explicit `> ...` stays queued out of Turn 1's requests and runs once as Turn 2.
+func TestDirectSteeringAndExplicitQueueDeliveryNoDuplicate(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -117,30 +80,23 @@ func TestMutuallyExclusiveFollowupDeliveryNoDuplicate(t *testing.T) {
 	defer st.Close()
 
 	const (
-		relatedMsg   = "reasoning blocks / md should also properly render backticks"
-		unrelatedMsg = "don't render the history on startup"
+		steerMsg  = "reasoning blocks should also render backticks"
+		queuedMsg = "don't render the history on startup"
 	)
 
-	prov := &followupE2EProvider{
-		verdictJSON: `{"items":[{"index":0,"related":true},{"index":1,"related":false}]}`,
-		classified:  make(chan struct{}),
+	sched := NewScheduler(ctx, nil, time.Now)
+	prov := &directSteerE2EProvider{
+		onFirst: func() {
+			sched.Accept(steerMsg, GateInput{})
+			sched.Accept(">"+queuedMsg, GateInput{})
+		},
 	}
 	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAuto, io.Discard)
 	chat := s.StartChat(ctx)
 	defer s.EndChat(ctx)
+	s.SetSteerStage(sched.StageSteers, sched.MarkSteersDispatched, sched.UnstageSteers)
 
-	sched := NewScheduler(ctx, nil, func() time.Time { return time.Now() })
-	s.SetSteerDrain(sched.DrainSteers)
-	kick := make(chan struct{}, 4)
-	go s.RunFollowupClassifier(ctx, sched, kick)
-
-	// Start Turn 1, then submit two mid-turn follow-ups spaced outside the coalesce window.
 	sched.Accept("Add native LaTeX rendering to Markdown pipeline", GateInput{})
-	time.Sleep(5 * time.Millisecond)
-	sched.Accept(relatedMsg, GateInput{})
-	time.Sleep(queueCoalesceWindow + 20*time.Millisecond)
-	sched.Accept(unrelatedMsg, GateInput{})
-	kick <- struct{}{}
 
 	var executedTxTexts []string
 	for {
@@ -155,56 +111,36 @@ func TestMutuallyExclusiveFollowupDeliveryNoDuplicate(t *testing.T) {
 		}
 	}
 
-	// Turn 1 and Turn 2 (unrelatedMsg) must be the ONLY executed transactions; relatedMsg
-	// was steered into Turn 1 and removed from the queue, so it never ran as a transaction.
-	if len(executedTxTexts) != 2 || executedTxTexts[0] != "Add native LaTeX rendering to Markdown pipeline" || executedTxTexts[1] != unrelatedMsg {
-		t.Fatalf("executed transactions = %#v, want [Turn1, unrelatedMsg]", executedTxTexts)
+	if len(executedTxTexts) != 2 || executedTxTexts[0] != "Add native LaTeX rendering to Markdown pipeline" || executedTxTexts[1] != queuedMsg {
+		t.Fatalf("executed transactions = %#v, want [Turn1, queuedMsg]", executedTxTexts)
 	}
 
 	prov.mu.Lock()
 	defer prov.mu.Unlock()
 	if len(prov.mainReqs) != 3 {
-		t.Fatalf("expected 3 main LLM calls (Turn1 call1, Turn1 post-tool+steer call2, Turn2 call1), got %d", len(prov.mainReqs))
+		t.Fatalf("expected 3 main LLM calls, got %d", len(prov.mainReqs))
 	}
-
-	// Turn 1's second call (index 1, after the safe boundary) MUST contain relatedMsg as a
-	// steer, and MUST NOT contain unrelatedMsg anywhere in its conversation messages.
 	turn1Call2 := prov.mainReqs[1]
-	sawRelatedInTurn1 := false
+	sawSteer := false
 	for _, m := range turn1Call2.Messages {
 		for _, b := range m.Blocks {
-			if strings.Contains(b.Text, relatedMsg) {
-				sawRelatedInTurn1 = true
+			if strings.Contains(b.Text, steerMsg) {
+				sawSteer = true
 			}
-			if strings.Contains(b.Text, unrelatedMsg) {
-				t.Fatalf("unrelated queued message leaked into active Turn 1's messages:\n%s", b.Text)
-			}
-		}
-	}
-	if !sawRelatedInTurn1 {
-		t.Fatal("related follow-up was not steered into Turn 1 at the safe boundary")
-	}
-
-	// Turn 2's call (index 2) delivers unrelatedMsg as a user message exactly once.
-	turn2Count := 0
-	for _, m := range prov.mainReqs[2].Messages {
-		if m.Role == "user" {
-			for _, b := range m.Blocks {
-				if b.Text == unrelatedMsg {
-					turn2Count++
-				}
+			if strings.Contains(b.Text, queuedMsg) {
+				t.Fatalf("queued message leaked into active Turn 1:\n%s", b.Text)
 			}
 		}
 	}
-	if turn2Count != 1 {
-		t.Fatalf("unrelated follow-up appeared %d times in Turn 2 history, want 1", turn2Count)
+	if !sawSteer {
+		t.Fatal("ordinary mid-turn steer was not delivered at the safe boundary")
 	}
 }
 
-// TestRunFollowupClassifierFailureNotesNothing locks the failure semantics: when the
-// classify call yields no usable verdict, pending follow-ups remain untouched in the
-// queue (not folded as steers) and run once as their own turns later.
-func TestRunFollowupClassifierFailureNotesNothing(t *testing.T) {
+// TestPendingSteerDeliveredBeforeObsoleteNoToolReply verifies that a correction
+// arriving while a tool-less reply is in flight prevents finalizing the obsolete
+// reply and runs one more call carrying the correction.
+func TestPendingSteerDeliveredBeforeObsoleteNoToolReply(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -213,31 +149,52 @@ func TestRunFollowupClassifierFailureNotesNothing(t *testing.T) {
 	}
 	defer st.Close()
 
-	prov := toolProvider{`no verdict here`} // undecodable → errNoVerdict → ok=false
-	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAsk, io.Discard)
-
 	sched := NewScheduler(ctx, nil, time.Now)
-	kick := make(chan struct{}, 1)
-	go s.RunFollowupClassifier(ctx, sched, kick)
+	var mainReqs []wire.Request
+	prov := provFunc(func(r wire.Request) wire.Response {
+		if r.Mode != "chat" {
+			return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("{}")}}
+		}
+		mainReqs = append(mainReqs, r)
+		if len(mainReqs) == 1 {
+			sched.Accept("Wait — use model-driven tools, not phrase matching", GateInput{})
+			return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("Obsolete draft answer")}}
+		}
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("Updated answer honoring correction")}}
+	})
+	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAuto, io.Discard)
+	chat := s.StartChat(ctx)
+	defer s.EndChat(ctx)
+	s.SetSteerStage(sched.StageSteers, sched.MarkSteersDispatched, sched.UnstageSteers)
 
-	sched.Accept("active work", GateInput{})
-	sched.Accept("some follow-up while it runs", GateInput{})
-	kick <- struct{}{}
-
-	// Cover the first classify AND the single delayed retry, then assert nothing folded.
-	time.Sleep(2*followupDebounce + 500*time.Millisecond)
-	if steers := sched.DrainSteers(); len(steers) != 0 {
-		t.Fatalf("a failed classify must not fold steers, got %#v", steers)
+	sched.Accept("Design continuation", GateInput{})
+	tx, turnCtx, ok := sched.TakeActive()
+	if !ok {
+		t.Fatal("expected active tx")
 	}
-	if snap := sched.Snapshot(); len(snap) != 1 || snap[0] != "some follow-up while it runs" {
-		t.Fatalf("the follow-up must stay queued to run as its own turn, got %#v", snap)
+	s.RunTransaction(turnCtx, chat, tx)
+	sched.Finish(TransactionResult{State: TxCompleted})
+
+	if len(mainReqs) != 2 {
+		t.Fatalf("expected 2 calls (obsolete reply intercepted by steer), got %d", len(mainReqs))
+	}
+	found := false
+	for _, m := range mainReqs[1].Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Text, "use model-driven tools") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("second request did not include the steer that arrived during the no-tool call")
 	}
 }
 
-// TestRunFollowupClassifierSkipsWhilePlanning: the background follow-up classifier must
-// fully stand down while Planning() is true — that intake is owned by ClassifyPlanMessage/
-// DeferWhilePlanning (planfollowup.go).
-func TestRunFollowupClassifierSkipsWhilePlanning(t *testing.T) {
+// TestPendingSteeringPersistedAndRecoveredAcrossRestart verifies that buffered
+// steering saved before restart is folded into the first resumed request.
+func TestPendingSteeringPersistedAndRecoveredAcrossRestart(t *testing.T) {
+	root := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "state.db"))
@@ -246,23 +203,47 @@ func TestRunFollowupClassifierSkipsWhilePlanning(t *testing.T) {
 	}
 	defer st.Close()
 
-	prov := &capturingToolProvider{input: `{"items":[{"index":0,"related":true}]}`}
-	s := newSess(st, prov, t.TempDir(), "sonnet", permissions.ModeAsk, io.Discard)
-	enterPlanForTest(s, "")
-
 	sched := NewScheduler(ctx, nil, time.Now)
-	kick := make(chan struct{}, 1)
-	go s.RunFollowupClassifier(ctx, sched, kick)
+	s1 := newSess(st, captureProviderNil{}, root, "sonnet", permissions.ModeAsk, io.Discard)
+	s1.SetPendingSteersSnapshot(sched.PendingSteers)
+	s1.SetQueueSnapshot(sched.Snapshot)
+	chat1 := s1.StartChat(ctx)
+	id := s1.SessionID()
+	chat1.messages = []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("initial task")}}}
+	sched.Accept("initial task", GateInput{})
+	sched.Accept("persisted correction across restart", GateInput{})
+	sched.Accept(">queued chore after restart", GateInput{})
+	s1.PersistPendingInputs(chat1)
+	s1.EndChat(ctx)
 
-	sched.Accept("active work", GateInput{})
-	sched.Accept("some message while planning", GateInput{})
-	kick <- struct{}{}
+	var captured []wire.Request
+	prov2 := provFunc(func(r wire.Request) wire.Response {
+		if r.Mode == "chat" {
+			captured = append(captured, r)
+		}
+		return wire.Response{StopReason: "end_turn", Blocks: []wire.Block{wire.TextBlock("done")}}
+	})
+	s2 := newSess(st, prov2, root, "sonnet", permissions.ModeAsk, io.Discard)
+	s2.SetResume(id)
+	chat2 := s2.StartChat(ctx)
+	defer s2.EndChat(ctx)
 
-	time.Sleep(followupDebounce + 200*time.Millisecond)
-	if len(prov.last.Messages) != 0 {
-		t.Fatal("classifier called provider while planning")
+	if rq := chat2.TakeRecoveredQueue(); len(rq) != 1 || rq[0] != "queued chore after restart" {
+		t.Fatalf("recoveredQueue = %#v", rq)
 	}
-	if steers := sched.DrainSteers(); len(steers) != 0 {
-		t.Fatalf("classifier folded steer while planning: %#v", steers)
+	s2.Submit(ctx, chat2, "continue")
+	if len(captured) != 1 {
+		t.Fatalf("captured = %d, want 1", len(captured))
+	}
+	found := false
+	for _, m := range captured[0].Messages {
+		for _, b := range m.Blocks {
+			if strings.Contains(b.Text, "persisted correction across restart") {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("recovered first request omitted persisted steer: %+v", captured[0].Messages)
 	}
 }

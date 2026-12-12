@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/focus"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/mood"
+	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/agent/room"
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/hooks"
@@ -21,6 +23,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/skills"
 	"github.com/memcode-ai/memcode/internal/structure"
+	"github.com/memcode-ai/memcode/internal/todos"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
@@ -29,9 +32,52 @@ import (
 // front-end (the line-REPL below or the TUI) can pump input lines via Submit
 // while the runtime owns routing and the agent loop.
 type ChatState struct {
-	sys      promptSpec
-	messages []wire.Message
-	queued   []input.Bundle
+	sys                promptSpec
+	messages           []wire.Message
+	queued             []input.Bundle
+	recoveredQueue     []string
+	applyStarted       bool
+	recoveredApply     bool
+	recoveredExecution *executionSnapshot
+	terminalApply      *plan.ApplySnapshot
+	terminalExecution  *executionSnapshot
+	applyOutcome       string
+	snapshotSuspension *suspendedMarker
+	checkpointPhase    string
+	resumeErr          error
+}
+
+// TakeRecoveredQueue pops any intentionally queued items restored from a saved
+// session snapshot so the front-end scheduler can re-enqueue them.
+func (st *ChatState) TakeRecoveredQueue() []string {
+	if st == nil || len(st.recoveredQueue) == 0 {
+		return nil
+	}
+	out := st.recoveredQueue
+	st.recoveredQueue = nil
+	return out
+}
+
+// ResumeError reports why the last StartChat resume failed, if it did.
+func (st *ChatState) ResumeError() error {
+	if st == nil {
+		return nil
+	}
+	return st.resumeErr
+}
+
+// AbortPausedApply exits an idle/paused approved-plan apply when the user
+// explicitly starts a fresh plan or clears the session.
+func (s *Session) AbortPausedApply() {
+	s.CancelActiveExplores()
+	if s.planCtl.IsApplying() {
+		s.planCtl.ApplyDone()
+	}
+	if s.liveChat != nil {
+		s.liveChat.applyStarted = false
+		s.liveChat.recoveredApply = false
+		s.liveChat.recoveredExecution = nil
+	}
 }
 
 // StartChat begins an interactive session: assigns a session id, loads
@@ -46,19 +92,75 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	// is not that.
 	s.conversational = true
 	var resumedMsgs []wire.Message
+	var recoveredApply bool
+	var recoveredExecution *executionSnapshot
+	var recoveredSteers, recoveredQueue []string
+	var bannerText string
+	if s.resumeID != "" && s.pinnedID != "" && s.resumeID != s.pinnedID {
+		err := fmt.Errorf("cannot resume %s into pinned session %s", s.resumeID, s.pinnedID)
+		s.resumeID = ""
+		s.lastErr = err
+		return &ChatState{resumeErr: err}
+	}
+	if s.planCtl.IsApplying() {
+		s.planCtl.ApplyDone()
+	}
+	s.CancelActiveExplores()
+	s.clearActiveWakeupSuspension()
 	if s.resumeID != "" {
-		if msgs, err := loadTranscript(s.root, s.resumeID); err == nil {
+		if snapshot, err := loadTranscriptSnapshot(s.root, s.resumeID); err == nil {
 			s.setSessionID(s.resumeID)
+			msgs := reconcileUnmatchedToolUses(snapshot.Messages, snapshot.Execution)
 			resumedMsgs = msgs
-			if m, ok := loadSuspendedMarker(s.root, s.resumeID); ok {
-				if hasOutstandingWork(msgs) {
+			recoveredSteers = append([]string(nil), snapshot.PendingSteers...)
+			recoveredQueue = append([]string(nil), snapshot.PendingQueue...)
+			if snapshot.Apply != nil {
+				todoSum := "no checklist recorded"
+				if snapshot.Execution != nil && len(snapshot.Execution.Todos) > 0 {
+					todoSum = snapshot.Execution.Todos.Summary()
+				}
+				rev := strconv.Itoa(snapshot.Apply.Revision)
+				switch snapshot.ApplyOutcome {
+				case "", "blocked", "failed":
+					recoveredApply = s.planCtl.RestoreApply(*snapshot.Apply)
+					if recoveredApply {
+						recoveredExecution = snapshot.Execution
+						switch snapshot.ApplyOutcome {
+						case "blocked":
+							bannerText = fmt.Sprintf("↩ recovered %s — approved plan (rev %s) is paused (%s); reply to continue", s.resumeID, rev, todoSum)
+						case "failed":
+							bannerText = fmt.Sprintf("↩ recovered %s — approved plan (rev %s) stopped on an error (%s); send a message to reconcile and continue", s.resumeID, rev, todoSum)
+						default:
+							bannerText = fmt.Sprintf("↩ recovered %s — resuming approved plan (rev %s · %s)", s.resumeID, rev, todoSum)
+						}
+					}
+				case "complete":
+					bannerText = fmt.Sprintf("✓ recovered %s — previous approved plan (rev %s) is already complete", s.resumeID, rev)
+				case "cancelled":
+					bannerText = fmt.Sprintf("■ recovered %s — previous approved plan (rev %s) was cancelled", s.resumeID, rev)
+				}
+			}
+			diskMarker, diskOK := loadSuspendedMarker(s.root, s.resumeID)
+			m, ok := diskMarker, diskOK
+			if snapshot.Version != 0 {
+				ok = snapshot.Suspension != nil && snapshot.Suspension.SessionID == s.resumeID
+				if ok {
+					m = *snapshot.Suspension
+				}
+			}
+			if ok && (snapshot.Apply == nil || snapshot.ApplyOutcome == "") {
+				if hasOutstandingWork(msgs) || len(recoveredSteers) > 0 {
 					s.pendingResume = &m // outstanding work parked on a usage limit
 				} else {
 					s.clearSuspendedMarkerFor(s.resumeID) // nothing left to do: no automatic call
 				}
+			} else if diskOK {
+				s.clearSuspendedMarkerFor(s.resumeID)
 			}
 		} else {
-			s.printf("  could not resume %s: %v — starting fresh\n", s.resumeID, err)
+			s.lastErr = fmt.Errorf("could not resume %s: %w", s.resumeID, err)
+			s.resumeID = ""
+			return &ChatState{resumeErr: s.lastErr}
 		}
 		s.resumeID = ""
 	}
@@ -78,9 +180,29 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 	// finishing after teardown would still write into the workspace.
 	s.bgCtx, s.bgCancel = context.WithCancel(ctx)
 	s.approvals = s.loadApprovals(ctx)
+	// Session-only grants, credential access, and outside-sandbox approvals never
+	// persist across sessions or restarts.
+	s.writes.clear()
+	s.credGrants.clear()
+	s.auth.reset()
+	if recoveredApply {
+		s.auth.recordPlan(s.planCtl.ApplyContract(), time.Now())
+	}
+	s.mu.Lock()
+	s.outsideRules = nil
+	s.editsAllowed = false
+	s.mu.Unlock()
 	s.todosMu.Lock()
 	s.todos = nil // fresh session → fresh scratchpad
+	if recoveredExecution != nil {
+		s.todos = recoveredExecution.Todos
+		s.lastUserText = recoveredExecution.Objective
+	}
+	restoredTodos := append(todos.List(nil), s.todos...)
 	s.todosMu.Unlock()
+	if s.observer != nil {
+		s.observer.Todos(restoredTodos)
+	}
 	head := gitHead(ctx, s.root)
 	s.headSHA = head // provenance stamp for every signal this session emits
 	s.emit(ctx, events.KindAgentSessionStarted, map[string]any{
@@ -172,17 +294,50 @@ func (s *Session) StartChat(ctx context.Context) *ChatState {
 		sys = sys.withSession("Session-start hook context (user-configured):\n" + out)
 	}
 	s.enableCapabilitiesUsedIn(resumedMsgs) // a resumed history's deferred tool calls keep their tools declared
-	st := &ChatState{sys: sys, messages: resumedMsgs}
+	st := &ChatState{sys: sys, messages: resumedMsgs, recoveredQueue: recoveredQueue, applyStarted: recoveredApply, recoveredApply: recoveredApply, recoveredExecution: recoveredExecution}
+	if recoveredApply {
+		st.snapshotSuspension = s.pendingResume
+	}
 	s.liveChat = st // wire so SetPin/SetVendor can strip thinking blocks on a model switch
 	s.mu.Lock()
 	s.spilledArtifacts = nil
 	s.steeredHistory = nil
+	s.relevantPaths = nil
+	s.detachedJobIDs = nil
+	s.recoveredSteers = recoveredSteers
+	s.recoveryBanner = bannerText
+	if recoveredExecution != nil {
+		s.relevantPaths = append([]string(nil), recoveredExecution.RelevantPaths...)
+		for _, dj := range recoveredExecution.DetachedJobs {
+			if dj.ID != "" {
+				s.detachedJobIDs = append(s.detachedJobIDs, dj.ID)
+			}
+		}
+		for _, p := range recoveredExecution.Artifacts {
+			if p != "" {
+				s.spilledArtifacts = append(s.spilledArtifacts, spilledArtifact{Path: p})
+			}
+		}
+		if recoveredExecution.CompactionSummary != "" {
+			s.lastCompactSummary = recoveredExecution.CompactionSummary
+		}
+		if recoveredExecution.VerificationOutstanding {
+			s.metrics.didEdit = true
+			if s.metrics.lastEditSeq <= s.metrics.lastVerifyOKSeq {
+				s.metrics.lastEditSeq = s.metrics.lastVerifyOKSeq + 1
+			}
+		}
+	}
 	s.mu.Unlock()
 	s.lastCompactAfter = 0
 	s.lastCompactProjected = 0
 	s.refreshLiveProjection(resumedMsgs)
 	if resumedMsgs != nil {
-		s.printf("  ↩ resumed %s (%d messages)\n", s.sessionID, len(resumedMsgs))
+		if bannerText != "" {
+			s.printf("  %s\n", bannerText)
+		} else {
+			s.printf("  ↩ resumed %s (%d messages)\n", s.sessionID, len(resumedMsgs))
+		}
 	}
 	return st
 }
@@ -286,51 +441,15 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 		s.observer.Room(s.room)
 	}
 
-	run := func(explicitSteer bool, b input.Bundle) {
-		// The SAME decision core as the TUI (decideIntake) — the plan-intake gate lives
-		// there, not here. Headless is SERIAL: no active tx, no coalescing clock, so the
-		// only reachable actions are AwaitVerdict (classify synchronously — this path
-		// already blocks the caller), DeferForPlan (park it), and StartTurn. Only an
-		// EXPLICIT `+steer` bypasses the gate — input.Parse's DEFAULT route is Steer, so
-		// the parsed route can't stand in for user intent here.
-		gateRoute := input.Queue
-		if explicitSteer {
-			gateRoute = input.Steer
-		}
-		verdict, verdictEpoch, title := VerdictNone, 0, ""
-		for {
-			phase, epoch := s.PlanPhaseEpoch()
-			gate := GateInput{Phase: phase, PlanEpoch: verdictEpoch, CurrentEpoch: epoch, Verdict: verdict}
-			act := decideIntake(gateRoute, gate, false, 0, time.Time{}, time.Time{})
-			if act == ActAwaitVerdict {
-				task, draft := s.PlanGateSnapshot()
-				related, t := s.ClassifyPlanMessage(ctx, b.Text, task, draft)
-				verdict, verdictEpoch, title = VerdictSeparate, epoch, t
-				if related {
-					verdict = VerdictRelated
-				}
-				continue
-			}
-			if act == ActDeferForPlan {
-				if s.Researching() {
-					s.ExitPlan(ctx, false)
-					break // unrelated request in research mode exits research and runs normally
-				}
-				s.DeferWhilePlanning(b.Text, title)
-				s.printf("◇ separate — queued to run after the plan\n")
-				return
-			}
-			break // ActStartTurn — headless never has an active tx here
+	run := func(_ bool, b input.Bundle) {
+		if s.Researching() {
+			s.ExitPlan(ctx, false) // ordinary follow-up after research runs without research restrictions
 		}
 		if s.observer != nil {
 			s.observer.Busy(true)
 			defer s.observer.Busy(false)
 		}
 		s.runTurn(ctx, st, b)
-		// If that turn just left plan mode (the model called cancel_plan/execute_plan), replay
-		// whatever the intake gate parked as SEPARATE while planning. st.queued is this
-		// frontend's one drain sink (PlanDrainSink's QueueBehind and StartNow both collapse
-		// to FIFO here — there's no scheduler; see vxui's drainPlanDeferred for the TUI).
 		if !s.Analytical() {
 			for _, text := range s.DrainPlanDeferred() {
 				st.queued = append(st.queued, input.Bundle{Text: text})
@@ -343,6 +462,15 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 		st.queued = nil
 		s.credGrants.clear()
 		s.auth.revokeAll("cancelled: the user interrupted the task", time.Now())
+		s.CancelActiveExplores()
+		if strings.TrimSpace(dec.Bundle.Text) == "" && len(dec.Bundle.Attachments) == 0 && s.planCtl.IsApplying() {
+			st.terminalApply, st.applyOutcome = s.planCtl.SnapshotApply(), "cancelled"
+			st.terminalExecution = s.snapshotExecution(st.messages)
+			s.planCtl.ApplyDone()
+			st.applyStarted = false
+			st.recoveredApply, st.recoveredExecution = false, nil
+			_ = s.persistTranscript(st)
+		}
 		s.emit(ctx, events.KindInputInterrupted, nil)
 		s.printf("  cleared %s pending.\n", "all")
 		s.notifyQueue(st)
@@ -373,6 +501,12 @@ func (s *Session) Submit(ctx context.Context, st *ChatState, line string) {
 // message, log it, and run the agent loop (plan-aware). Shared by the line-REPL Submit
 // and the TUI transaction executor (RunTransaction).
 func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
+	if st.resumeErr != nil {
+		s.lastErr = st.resumeErr
+		s.turnFailed.Store(true)
+		s.printf("%v\n", st.resumeErr)
+		return
+	}
 	ctx, endSleep := s.BeginSleepWork(ctx, "turn")
 	defer endSleep()
 	// Turn boundary = resume boundary: snapshot the history when this turn ends
@@ -400,7 +534,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	s.turnFailed.Store(false)
 	// A session reopened while parked on a usage limit: wait out what is left
 	// of the provider-reported reset (cancellable) before continuing.
-	if b.Text == ResumeAfterLimitInstruction {
+	if b.Text == ResumeAfterLimitInstruction && !st.recoveredApply {
 		if err := s.awaitPendingResume(ctx); err != nil {
 			s.printf("\n■ interrupted.\n")
 			return
@@ -424,24 +558,132 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 	// Opus+high only if a step actually gets stuck (breaks an edit). No thinking tax on the
 	// cheap handoff.
 	if s.planCtl.IsApplying() {
+		freshApply := !st.recoveredApply && !st.applyStarted
+		if freshApply {
+			// Save the approval before the commit gate can block or the fresh
+			// apply handoff replaces the planning history.
+			s.persistTranscript(&ChatState{messages: st.messages, checkpointPhase: "armed"})
+		}
+		var rec recoveryReconciliation
+		if st.recoveredApply {
+			// The contract alone does not prove that prior operations completed or
+			// that the current execution binding matches the original one.
+			if st.recoveredExecution == nil || st.recoveredExecution.Binding == nil {
+				s.lastErr = fmt.Errorf("recovered approved plan is paused: the original execution binding was not recorded")
+				s.turnFailed.Store(true)
+				s.printf("%v\n", s.lastErr)
+				return
+			}
+			if err := s.RestoreExecutionBinding(*st.recoveredExecution.Binding); err != nil {
+				s.lastErr = fmt.Errorf("recovered approved plan is paused: %w", err)
+				s.turnFailed.Store(true)
+				s.printf("%v\n", s.lastErr)
+				return
+			}
+			rec = s.reconcileExecution(ctx, st.recoveredExecution)
+			if rec.HardBlocker != "" {
+				s.lastErr = fmt.Errorf("recovered approved plan is paused: %s", rec.HardBlocker)
+				s.turnFailed.Store(true)
+				s.printf("%v\n", s.lastErr)
+				return
+			}
+			if st.snapshotSuspension != nil {
+				s.pendingResume = st.snapshotSuspension
+				if err := s.awaitPendingResume(ctx); err != nil {
+					return
+				}
+				rec = s.reconcileExecution(ctx, st.recoveredExecution)
+				if rec.HardBlocker != "" || (b.Text == ResumeAfterLimitInstruction && rec.NeedsAttention()) {
+					s.clearActiveWakeupSuspension()
+					s.lastErr = fmt.Errorf("recovered approved plan is paused: %s", rec.Summary())
+					s.turnFailed.Store(true)
+					s.printf("%v\n", s.lastErr)
+					return
+				}
+			} else if b.Text == ResumeAfterLimitInstruction && rec.NeedsAttention() {
+				s.clearActiveWakeupSuspension()
+				s.lastErr = fmt.Errorf("recovered approved plan is paused: %s", rec.Summary())
+				s.turnFailed.Store(true)
+				s.printf("%v\n", s.lastErr)
+				return
+			}
+		}
 		// A large work block is about to start (an approved plan). If the tree has
 		// uncommitted changes, offer to commit first so the plan's edits land on a
 		// clean base and can be reviewed/reverted on their own — the user may have
 		// unrelated in-flight work they don't want tangled with the agent's. Aborts
 		// the apply if they choose to commit first; remembered choice skips it.
-		if !s.commitGateOK(ctx) {
-			s.planCtl.ApplyAborted() // armed-but-never-run contract cleared via the machine
+		if freshApply && !s.commitGateOK(ctx) {
+			st.terminalApply, st.applyOutcome = s.planCtl.SnapshotApply(), "cancelled"
+			s.planCtl.ApplyAborted()
+			st.applyStarted = false
 			return
 		}
-		// ApplyDone is DEFERRED so no error path can strand the machine in Applying
-		// (a stuck Applying phase would make the post-loop chain below re-fire forever).
-		defer s.planCtl.ApplyDone()
-		st.messages = st.messages[:0]
-		st.messages = append(st.messages, wire.Message{Role: "user", Blocks: s.userBlocks(ctx, b)})
-		s.logUser(b)
+		wasRecovered := st.recoveredApply
+		st.terminalApply, st.terminalExecution, st.applyOutcome = nil, nil, ""
+		if freshApply {
+			st.messages = st.messages[:0]
+			st.messages = append(st.messages, wire.Message{Role: "user", Blocks: s.userBlocks(ctx, b)})
+			if !b.Internal && b.Text != applyExecuteInstruction {
+				s.logUser(b)
+			}
+		} else if b.Text != ResumeAfterLimitInstruction {
+			ub := s.userBlocks(ctx, b)
+			if wasRecovered && rec.NeedsAttention() {
+				s.printf("  ⚠ recovery reconciliation: %s\n", rec.Summary())
+				ub = append(ub, wire.TextBlock(rec.PromptNote(s.sessionID, s.planCtl.Revision(), s.todosSnapshot())))
+			}
+			st.messages = appendUserTurn(st.messages, ub)
+			if !b.Internal && b.Text != applyExecuteInstruction {
+				s.logUser(b)
+			}
+		} else {
+			st.messages = appendUserTurn(st.messages, []wire.Block{wire.TextBlock(ResumeAfterLimitInstruction)})
+		}
+		st.applyStarted = true
+		st.recoveredApply, st.recoveredExecution = false, nil
+		previousSuspension := st.snapshotSuspension
+		st.snapshotSuspension = nil
+		if err := s.persistTranscript(st); err != nil {
+			st.snapshotSuspension = previousSuspension
+			st.terminalApply, st.applyOutcome = s.planCtl.SnapshotApply(), "failed"
+			s.planCtl.ApplyDone()
+			st.applyStarted = false
+			s.lastErr = fmt.Errorf("checkpoint before approved execution: %w", err)
+			s.turnFailed.Store(true)
+			s.printTurnError(ctx, s.lastErr)
+			return
+		}
 		s.setTurnEffort(wire.EffortOff) // Opus already thought; execution is mechanical (escalates if stuck)
 		sys := s.applySpec(s.planCtl.ApplyContract())
-		_, _, err := s.runLoop(ctx, s.roomSpec(sys), &st.messages)
+		_, complete, err := s.runLoop(ctx, s.roomSpec(sys), &st.messages)
+		if !s.sessionAlive() {
+			// Process/session shutting down: keep the last durable in-turn
+			// checkpoint intact so the next launch recovers the unfinished apply.
+			return
+		}
+		rem := classifyRemaining(s.todosSnapshot(), s.RunningJobs())
+		st.terminalExecution = s.snapshotExecution(st.messages)
+		switch {
+		case ctx.Err() != nil:
+			s.CancelActiveExplores()
+			st.terminalApply = s.planCtl.SnapshotApply()
+			st.applyOutcome = "cancelled"
+			s.planCtl.ApplyDone()
+			st.applyStarted = false
+		case err != nil || s.turnFailed.Load():
+			st.applyOutcome = "failed"
+			st.terminalExecution.Phase = "applying"
+		case complete && rem.actionable == 0 && rem.blocked == 0 && rem.waiting == 0:
+			s.CancelActiveExplores()
+			st.terminalApply = s.planCtl.SnapshotApply()
+			st.applyOutcome = "complete"
+			s.planCtl.ApplyDone()
+			st.applyStarted = false
+		default:
+			st.applyOutcome = "blocked"
+			st.terminalExecution.Phase = "applying"
+		}
 		if err != nil {
 			s.lastErr = err
 			s.turnFailed.Store(true)
@@ -481,7 +723,9 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 			res.Evicted, res.TokensBefore/1000, res.TokensAfter/1000)))
 	}
 	st.messages = appendUserTurn(st.messages, userBlocks)
-	s.logUser(b) // episodic memory: what the user actually asked, in order
+	if !b.Internal && b.Text != ResumeAfterLimitInstruction && b.Text != applyExecuteInstruction {
+		s.logUser(b) // episodic memory: what the user actually asked, in order
+	}
 	// In plan mode the system prompt and tools are research-only; otherwise the room's
 	// mode shapes strategy this turn (repair/explain/explore/…).
 	base := st.sys
@@ -510,7 +754,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 		base = base.withSession(s.memoryMd)
 	}
 	if s.chatReadOnly { // the Shift+Tab / /mode "Read Only" stop: investigate freely, mutate nothing
-		base = base.withSession("You are in a READ ONLY session: edit_file/apply_patch, bash (any mutating command), todo, artifact publish/update/delete, dispatch, and agent are all UNAVAILABLE this turn — they will be denied if called. You can still investigate/search/browse/reason and answer questions. If the user wants real changes made, use /plan: the plan selector offers leaving Read Only to execute it.")
+		base = base.withSession("You are in a READ ONLY session: edit_file/apply_patch, bash (any mutating command), todo, artifact publish/update/delete, dispatch, and agent are all UNAVAILABLE this turn — they will be denied if called. You can still investigate/search/browse/reason and answer questions. You can draft and approve a plan via /plan, and the user can switch permission mode explicitly (/mode or Shift+Tab) when ready to execute.")
 	}
 	if blk := supplementalBlock(s.supplemental); blk != "" { // caller-supplied context (agent runtime); empty for CLI
 		base = base.withSession(blk)
@@ -535,16 +779,133 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 		s.turnFailed.Store(true)
 		s.printTurnError(ctx, err)
 	}
+	if targetID := s.takeStagedResume(); targetID != "" {
+		if s.switchIntoSavedSession(ctx, st, targetID) && !s.chatReadOnly {
+			s.runTurn(ctx, st, b)
+		}
+		return
+	}
 	// The model called execute_plan this turn (the user told it to go): the state machine is now in
 	// the apply phase — run it immediately, chaining into runTurn's Applying branch above, so a
 	// "execute" reply actually EXECUTES rather than ending on a re-proposed plan.
-	if s.planCtl.IsApplying() {
-		s.runTurn(ctx, st, input.Bundle{Text: applyExecuteInstruction})
+	if s.planCtl.IsApplying() && !s.chatReadOnly {
+		s.runTurn(ctx, st, input.Bundle{Text: applyExecuteInstruction, Internal: true})
 		return
 	}
 	if s.planCtl.Planning() {
 		s.notePlanTurn(ctx) // record plan_proposed / plan_revised
 	}
+}
+
+func (s *Session) switchIntoSavedSession(ctx context.Context, st *ChatState, targetID string) bool {
+	snapshot, err := loadTranscriptSnapshot(s.root, targetID)
+	if err != nil {
+		s.lastErr = fmt.Errorf("could not resume %s: %w", targetID, err)
+		s.turnFailed.Store(true)
+		s.printf("%v\n", s.lastErr)
+		return false
+	}
+	s.endSessionLog()
+	if s.planCtl.IsApplying() {
+		s.planCtl.ApplyDone()
+	}
+	s.CancelActiveExplores()
+	s.clearActiveWakeupSuspension()
+	s.setSessionID(targetID)
+	s.startSessionLog(s.headSHA)
+
+	s.writes.clear()
+	s.credGrants.clear()
+	s.auth.reset()
+	s.mu.Lock()
+	s.outsideRules = nil
+	s.editsAllowed = false
+	s.spilledArtifacts = nil
+	s.relevantPaths = nil
+	s.detachedJobIDs = nil
+	s.recoveredSteers = append([]string(nil), snapshot.PendingSteers...)
+	s.mu.Unlock()
+
+	msgs := reconcileUnmatchedToolUses(snapshot.Messages, snapshot.Execution)
+	var recoveredApply bool
+	var recoveredExecution *executionSnapshot
+	var banner string
+	alreadyTerminal := false
+	if snapshot.Apply != nil {
+		todoSum := "no checklist recorded"
+		if snapshot.Execution != nil && len(snapshot.Execution.Todos) > 0 {
+			todoSum = snapshot.Execution.Todos.Summary()
+		}
+		rev := strconv.Itoa(snapshot.Apply.Revision)
+		switch snapshot.ApplyOutcome {
+		case "", "blocked", "failed":
+			recoveredApply = s.planCtl.RestoreApply(*snapshot.Apply)
+			if recoveredApply {
+				recoveredExecution = snapshot.Execution
+				s.auth.recordPlan(s.planCtl.ApplyContract(), time.Now())
+				banner = fmt.Sprintf("↩ recovered %s — resuming approved plan (rev %s · %s)", targetID, rev, todoSum)
+			}
+		case "complete":
+			alreadyTerminal = true
+			banner = fmt.Sprintf("✓ recovered %s — previous approved plan (rev %s) is already complete", targetID, rev)
+		case "cancelled":
+			alreadyTerminal = true
+			banner = fmt.Sprintf("■ recovered %s — previous approved plan (rev %s) was cancelled", targetID, rev)
+		}
+	}
+	s.todosMu.Lock()
+	s.todos = nil
+	if recoveredExecution != nil {
+		s.todos = recoveredExecution.Todos
+		s.lastUserText = recoveredExecution.Objective
+	}
+	restoredTodos := append(todos.List(nil), s.todos...)
+	s.todosMu.Unlock()
+	if s.observer != nil {
+		s.observer.Todos(restoredTodos)
+	}
+	if recoveredExecution != nil {
+		s.mu.Lock()
+		s.relevantPaths = append([]string(nil), recoveredExecution.RelevantPaths...)
+		for _, dj := range recoveredExecution.DetachedJobs {
+			if dj.ID != "" {
+				s.detachedJobIDs = append(s.detachedJobIDs, dj.ID)
+			}
+		}
+		for _, p := range recoveredExecution.Artifacts {
+			if p != "" {
+				s.spilledArtifacts = append(s.spilledArtifacts, spilledArtifact{Path: p})
+			}
+		}
+		if recoveredExecution.CompactionSummary != "" {
+			s.lastCompactSummary = recoveredExecution.CompactionSummary
+		}
+		if recoveredExecution.VerificationOutstanding {
+			s.metrics.didEdit = true
+			if s.metrics.lastEditSeq <= s.metrics.lastVerifyOKSeq {
+				s.metrics.lastEditSeq = s.metrics.lastVerifyOKSeq + 1
+			}
+		}
+		s.mu.Unlock()
+	}
+	s.enableCapabilitiesUsedIn(msgs)
+	st.messages = msgs
+	st.applyStarted = recoveredApply
+	st.recoveredApply = recoveredApply
+	st.recoveredExecution = recoveredExecution
+	st.terminalApply, st.terminalExecution, st.applyOutcome = nil, nil, ""
+	st.snapshotSuspension = nil
+	if snapshot.Suspension != nil && snapshot.Suspension.SessionID == targetID && (snapshot.Apply == nil || snapshot.ApplyOutcome == "") {
+		cp := *snapshot.Suspension
+		st.snapshotSuspension = &cp
+	}
+	s.refreshLiveProjection(st.messages)
+	if banner != "" {
+		s.printf("  %s\n", banner)
+	} else {
+		s.printf("  ↩ resumed %s (%d messages)\n", targetID, len(st.messages))
+	}
+	return !alreadyTerminal
 }
 
 // applyExecuteInstruction is the user-message the chained apply turn runs on after execute_plan —
@@ -605,7 +966,7 @@ func (s *Session) RunTransaction(ctx context.Context, st *ChatState, tx *Transac
 		}
 		s.setTurnEffort(s.effortOverride)
 		s.clearReasoning()
-		s.runTurn(ctx, st, input.Bundle{Text: tx.Text})
+		s.runTurn(ctx, st, input.Bundle{Text: tx.Text, Internal: true})
 		return
 	}
 	dec := input.Parse(tx.Text, s.root) // for attachments + the `$` shell lane; routing is the scheduler's
@@ -641,6 +1002,7 @@ func (s *Session) RunShellLine(ctx context.Context, line string) bool {
 // EndChat records the session-finished event and closes the episodic log.
 // Idempotent enough for one call.
 func (s *Session) EndChat(ctx context.Context) {
+	s.CancelActiveExplores()
 	if s.bgCancel != nil {
 		s.bgCancel() // end the session scope: no further turn-boundary writes
 		s.bgCancel = nil

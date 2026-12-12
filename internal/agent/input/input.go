@@ -63,6 +63,7 @@ type Bundle struct {
 	Text           string       `json:"text"`
 	Attachments    []Attachment `json:"attachments"`
 	AttachmentOnly bool         `json:"attachment_only,omitempty"`
+	Internal       bool         `json:"internal,omitempty"`
 }
 
 // Decision is the full routing result for an input line (inspectable).

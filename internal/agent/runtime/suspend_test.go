@@ -146,6 +146,11 @@ func TestUsageLimitSuspendsAndResumesWithoutRepeatingTools(t *testing.T) {
 	if prov.calls != 3 {
 		t.Fatalf("provider calls = %d, want 3 (no calls while suspended)", prov.calls)
 	}
+	for i, req := range prov.reqs[1:] {
+		if n := countToolResults(req.Messages); n != 1 {
+			t.Errorf("request %d has %d tool results, want one completed edit", i+2, n)
+		}
+	}
 	if tot := clk.total(); tot < 3*time.Hour+40*time.Minute || tot > 3*time.Hour+41*time.Minute || resumes(out.String()) != 1 {
 		t.Fatalf("waited %v over %d resumes, want one wait until the provider-reported reset", tot, resumes(out.String()))
 	}
@@ -169,6 +174,46 @@ func TestUsageLimitSuspendsAndResumesWithoutRepeatingTools(t *testing.T) {
 
 // The resumed call carries the identical request: same messages, same
 // execution binding — no model, source or credential substitution.
+// When steering arrives during a usage-limit suspension, the first retry after
+// the window resets carries the pending correction on the same execution binding.
+func TestUsageLimitRetryIncludesPendingSteering(t *testing.T) {
+	clk := useSimClock(t, false)
+	prov := &scriptedStreamProvider{}
+	s, _ := suspendSess(t, prov, io.Discard)
+	const correction = "Do not write the output"
+	var pending []string
+	s.SetSteerDrain(func() []string {
+		out := pending
+		pending = nil
+		return out
+	})
+	prov.steps = []step{func(r wire.Request, h wire.StreamHandler) (wire.Response, error) {
+		pending = append(pending, correction)
+		return fail(usageLimit(clk.Now().Add(time.Hour), "weekly"))(r, h)
+	}, ok(textResp("done"))}
+	req := wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("Proceed")}}}}
+	if _, err := s.complete(context.Background(), llm.MainLoop, req, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(prov.reqs) != 2 {
+		t.Fatalf("requests = %d, want initial request and first retry", len(prov.reqs))
+	}
+	found := false
+	for _, msg := range prov.reqs[1].Messages {
+		for _, block := range msg.Blocks {
+			if strings.Contains(block.Text, correction) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Fatal("first quota retry omitted the pending steering correction")
+	}
+	if len(pending) != 0 {
+		t.Fatal("pending steering was not drained into the retry")
+	}
+}
+
 func TestUsageLimitResumePreservesExecutionBinding(t *testing.T) {
 	clk := useSimClock(t, false)
 	prov := &scriptedStreamProvider{}

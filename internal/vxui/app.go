@@ -209,16 +209,17 @@ type appState struct {
 	// HITL wait accounting: the "Thinking…" clock must measure LLM/processing time, NOT how long
 	// the user took to answer an ask_user / approval card. hitlWaitAt marks when the current card
 	// went up (zero = not waiting); hitlWait accumulates finished waits. turnElapsed subtracts both.
-	hitlWait     time.Duration
-	hitlWaitAt   time.Time
-	turnIn0      int // session token totals at turn start; the spinner shows the per-turn delta
-	turnOut0     int
-	turnResearch bool // true while the active turn is a /research turn
-	spin         int
-	queued       []string
-	footerBusy   atomic.Bool        // a refreshFooter is in flight (see refreshFooter)
-	asyncLabel   string             // what a non-model runAsyncAs op is doing ("signing in"); "" while the model is working
-	asyncCancel  context.CancelFunc // cancels the in-flight runAsync op (Ctrl+C during /compact//models/advisor)
+	hitlWait      time.Duration
+	hitlWaitAt    time.Time
+	turnIn0       int // session token totals at turn start; the spinner shows the per-turn delta
+	turnOut0      int
+	turnResearch  bool // true while the active turn is a /research turn
+	spin          int
+	queued        []string
+	pendingSteers []string
+	footerBusy    atomic.Bool        // a refreshFooter is in flight (see refreshFooter)
+	asyncLabel    string             // what a non-model runAsyncAs op is doing ("signing in"); "" while the model is working
+	asyncCancel   context.CancelFunc // cancels the in-flight runAsync op (Ctrl+C during /compact//models/advisor)
 
 	// footer cockpit (refreshed off the render path)
 	branch     string
@@ -355,7 +356,18 @@ func (s *appState) InitState() {
 	})
 
 	s.sched = runtime.NewScheduler(s.w.ctx, schedObserver{onChange: func(_ string, q []string) {
-		s.rt.Dispatch(func() { s.SetState(func() { s.queued = q }) })
+		s.rt.Dispatch(func() {
+			pSteers := s.sched.PendingSteers()
+			s.SetState(func() {
+				s.queued = q
+				s.pendingSteers = pSteers
+			})
+			var idleChat *runtime.ChatState
+			if !s.busy() {
+				idleChat = s.chat
+			}
+			s.w.sess.PersistPendingInputs(idleChat)
+		})
 	}}, time.Now)
 	s.sched.SetSleepController(s.w.sess.SleepController())
 	s.w.sess.SetSleepChangeHook(func(bool) {
@@ -364,11 +376,14 @@ func (s *appState) InitState() {
 		}
 		s.rt.Dispatch(func() { s.SetState(func() {}) })
 	})
-	s.w.sess.SetSteerDrain(s.sched.DrainSteers)
+	s.w.sess.SetSteerStage(s.sched.StageSteers, s.sched.MarkSteersDispatched, s.sched.UnstageSteers)
+	s.w.sess.SetPendingSteersSnapshot(s.sched.PendingSteers)
 	s.w.sess.SetQueueSnapshot(s.sched.Snapshot)
 	s.classifyKick = make(chan struct{}, 1)
-	go s.w.sess.RunFollowupClassifier(s.w.ctx, s.sched, s.classifyKick)
 	s.chat = s.w.sess.StartChat(s.w.ctx)
+	for _, rq := range s.chat.TakeRecoveredQueue() {
+		s.sched.Accept(">"+rq, runtime.GateInput{})
+	}
 	if s.w.live {
 		s.rt.Dispatch(s.resumeSuspendedWork) // a --continue'd session parked on a usage limit
 	}
@@ -692,15 +707,11 @@ func (s *appState) route(d runtime.Decision) {
 		// nothing was minted, so there is nothing to undo. Just tell the user.
 		s.sysln("busy — finishing the current task first; resend in a moment")
 	case runtime.DecisionSteered:
-		// An explicit `+steer` — folds in at the next safe boundary.
-		s.ectx.AppendTextLn([]ui.TextSpan{{Text: "  ↳ folding into the current task", Style: s.sty.muted}})
+		// Ordinary input during active planning or execution steers at the next safe boundary.
+		s.ectx.AppendTextLn([]ui.TextSpan{{Text: "  ↳ steering — queued for the next safe boundary", Style: s.sty.muted}})
 	case runtime.DecisionQueued, runtime.DecisionCoalesced:
-		// A plain mid-turn follow-up: queued for now. Nudge the background classifier — it
-		// batches the queue and folds in whatever refines the active task within ~30s.
-		select {
-		case s.classifyKick <- struct{}{}:
-		default:
-		}
+		// Intentional queue (`> ...` or background/internal follow-up) — runs after the active turn.
+		s.ectx.AppendTextLn([]ui.TextSpan{{Text: "  ↳ queued to run after the current turn", Style: s.sty.muted}})
 	}
 }
 
@@ -802,11 +813,7 @@ func (s *appState) startTurn() {
 			}
 			s.refreshFooter()
 			if yolo {
-				// An explicit execute instruction (yolo) IS the authorization to leave Read
-				// Only — hardcoded Auto, never Ask (the no-selector-bypass rule: default to
-				// Auto, announce, centralize).
-				s.exitReadOnlyForExecution(permissions.ModeAuto)
-				s.planExecute() // yolo: skip the selector, run the plan
+				s.planExecute() // auto-approve: skip the selector without lifting Read Only or altering permissions
 			} else if step := s.planAutoStep; step != "" {
 				// mode=always: the user asked for this every time, so run it
 				// instead of showing a row they would always pick. Still one
@@ -850,78 +857,26 @@ func (s *appState) injectTurn(marker, text string) {
 	s.ectx.AppendTextLn([]ui.TextSpan{{Text: marker, Style: s.sty.muted}})
 	s.ectx.AppendString("\n")
 	s.lastBlank = true
-	// Same intake as a user submit — which also gives report-backs the async-busy
-	// guard and the plan gate they were missing (a report-back injected mid-planning
-	// used to bleed straight into the plan turn).
-	s.acceptAndRoute(text)
+	// Background agent results are system-injected (`Internal: true`), never user steering or consent.
+	gate := s.gateInput()
+	gate.Internal = true
+	s.route(s.sched.Accept(text, gate))
 }
 
-// acceptAndRoute hands full to the transaction scheduler and reacts to the routing
-// decision. The decision itself (steer/queue/defer/decline — including the plan gate
-// and the async-busy collision) is decideIntake's, computed on the scheduler actor;
-// this only performs the UI effects. AwaitVerdict means "classify first": the verdict
-// re-enters through a second Accept in finalizePlanGate, keyed to the plan epoch it
-// was computed against.
+// acceptAndRoute hands full to the transaction scheduler and reacts to its deterministic
+// routing decision without an LLM relevance-classifier gate.
 func (s *appState) acceptAndRoute(full string) {
+	if s.w.sess.Researching() && !s.busy() {
+		s.w.sess.ExitPlan(s.w.ctx, false)
+		s.refreshFooter()
+	}
 	d := s.sched.Accept(full, s.gateInput())
-	if d.Kind == runtime.DecisionAwaitVerdict {
-		msg := "  ↳ checking relevance to the plan…"
-		if s.w.sess.Researching() {
-			msg = "  ↳ checking relevance to the research…"
-		}
-		s.ectx.AppendTextLn([]ui.TextSpan{{Text: msg, Style: s.sty.muted}})
-		s.classifyPlanGate(full)
+	if d.Kind == runtime.DecisionPlanDeferred {
+		s.w.sess.DeferWhilePlanning(full, "")
+		s.sysln("◇ separate — queued to run after the plan")
 		return
 	}
 	s.route(d)
-}
-
-// classifyPlanGate runs the plan-relevance classifier off the UI thread and finalizes
-// with the verdict. The snapshot (task/draft/epoch) is taken NOW, on the UI thread;
-// the verdict is validated against the CURRENT epoch at finalize time, so a verdict
-// computed against a plan that has since exited or been replaced is void.
-func (s *appState) classifyPlanGate(full string) {
-	task, draft := s.w.sess.PlanGateSnapshot()
-	_, submitEpoch := s.w.sess.PlanPhaseEpoch()
-	go func() {
-		related, title := s.w.sess.ClassifyPlanMessage(s.w.ctx, full, task, draft)
-		s.rt.Dispatch(func() { s.finalizePlanGate(full, related, title, submitEpoch) })
-	}()
-}
-
-// finalizePlanGate re-enters the scheduler with the verdict. The staleness math is
-// the decision core's: a stale epoch while a NEW plan is drafting → AwaitVerdict
-// again (re-classify against the new plan, never apply plan A's verdict to plan B);
-// a stale epoch with planning over → normal routing (the message must not strand).
-func (s *appState) finalizePlanGate(full string, related bool, title string, submitEpoch int) {
-	if !related && s.w.sess.Researching() && !s.busy() {
-		// Research mode has no Execute/Cancel selector: an unrelated request submitted
-		// while idle transitions out of research mode and runs as an ordinary turn so
-		// research restrictions never leak into unrelated work.
-		s.w.sess.ExitPlan(s.w.ctx, false)
-		s.refreshFooter()
-		s.route(s.sched.Accept(full, s.gateInput()))
-		return
-	}
-	gate := s.gateInput()
-	gate.PlanEpoch = submitEpoch
-	gate.Verdict = runtime.VerdictSeparate
-	if related {
-		gate.Verdict = runtime.VerdictRelated
-	}
-	switch d := s.sched.Accept(full, gate); d.Kind {
-	case runtime.DecisionAwaitVerdict:
-		s.classifyPlanGate(full) // a different plan now — judge against it
-	case runtime.DecisionPlanDeferred:
-		s.w.sess.DeferWhilePlanning(full, title)
-		if s.w.sess.Researching() {
-			s.sysln("◇ separate — queued to run after research")
-		} else {
-			s.sysln("◇ separate — queued to run after the plan")
-		}
-	default:
-		s.route(d)
-	}
 }
 
 func (s *appState) submit(line string) {
@@ -1296,12 +1251,20 @@ func (s *appState) modeLabel() string {
 		mode = "read-only"
 	}
 	if s.w.sess.Researching() {
-		mode = "research"
-	} else if s.w.sess.Planning() {
-		mode = "plan"
-		if s.w.sess.PlanYolo() {
-			mode = "plan+auto"
+		if s.w.sess.ReadOnlyChat() {
+			return "research · read-only"
 		}
+		return "research"
+	}
+	if s.w.sess.Planning() {
+		label := "plan"
+		if s.w.sess.PlanYolo() {
+			label = "plan (auto-approve)"
+		}
+		if s.w.sess.ReadOnlyChat() {
+			return label + " · read-only"
+		}
+		return label
 	}
 	return mode
 }
@@ -1347,17 +1310,6 @@ func (s *appState) setMode(m permissions.Mode) {
 // rides on top of it for this session only.
 func (s *appState) setReadOnlyChat(on bool) {
 	s.w.sess.SetReadOnlyChat(on)
-}
-
-// exitReadOnlyForExecution is the TUI-side half of the centralized choke point
-// (runtime.Session.ExitReadOnlyForExecution): called by every execute path that reaches
-// the apply phase (yolo auto-execute, the plan selector's explicit mode choice) so Read
-// Only can't be left by two subtly different routes. No-op (and silent) when the session
-// wasn't read-only; otherwise announces the transition to scrollback.
-func (s *appState) exitReadOnlyForExecution(mode permissions.Mode) {
-	if s.w.sess.ExitReadOnlyForExecution(mode) {
-		s.sysln("exiting Read Only → executing in " + string(mode))
-	}
 }
 
 // answerApproval replies to the blocked engine goroutine and clears the prompt.
@@ -1646,7 +1598,10 @@ func (s *appState) HandleEvent(ctx ui.EventContext, ev ui.Event) ui.EventResult 
 	switch ks {
 	case "Ctrl+c":
 		if s.busy() {
+			s.w.sess.CancelActiveExplores()
 			s.sched.Cancel()
+		} else if s.w.sess.CancelActiveExplores() > 0 {
+			// Stopped retained background scouts without quitting the app.
 		} else {
 			ctx.Quit()
 		}
@@ -1664,7 +1619,11 @@ func (s *appState) HandleEvent(ctx ui.EventContext, ev ui.Event) ui.EventResult 
 			return ui.EventHandled
 		}
 		if s.busy() {
+			s.w.sess.CancelActiveExplores()
 			s.sched.Cancel()
+			return ui.EventHandled
+		}
+		if s.w.sess.CancelActiveExplores() > 0 {
 			return ui.EventHandled
 		}
 		// Idle: two Escapes in a row clear the composer. The first arms (swallowed);

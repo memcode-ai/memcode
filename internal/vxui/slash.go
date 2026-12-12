@@ -29,7 +29,7 @@ var slashCommands = []slashCmd{
 	{"/status", "session status line", true},
 	{"/plan", "plan mode", false},
 	{"/research", "deep read-only analysis (repo + web + scratchpad)", false},
-	{"/yolo", "plan + auto-execute", false},
+	{"/yolo", "plan with auto-approval (keeps current permission mode)", false},
 	{"/dispatch", "dispatch a hands-off sub-agent", false},
 	{"/agents", "list dispatched sub-agents (or /agents stop <id>)", true},
 	{"/sync", "sync memory to assistants", false},

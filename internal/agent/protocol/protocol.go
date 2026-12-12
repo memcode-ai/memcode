@@ -79,20 +79,31 @@ func Run(ctx context.Context, sess *runtime.Session, in io.Reader, out io.Writer
 	// meant a programmatic consumer could not tell what the model said from how
 	// the terminal drew it, and quietly received a transcript instead of an
 	// answer whenever a turn ended on a tool call.
+	var bootDisplays []string
 	sess.SetOutput(writerFunc(func(p []byte) (int, error) {
-		d.emit("", wire.MsgDisplay, wire.DisplayData{Text: string(p)})
+		bootDisplays = append(bootDisplays, string(p))
 		return len(p), nil
 	}))
 	sess.SetApprover(d.approve)
 	sess.SetAsker(d.askUser)
 	sess.SetObserver(d)
 
+	st := sess.StartChat(ctx)
+	defer sess.EndChat(ctx)
+	if err := st.ResumeError(); err != nil {
+		return err
+	}
+
+	sess.SetOutput(writerFunc(func(p []byte) (int, error) {
+		d.emit("", wire.MsgDisplay, wire.DisplayData{Text: string(p)})
+		return len(p), nil
+	}))
 	d.emit("", wire.MsgInitialized, wire.InitializedData{
 		SessionID: sess.SessionID(), Protocol: wire.StreamJSONVersion,
 	})
-
-	st := sess.StartChat(ctx)
-	defer sess.EndChat(ctx)
+	for _, txt := range bootDisplays {
+		d.emit("", wire.MsgDisplay, wire.DisplayData{Text: txt})
+	}
 
 	// turn-runner: executes user turns sequentially so a long turn never blocks the
 	// stdin reader (which must keep servicing permission/ask responses + cancels).

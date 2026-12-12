@@ -89,8 +89,8 @@ func TestSchedulerAndSessionPreserveSleepAcrossTaskTransitionsCompactionAndSubag
 		t.Fatalf("after Accept(task1): inhibited=%v acquires=%d", sess.SleepInhibited(), fake.AcquireCount())
 	}
 
-	// Queue task 2 while task 1 is active (unrelated text, stays queued).
-	d2 := sched.Accept("second queued task", GateInput{})
+	// Queue task 2 explicitly (`>`) while task 1 is active so it stays queued behind tx1.
+	d2 := sched.Accept(">second queued task", GateInput{})
 	if d2.Kind != DecisionQueued {
 		t.Fatalf("d2 = %v, want DecisionQueued", d2.Kind)
 	}
@@ -338,7 +338,7 @@ func TestSchedulerCancelReleasesSleepImmediately(t *testing.T) {
 	sched.SetSleepController(s.SleepController())
 
 	sched.Accept("long overnight job", GateInput{})
-	sched.Accept("second job", GateInput{})
+	sched.Accept(">second job", GateInput{})
 	if !s.SleepInhibited() {
 		t.Fatal("expected inhibited after Accept")
 	}

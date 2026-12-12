@@ -41,7 +41,8 @@ type DeliveryState string
 const (
 	DeliveryPending     DeliveryState = "pending"      // queued behind active; inert (never shown to active model)
 	DeliverySteerQueued DeliveryState = "steer_queued" // atomically removed from queue; buffered in active.steers
-	DeliverySteered     DeliveryState = "steered"      // drained into active turn's conversation (terminal)
+	DeliverySteerStaged DeliveryState = "steer_staged" // staged for request assembly; not yet dispatched to provider
+	DeliverySteered     DeliveryState = "steered"      // dispatched in an active turn's provider request (terminal)
 	DeliveryPromoted    DeliveryState = "promoted"     // promoted to active transaction to run once (terminal)
 	DeliveryDiscarded   DeliveryState = "discarded"    // cancelled/aborted before delivery (terminal)
 )
@@ -76,17 +77,18 @@ type TransactionResult struct {
 // mutated only through schedState (actor-serialized); everything else is read-only once
 // the transaction is created, except the lifecycle fields the scheduler advances.
 type Transaction struct {
-	ID        string // "tx_<n>" — unique within a session, deterministic for tests
-	Text      string // the user intent (paste-expanded, routing marker stripped)
-	Research  bool   // request-scoped /research turn
-	Internal  bool   // system/monitor/background-injected turn — never user authority or $ shell
-	State     TxState
-	Delivery  DeliveryState
-	CreatedAt time.Time
-	StartedAt time.Time
-	EndedAt   time.Time
-	steers    []SteerEvent
-	Result    TransactionResult
+	ID           string // "tx_<n>" — unique within a session, deterministic for tests
+	Text         string // the user intent (paste-expanded, routing marker stripped)
+	Research     bool   // request-scoped /research turn
+	Internal     bool   // system/monitor/background-injected turn — never user authority or $ shell
+	State        TxState
+	Delivery     DeliveryState
+	CreatedAt    time.Time
+	StartedAt    time.Time
+	EndedAt      time.Time
+	steers       []SteerEvent
+	stagedSteers []SteerEvent
+	Result       TransactionResult
 
 	// classified is set once the background follow-up classifier has snapshotted this
 	// QUEUED transaction (related → atomically moved to active.steers; unrelated → left

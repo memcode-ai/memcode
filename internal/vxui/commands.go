@@ -383,6 +383,10 @@ func (s *appState) resumeChat(ref string) {
 			return
 		}
 	}
+	if err := s.w.sess.CanResume(id); err != nil {
+		s.sysln(err.Error())
+		return
+	}
 	if s.w.sess.Analytical() {
 		s.w.sess.ExitPlan(s.w.ctx, false)
 	}
@@ -390,7 +394,11 @@ func (s *appState) resumeChat(ref string) {
 	s.w.sess.EndChat(s.w.ctx)
 	s.w.sess.SetResume(id)
 	s.chat = s.w.sess.StartChat(s.w.ctx)
-	s.sysln("↩ resumed " + id + " — the conversation continues where it left off.")
+	if banner := s.w.sess.ConsumeRecoveryBanner(); banner != "" {
+		s.sysln(banner)
+	} else {
+		s.sysln("↩ resumed " + id + " — the conversation continues where it left off.")
+	}
 	s.resumeSuspendedWork()
 }
 
@@ -441,7 +449,13 @@ func (s *appState) researchStart(topic string) {
 		return
 	}
 	leftovers := s.w.sess.DrainPlanDeferred()
-	s.w.sess.EnterResearch(s.w.ctx, topic)
+	if !s.w.sess.EnterResearch(s.w.ctx, topic) {
+		for _, text := range leftovers {
+			s.w.sess.DeferWhilePlanning(text, "")
+		}
+		s.sysln("cannot enter research mode while an approved plan is applying")
+		return
+	}
 	s.w.sess.AnnounceResearch()
 	s.flushAppend()
 	s.ectx.AppendString("\n")
@@ -463,6 +477,7 @@ func (s *appState) planStart(task string, yolo bool) {
 		s.sysln("usage: /" + map[bool]string{false: "plan", true: "yolo"}[yolo] + " <task>")
 		return
 	}
+	s.w.sess.AbortPausedApply()
 	// Leftovers from an uncleanly-abandoned prior plan run get carried forward, not
 	// vanished: EnterPlan below nils the defer buffer as a last resort, so anything still
 	// parked (e.g. a classify verdict that landed after that plan's drain) is captured
@@ -470,10 +485,18 @@ func (s *appState) planStart(task string, yolo bool) {
 	// plan's exit like any other separate ask. Starting them as turns here instead would
 	// race the EnterPlan right after (the turn could see Active=true and run as a plan turn).
 	leftovers := s.w.sess.DrainPlanDeferred()
+	var entered bool
 	if yolo {
-		s.w.sess.EnterPlan(s.w.ctx, runtime.WithYolo(), runtime.WithTask(task))
+		entered = s.w.sess.EnterPlan(s.w.ctx, runtime.WithYolo(), runtime.WithTask(task))
 	} else {
-		s.w.sess.EnterPlan(s.w.ctx, runtime.WithTask(task))
+		entered = s.w.sess.EnterPlan(s.w.ctx, runtime.WithTask(task))
+	}
+	if !entered {
+		for _, text := range leftovers {
+			s.w.sess.DeferWhilePlanning(text, "")
+		}
+		s.sysln("already in plan mode")
+		return
 	}
 	s.w.sess.AnnouncePlan(yolo)
 	s.flushAppend()
@@ -502,11 +525,20 @@ func (s *appState) drainPlanDeferred(exit runtime.PlanExit) {
 	}
 }
 
-// planExecute approves the plan (pins it as the contract) and runs the apply turn.
+// planExecute approves the plan (pins it as the contract) without altering the
+// session's permission mode or Read Only overlay.
 func (s *appState) planExecute() {
 	s.w.sess.ExitPlan(s.w.ctx, true)
+	if !s.w.sess.IsApplying() {
+		s.sysln("no plan has been presented yet")
+		return
+	}
 	s.SetState(func() { s.planChoosing = false })
-	s.sysln("Plan approved. Executing in " + string(s.w.sess.Mode()) + " mode.")
+	if s.w.sess.ReadOnlyChat() {
+		s.sysln("Plan approved. Read Only remains active — switch permission mode explicitly (/mode or Shift+Tab) before making changes.")
+		return
+	}
+	s.sysln("Plan approved. Permission mode remains " + string(s.w.sess.Mode()) + ".")
 	s.route(s.sched.Accept(planExecuteInstruction, runtime.GateInput{Internal: true}))
 	// Replay whatever the plan-intake classifier parked as SEPARATE while this plan was
 	// being drafted — they queue behind the apply instruction just Accepted above, so they
@@ -514,64 +546,30 @@ func (s *appState) planExecute() {
 	s.drainPlanDeferred(runtime.ExitExecute)
 }
 
-// planExecuteAs leaves Read Only (if active) in the given mode — the selector's explicit
-// choice between "Execute" (stays Ask) and "Execute in Auto" — then runs the normal
-// approve+execute path. planExecute() itself is unchanged: it already prints "Executing in
-// <current mode>", which is now correct because the mode was just set here, before it reads it.
-func (s *appState) planExecuteAs(mode permissions.Mode) {
-	s.exitReadOnlyForExecution(mode)
-	s.planExecute()
-}
-
 // planOptions builds the plan-ready selector: labels and their actions from ONE place, so the
-// render and the key handler can never disagree on what each index does. When the selector was
-// raised over a dirty tree (planCommitAsk), the Execute row splits into commit-first / without-
-// committing variants — the commit decision rides the selector instead of a second card. When
-// the session is in Read Only (planCommitAsk is independent), the row ALSO splits into "Execute"
-// (stays Ask) / "Execute in Auto" — a third, orthogonal axis composed the same way, not a special
-// case bolted on. The two axes together can legitimately show 4 rows for a dirty tree + Read Only:
-// an honest rendering of two independent choices, not a bug.
+// render and the key handler can never disagree on what each index does. Plan approval never
+// lifts Read Only or escalates permissions; any permission change is explicit via /mode or Shift+Tab.
 func (s *appState) planOptions() (opts []choice, acts []func()) {
 	add := func(label string, act func()) {
 		opts = append(opts, choice{label: label})
 		acts = append(acts, act)
 	}
 	execRows := func(plain string) {
-		if !s.w.sess.ReadOnlyChat() {
-			if !s.planCommitAsk {
-				add(plain, s.planExecute)
-				return
-			}
-			add("Commit first, then execute", func() {
-				s.w.sess.CommitGateChoice(s.w.ctx, true)
-				s.planExecute()
-			})
-			add("Execute without committing", func() {
-				s.w.sess.CommitGateChoice(s.w.ctx, false)
-				s.planExecute()
-			})
+		if s.w.sess.ReadOnlyChat() {
+			add("Approve plan (Read Only stays active)", s.planExecute)
 			return
 		}
 		if !s.planCommitAsk {
-			add(plain, func() { s.planExecuteAs(permissions.ModeAsk) })
-			add(plain+" in Auto", func() { s.planExecuteAs(permissions.ModeAuto) })
+			add(plain, s.planExecute)
 			return
 		}
 		add("Commit first, then execute", func() {
 			s.w.sess.CommitGateChoice(s.w.ctx, true)
-			s.planExecuteAs(permissions.ModeAsk)
+			s.planExecute()
 		})
 		add("Execute without committing", func() {
 			s.w.sess.CommitGateChoice(s.w.ctx, false)
-			s.planExecuteAs(permissions.ModeAsk)
-		})
-		add("Commit first, then execute in Auto", func() {
-			s.w.sess.CommitGateChoice(s.w.ctx, true)
-			s.planExecuteAs(permissions.ModeAuto)
-		})
-		add("Execute in Auto without committing", func() {
-			s.w.sess.CommitGateChoice(s.w.ctx, false)
-			s.planExecuteAs(permissions.ModeAuto)
+			s.planExecute()
 		})
 	}
 	// Whether review and advice are offered at all is POLICY: mode off hides

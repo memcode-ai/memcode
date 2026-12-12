@@ -80,23 +80,13 @@ const (
 	ActRejectBusy                      // an async op owns busy and nothing is active — decline politely
 )
 
-// decideIntake is the pure routing rule. Priority order matters and is the contract:
-// the plan gate outranks everything except an explicit steer; busy-collision outranks
-// starting a turn; coalescing is only ever a queue refinement.
+// decideIntake is the pure routing rule. Ordinary mid-task input during planning
+// or execution becomes ordered steering (route == input.Steer) without an LLM
+// relevance gate; explicit queueing (`> ...`) and system-internal follow-ups
+// (route == input.Queue) stay queued behind the active transaction.
 func decideIntake(route input.Route, g GateInput, hasActive bool, queueDepth int, last, now time.Time) RouteAction {
-	if g.Phase.Planning() && !g.Research && route != input.Steer {
-		switch {
-		case g.Verdict == VerdictNone:
-			return ActAwaitVerdict
-		case g.PlanEpoch != g.CurrentEpoch:
-			// The verdict was computed against a plan session that no longer exists
-			// (cancelled + a NEW plan started while classifying). Void it and judge
-			// against the current plan — never apply plan A's verdict to plan B.
-			return ActAwaitVerdict
-		case g.Verdict == VerdictSeparate:
-			return ActDeferForPlan
-		}
-		// VerdictRelated falls through to normal routing.
+	if g.Phase.Planning() && !g.Research && g.Verdict == VerdictSeparate && g.PlanEpoch == g.CurrentEpoch {
+		return ActDeferForPlan
 	}
 	if route == input.Steer && hasActive {
 		return ActSteer
@@ -107,7 +97,7 @@ func decideIntake(route input.Route, g GateInput, hasActive bool, queueDepth int
 		}
 		return ActStartTurn
 	}
-	if queueDepth > 0 && now.Sub(last) < queueCoalesceWindow {
+	if !g.Internal && queueDepth > 0 && now.Sub(last) < queueCoalesceWindow {
 		return ActCoalesce
 	}
 	return ActQueue
