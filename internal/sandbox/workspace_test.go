@@ -150,6 +150,7 @@ func TestWorkspaceEnforces(t *testing.T) {
 		filepath.Join(other, "transcript.md"):                 "other",
 		filepath.Join(proj, "sessions", "s1", "events.jsonl"): "{}",
 		filepath.Join(proj, "permissions"):                    "rule",
+		filepath.Join(ws, ".zshrc"):                           "# rc\n",
 	} {
 		if err := os.WriteFile(p, []byte(s), 0o600); err != nil {
 			t.Fatal(err)
@@ -164,7 +165,7 @@ func TestWorkspaceEnforces(t *testing.T) {
 		if out, err := exec.Command("sqlite3", db, "create table t(x); insert into t values(42);").CombinedOutput(); err != nil {
 			t.Fatalf("sqlite3: %v %s", err, out)
 		}
-		sh.StateReadFile = []string{db, db + "-wal", db + "-shm"}
+		sh.StateReadFile = []string{db, db + "-wal", db + "-shm", db + "-journal"}
 	}
 	pol := Policy{Mode: Workspace, Root: ws, Shield: sh}
 	run := func(line string) (string, error) {
@@ -216,6 +217,9 @@ func TestWorkspaceEnforces(t *testing.T) {
 		"write own state":          "touch " + shq(filepath.Join(proj, "sessions", "s1", "x")),
 		"approve its own commands": "echo x >> " + shq(filepath.Join(proj, "permissions")),
 		"git remote add (config)":  "git -C " + shq(filepath.Join(ws, "nested")) + " remote add o /x",
+	}
+	if runtime.GOOS == "darwin" {
+		denied["create ~/.zprofile-like file"] = "echo x > " + shq(filepath.Join(ws, ".zprofile"))
 	}
 	for what, line := range denied {
 		if out, err := run(line); err == nil {

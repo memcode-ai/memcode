@@ -244,6 +244,13 @@ func (s *Session) runBridgedScript(ctx context.Context, python, script string) b
 		return res
 	}
 
+	// Ensure the persistent scratch workspace exists BEFORE sandbox.Wrap builds
+	// Linux bubblewrap bind mounts (Shield.bwrap checks isDir on sh.Readable).
+	workDir := filepath.Join(statedir.For(s.root), "codeexec")
+	if err := os.MkdirAll(workDir, 0o755); err != nil {
+		workDir = s.root
+	}
+
 	// CPU is capped kernel-side (ulimit -t, inside the sandbox wrapper) so runaway compute
 	// dies deterministically without a wall clock — the wall clock must stay generous
 	// because it also covers human approval waits on bridged MCP calls.
@@ -265,10 +272,7 @@ func (s *Session) runBridgedScript(ctx context.Context, python, script string) b
 	// canonical code-execution pattern: cache intermediates across runs —
 	// .memcode is gitignored, so nothing dirties the tree). Bridge tool paths
 	// are unaffected: handlers resolve those against the repo root.
-	cmd.Dir = filepath.Join(statedir.For(s.root), "codeexec")
-	if err := os.MkdirAll(cmd.Dir, 0o755); err != nil {
-		cmd.Dir = s.root
-	}
+	cmd.Dir = workDir
 	cmd.ExtraFiles = []*os.File{reqW, respR}
 	outBuf := &cappedBuffer{max: maxScriptOutput}
 	errBuf := &cappedBuffer{max: maxScriptOutput}

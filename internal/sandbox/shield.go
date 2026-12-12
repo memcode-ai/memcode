@@ -76,6 +76,7 @@ func ShieldFor(root string) *Shield {
 		filepath.Join(sh.ProjectState, "state.db"),
 		filepath.Join(sh.ProjectState, "state.db-wal"),
 		filepath.Join(sh.ProjectState, "state.db-shm"),
+		filepath.Join(sh.ProjectState, "state.db-journal"),
 		filepath.Join(sh.ProjectState, "usage.jsonl"),
 	}
 	return sh
@@ -98,6 +99,71 @@ func real(p string) string {
 	}
 }
 
+func (sh *Shield) stateReadFiles() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, f := range sh.StateReadFile {
+		add(f)
+		if strings.HasSuffix(f, ".db") {
+			add(f + "-wal")
+			add(f + "-shm")
+			add(f + "-journal")
+		}
+	}
+	return out
+}
+
+// metadataDirs returns exact ancestor directory literals under NoAccess that
+// sit above readable children (e.g. ~/.memcode/projects and ProjectState), so
+// path resolution (realpath/stat in sqlite3) succeeds on macOS without allowing
+// directory listing (file-read-data) or access to sibling projects.
+func (sh *Shield) metadataDirs() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		p = filepath.Clean(p)
+		if p != "" && p != "/" && p != "." && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	var children []string
+	children = append(children, sh.Readable...)
+	children = append(children, sh.StateRead...)
+	for _, f := range sh.StateReadFile {
+		if f != "" {
+			children = append(children, filepath.Dir(f))
+		}
+	}
+	for _, c := range children {
+		if c == "" {
+			continue
+		}
+		for dir := filepath.Clean(c); dir != "/" && dir != "."; dir = filepath.Dir(dir) {
+			underShield := (sh.StateHome != "" && within(dir, sh.StateHome))
+			if !underShield {
+				for _, na := range sh.NoAccess {
+					if na != "" && within(dir, na) {
+						underShield = true
+						break
+					}
+				}
+			}
+			if !underShield {
+				break
+			}
+			add(dir)
+		}
+	}
+	return out
+}
+
 // seatbelt renders the shield as SBPL rules appended after the mode's own
 // rules. Later rules win, so the order is: deny, then re-allow what stays
 // usable, with the working tree last.
@@ -116,9 +182,10 @@ func (sh *Shield) seatbelt(mode Mode) string {
 	rule("deny", "file-write*", "subpath", sh.StateHome)
 	rule("deny", "file-read* file-write*", "subpath", sh.NoAccess...)
 	rule("deny", "file-read* file-write*", "literal", sh.NoAccessFile...)
+	rule("allow", "file-read-metadata", "literal", sh.metadataDirs()...)
 	rule("allow", "file-read*", "subpath", sh.Readable...)
 	rule("allow", "file-read*", "subpath", sh.StateRead...)
-	rule("allow", "file-read*", "literal", sh.StateReadFile...)
+	rule("allow", "file-read*", "literal", sh.stateReadFiles()...)
 	if mode != ReadOnly {
 		rule("allow", "file-write*", "subpath", sh.Writable...)
 		rule("allow", "file-write*", "subpath", sh.Readable...)
@@ -144,9 +211,11 @@ func (sh *Shield) bwrap(mode Mode) []string {
 	if isDir(sh.StateHome) {
 		args = append(args, "--ro-bind", shq(sh.StateHome), shq(sh.StateHome))
 	}
+	var roTmpfs []string
 	for _, d := range sh.NoAccess {
 		if isDir(d) {
 			args = append(args, "--tmpfs", shq(d))
+			roTmpfs = append(roTmpfs, d)
 		}
 	}
 	for _, f := range sh.NoAccessFile {
@@ -163,7 +232,7 @@ func (sh *Shield) bwrap(mode Mode) []string {
 			args = append(args, bind, shq(d), shq(d))
 		}
 	}
-	for _, d := range append(append([]string{}, sh.StateRead...), sh.StateReadFile...) {
+	for _, d := range append(append([]string{}, sh.StateRead...), sh.stateReadFiles()...) {
 		if exists(d) {
 			args = append(args, "--ro-bind", shq(d), shq(d))
 		}
@@ -181,6 +250,11 @@ func (sh *Shield) bwrap(mode Mode) []string {
 			rb = "--ro-bind"
 		}
 		args = append(args, rb, shq(sh.Root), shq(sh.Root))
+	}
+	for _, d := range roTmpfs {
+		if d != sh.Root {
+			args = append(args, "--remount-ro", shq(d))
+		}
 	}
 	return args
 }

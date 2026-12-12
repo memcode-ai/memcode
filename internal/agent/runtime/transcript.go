@@ -267,14 +267,6 @@ func (s *Session) reconcileExecution(ctx context.Context, x *executionSnapshot) 
 	return rec
 }
 
-func (s *Session) recoveryBlocker(ctx context.Context, x *executionSnapshot) string {
-	rec := s.reconcileExecution(ctx, x)
-	if rec.HardBlocker != "" {
-		return rec.HardBlocker
-	}
-	return rec.Summary()
-}
-
 func shortRef(sha string) string {
 	if len(sha) > 12 {
 		return sha[:12]
@@ -298,11 +290,6 @@ func porcelainPaths(porcelain string) map[string]string {
 		}
 	}
 	return out
-}
-
-func recoveryWorktree(ctx context.Context, root string) (string, bool) {
-	branch, clean, _ := recoveryWorktreeState(ctx, root)
-	return branch, clean
 }
 
 func recoveryWorktreeState(ctx context.Context, root string) (string, bool, string) {

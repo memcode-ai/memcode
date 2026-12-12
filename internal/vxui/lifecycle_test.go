@@ -126,12 +126,12 @@ func TestTurnEndStatesClearThinking(t *testing.T) {
 		func() (wire.Response, error) { return wire.Response{}, limit },
 	}})
 	submitLine(runner, "hi")
-	pumpLifecycle(t, be, runner, func() bool { _, sus := sess.Suspended(); return sus })
+	pumpLifecycle(t, be, runner, func() bool {
+		_, sus := sess.Suspended()
+		return sus && strings.Contains(be.recorded(), "hit your 5-hour limit")
+	})
 	if st := statusText(s); !strings.Contains(st, "Waiting for usage limit reset") || strings.Contains(st, "Thinking") {
 		t.Fatalf("suspended status row = %q", st)
-	}
-	if !strings.Contains(be.recorded(), "hit your 5-hour limit") {
-		t.Fatalf("usage-limit notice missing:\n%s", be.recorded())
 	}
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEsc}, time.Now())
 	pumpLifecycle(t, be, runner, func() bool { return !s.busy() && s.lastResult.State != "" })

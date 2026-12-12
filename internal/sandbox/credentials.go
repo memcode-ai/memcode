@@ -312,6 +312,7 @@ func credBwrap(p Policy) []string {
 						}
 					}
 				}
+				args = append(args, "--remount-ro", shq(d))
 			}
 		}
 		for _, f := range append(append([]string{}, c.files...), c.sockets...) {
