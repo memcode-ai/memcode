@@ -295,7 +295,9 @@ func Sidequests(root, sessionID string) ([]Record, error) {
 type SessionSummary struct {
 	ID       string
 	Started  time.Time
+	Updated  time.Time
 	Headline string
+	PlanSlug string
 	Actions  int // meaningful tool calls (commands/edits) — a sense of how much happened
 }
 
@@ -317,8 +319,11 @@ func RecentSessions(root, excludeID string, n int) ([]SessionSummary, error) {
 		if err != nil || len(recs) == 0 {
 			continue
 		}
-		sum := SessionSummary{ID: ref.id}
+		sum := SessionSummary{ID: ref.id, Updated: ref.mod}
 		for _, r := range recs {
+			if !r.TS.IsZero() && r.TS.After(sum.Updated) {
+				sum.Updated = r.TS
+			}
 			switch r.Kind {
 			case KindSessionStarted:
 				if sum.Started.IsZero() {
@@ -328,12 +333,19 @@ func RecentSessions(root, excludeID string, n int) ([]SessionSummary, error) {
 				if sum.Headline == "" {
 					sum.Headline = firstLine(r.Text, 90)
 				}
+			case KindPlanPresented:
+				if r.Slug != "" {
+					sum.PlanSlug = r.Slug
+				}
 			case KindToolCall:
 				sum.Actions++
 			}
 		}
 		if sum.Started.IsZero() {
 			sum.Started = recs[0].TS
+		}
+		if sum.Updated.IsZero() {
+			sum.Updated = sum.Started
 		}
 		if sum.Headline == "" {
 			sum.Headline = "(no request recorded)"

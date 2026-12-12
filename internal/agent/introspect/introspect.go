@@ -77,6 +77,30 @@ type Deps struct {
 	// Jobs dispatches the shell-management command (list|kill|tail) — runtime's
 	// s.introspectJobs, which stays on Session (it's the shell domain, not introspection).
 	Jobs func(target string) (string, bool)
+	// SessionStatus reads authoritative execution/approval metadata from a saved
+	// session snapshot without preloading full transcripts. May be nil.
+	SessionStatus func(id string) (SessionSnapshotSummary, bool)
+	// ResumeSession switches the active chat into an explicitly identified prior
+	// session when the user asked to continue it. May be nil.
+	ResumeSession func(ctx context.Context, ref string) (string, error)
+}
+
+// SessionSnapshotSummary is the bounded, authoritative execution metadata of a
+// project-local session snapshot.
+type SessionSnapshotSummary struct {
+	SessionID               string
+	SavedAt                 time.Time
+	Resumable               bool
+	Objective               string
+	Status                  string
+	HasApprovedPlan         bool
+	ApprovedRevision        int
+	TodoSummary             string
+	TodoLines               []string
+	VerificationOutstanding bool
+	RelevantPaths           []string
+	Artifacts               []string
+	UncertainOps            []string
 }
 
 // Engine answers the read-only intelligence commands over a Deps. Construct one
@@ -565,10 +589,52 @@ func orLimit(n, def int) int {
 // "what did I/we do earlier?" — the agent consults it instead of guessing from
 // context residue.
 func (e *Engine) introspectSession(ctx context.Context, sub, query string, limit int) (string, bool) {
-	switch strings.ToLower(strings.TrimSpace(sub)) {
+	rawSub := strings.TrimSpace(sub)
+	lower := strings.ToLower(rawSub)
+	// Support "inspect <id>", "show <id>", "resume <id>", or a bare "sess_..." handle in target.
+	verb, rest, hasArg := strings.Cut(rawSub, " ")
+	verb = strings.ToLower(strings.TrimSpace(verb))
+	rest = strings.TrimSpace(rest)
+	if strings.HasPrefix(lower, "sess_") {
+		return e.inspectExactSession(rawSub, limit)
+	}
+	switch verb {
+	case "inspect", "show", "get", "id":
+		id := rest
+		if id == "" {
+			id = strings.TrimSpace(query)
+		}
+		if id == "" {
+			return "session inspect needs a session handle (e.g. target=\"inspect sess_...\").", true
+		}
+		return e.inspectExactSession(id, limit)
+	case "resume", "continue":
+		id := rest
+		if id == "" {
+			id = strings.TrimSpace(query)
+		}
+		if id == "" {
+			return "session resume needs an explicit session handle (e.g. target=\"resume sess_...\"). Inspect candidates with `recent` first.", true
+		}
+		if e.d.ResumeSession == nil {
+			return "session resume is unavailable in this context.", true
+		}
+		msg, err := e.d.ResumeSession(ctx, id)
+		if err != nil {
+			return err.Error(), true
+		}
+		return e.redact(msg), false
+	}
+	if hasArg && verb == "search" && strings.TrimSpace(query) == "" {
+		lower = "search"
+		query = rest
+	}
+
+	switch lower {
 	case "", "recap": // default: "what did we work on" — GIT is truth, session log supports
 		return e.redact(e.workHistory(ctx, limit)), false
 	case "previous", "last", "prior": // the previous distinct session, explicitly
+		sums, _ := sessionlog.RecentSessions(e.d.Root, e.d.SessionID, 1)
 		recs, err := sessionlog.LatestRecentExcluding(e.d.Root, e.d.SessionID, 0)
 		if err != nil {
 			return err.Error(), true
@@ -576,7 +642,11 @@ func (e *Engine) introspectSession(ctx context.Context, sub, query string, limit
 		if len(recs) == 0 {
 			return "no earlier session recorded yet — this is the first one.", false
 		}
-		return e.redact(sessionlog.RenderRecap(sessionlog.Recap(recs))), false
+		header := ""
+		if len(sums) > 0 {
+			header = fmt.Sprintf("previous session: %s (%s)%s\n", sums[0].ID, sums[0].Started.Local().Format("2006-01-02 15:04:05"), e.sessionStatusBadge(sums[0].ID))
+		}
+		return e.redact(header + sessionlog.RenderRecap(sessionlog.Recap(recs))), false
 	case "current", "this": // the ACTIVE session's activity
 		if limit <= 0 {
 			limit = 30
@@ -635,9 +705,144 @@ func (e *Engine) introspectSession(ctx context.Context, sub, query string, limit
 	return e.recentSessionsList(limit) // unknown sub → the recent-sessions list
 }
 
+func (e *Engine) sessionStatusBadge(id string) string {
+	if e.d.SessionStatus == nil {
+		return ""
+	}
+	st, ok := e.d.SessionStatus(id)
+	if !ok {
+		return ""
+	}
+	var parts []string
+	if st.Status != "" {
+		parts = append(parts, st.Status)
+	}
+	if st.HasApprovedPlan {
+		parts = append(parts, fmt.Sprintf("approved rev %d", st.ApprovedRevision))
+	}
+	if st.TodoSummary != "" {
+		parts = append(parts, st.TodoSummary)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return " · [" + strings.Join(parts, " · ") + "]"
+}
+
+func (e *Engine) inspectExactSession(ref string, limit int) (string, bool) {
+	ref = strings.TrimSpace(ref)
+	id := ref
+	var snap SessionSnapshotSummary
+	var hasSnap bool
+	if e.d.SessionStatus != nil {
+		if st, ok := e.d.SessionStatus(ref); ok {
+			snap, hasSnap = st, true
+			if st.SessionID != "" {
+				id = st.SessionID
+			}
+		}
+	}
+	recs, err := sessionlog.SessionRecords(e.d.Root, id)
+	if err != nil {
+		return err.Error(), true
+	}
+	if len(recs) == 0 && !hasSnap && !strings.HasPrefix(id, "sess_") {
+		if recs2, err2 := sessionlog.SessionRecords(e.d.Root, "sess_"+id); err2 == nil && len(recs2) > 0 {
+			id = "sess_" + id
+			recs = recs2
+		}
+	}
+	if len(recs) == 0 && !hasSnap {
+		return fmt.Sprintf("no project-local session %q found.", ref), true
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "session %s\n", id)
+	if len(recs) > 0 {
+		started := recs[0].TS
+		updated := recs[len(recs)-1].TS
+		fmt.Fprintf(&b, "timestamps: started %s · last activity %s\n",
+			started.Local().Format("2006-01-02 15:04:05"),
+			updated.Local().Format("2006-01-02 15:04:05"))
+	} else if !snap.SavedAt.IsZero() {
+		fmt.Fprintf(&b, "timestamps: saved %s\n", snap.SavedAt.Local().Format("2006-01-02 15:04:05"))
+	}
+
+	objective := strings.TrimSpace(snap.Objective)
+	var latestPlanSlug string
+	for _, r := range recs {
+		if objective == "" && r.Kind == sessionlog.KindUserMessage {
+			objective = clipLine(r.Text, 200)
+		}
+		if r.Kind == sessionlog.KindPlanPresented && r.Slug != "" {
+			latestPlanSlug = r.Slug
+		}
+	}
+	if objective != "" {
+		fmt.Fprintf(&b, "objective: %s\n", objective)
+	}
+	if hasSnap {
+		approval := "none"
+		if snap.HasApprovedPlan {
+			approval = fmt.Sprintf("approved (rev %d)", snap.ApprovedRevision)
+		}
+		fmt.Fprintf(&b, "execution status: %s · resumable=%v · plan=%s", snap.Status, snap.Resumable, approval)
+		if latestPlanSlug != "" {
+			fmt.Fprintf(&b, " (slug %s)", latestPlanSlug)
+		}
+		if snap.VerificationOutstanding {
+			b.WriteString(" · verification_outstanding=true")
+		}
+		b.WriteByte('\n')
+		if len(snap.TodoLines) > 0 {
+			fmt.Fprintf(&b, "progress (%s):\n", snap.TodoSummary)
+			for _, ln := range snap.TodoLines {
+				fmt.Fprintf(&b, "  %s\n", ln)
+			}
+		}
+		if len(snap.UncertainOps) > 0 {
+			fmt.Fprintf(&b, "uncertain operations: %s\n", strings.Join(snap.UncertainOps, ", "))
+		}
+		if len(snap.RelevantPaths) > 0 {
+			fmt.Fprintf(&b, "relevant paths: %s\n", strings.Join(snap.RelevantPaths, ", "))
+		}
+	} else if latestPlanSlug != "" {
+		fmt.Fprintf(&b, "execution status: log-only (not resumable) · presented plan slug=%s (not authoritatively approved)\n", latestPlanSlug)
+	} else {
+		b.WriteString("execution status: log-only (no saved execution snapshot)\n")
+	}
+
+	digest := sessionlog.Reduce(recs)
+	if len(digest.Commits) > 0 || digest.Tests > 0 || digest.Edits > 0 {
+		fmt.Fprintf(&b, "verification & git: %d test/build run(s), %d file edit(s)", digest.Tests, digest.Edits)
+		if len(digest.Commits) > 0 {
+			fmt.Fprintf(&b, ", commits: %s", strings.Join(digest.Commits, " | "))
+		}
+		b.WriteByte('\n')
+	}
+	if len(snap.Artifacts) > 0 {
+		fmt.Fprintf(&b, "artifacts: %s\n", strings.Join(snap.Artifacts, ", "))
+	}
+
+	tailCap := orLimit(limit, 12)
+	if len(recs) > 0 {
+		slice := recs
+		if len(slice) > tailCap {
+			slice = slice[len(slice)-tailCap:]
+		}
+		formatted, _ := e.formatSessionRecords(slice, "")
+		if formatted != "" {
+			fmt.Fprintf(&b, "recent activity (last %d of %d records):\n%s\n", len(slice), len(recs), formatted)
+		}
+	}
+	if hasSnap && snap.Resumable {
+		fmt.Fprintf(&b, "(to continue this session when the user asked to resume: memcode{command:\"session\", target:\"resume %s\"})", id)
+	}
+	return e.redact(strings.TrimRight(b.String(), "\n")), false
+}
+
 // recentSessionsList renders the last N distinct prior sessions (newest first) with
-// each session's headline (its first user request) — the substrate for "what were
-// the last couple sessions about?". The single session-list path.
+// each session's project-local handle, exact timestamp, execution status, and headline.
 func (e *Engine) recentSessionsList(limit int) (string, bool) {
 	if limit <= 0 {
 		limit = 6
@@ -656,41 +861,57 @@ func (e *Engine) recentSessionsList(limit int) (string, bool) {
 		if su.Actions > 0 {
 			actions = fmt.Sprintf("  · %d action(s)", su.Actions)
 		}
-		fmt.Fprintf(&b, "%d. %s — %s%s\n", i+1, timeAgo(su.Started), su.Headline, actions)
+		planTag := ""
+		if su.PlanSlug != "" {
+			planTag = " · plan:" + su.PlanSlug
+		}
+		ts := su.Updated.Local().Format("2006-01-02 15:04:05")
+		fmt.Fprintf(&b, "%d. %s  %s (%s)%s%s — %s%s\n",
+			i+1, su.ID, ts, timeAgo(su.Updated), e.sessionStatusBadge(su.ID), planTag, su.Headline, actions)
 	}
 	return e.redact(strings.TrimRight(b.String(), "\n")), false
 }
 
 // formatSessionRecords renders episodic-log records as a compact, redacted,
-// human-readable list (newest entries as written; one line each).
+// human-readable list with exact timestamps and session handles.
 func (e *Engine) formatSessionRecords(recs []sessionlog.Record, empty string) (string, bool) {
 	if len(recs) == 0 {
 		return empty, false
 	}
 	var b strings.Builder
 	for _, r := range recs {
-		ts := r.TS.Local().Format("Jan 2 15:04")
+		ts := r.TS.Local().Format("2006-01-02 15:04:05")
+		handle := ""
+		if r.SessionID != "" {
+			handle = " [" + r.SessionID + "]"
+		}
 		switch r.Kind {
 		case sessionlog.KindUserMessage:
-			fmt.Fprintf(&b, "%s  › %s\n", ts, clipLine(r.Text, 200))
+			fmt.Fprintf(&b, "%s%s  › %s\n", ts, handle, clipLine(r.Text, 200))
 		case sessionlog.KindAssistantMessage:
-			fmt.Fprintf(&b, "%s  memcode: %s\n", ts, clipLine(r.Text, 200))
+			fmt.Fprintf(&b, "%s%s  memcode: %s\n", ts, handle, clipLine(r.Text, 200))
+		case sessionlog.KindPlanPresented:
+			slug := r.Slug
+			if slug == "" {
+				slug = "plan"
+			}
+			fmt.Fprintf(&b, "%s%s  ◆ plan presented (%s): %s\n", ts, handle, slug, clipLine(r.Text, 160))
 		case sessionlog.KindToolCall:
-			fmt.Fprintf(&b, "%s  ⏺ %s %s\n", ts, r.Tool, clipLine(r.Input, 140))
+			fmt.Fprintf(&b, "%s%s  ⏺ %s %s\n", ts, handle, r.Tool, clipLine(r.Input, 140))
 		case sessionlog.KindApproval:
-			fmt.Fprintf(&b, "%s  ✓ %s: %s\n", ts, r.Decision, clipLine(r.Text, 140))
+			fmt.Fprintf(&b, "%s%s  ✓ %s: %s\n", ts, handle, r.Decision, clipLine(r.Text, 140))
 		case sessionlog.KindToolResult:
 			mark := "⎿"
 			if r.IsError {
 				mark = "⚠"
 			}
-			fmt.Fprintf(&b, "%s  %s %s\n", ts, mark, clipLine(r.Content, 140))
+			fmt.Fprintf(&b, "%s%s  %s %s\n", ts, handle, mark, clipLine(r.Content, 140))
 		case sessionlog.KindCompaction:
-			fmt.Fprintf(&b, "%s  ⊙ context compacted — %s\n", ts, clipLine(r.Text, 140))
+			fmt.Fprintf(&b, "%s%s  ⊙ context compacted — %s\n", ts, handle, clipLine(r.Text, 140))
 		case sessionlog.KindSessionStarted:
-			fmt.Fprintf(&b, "%s  ▸ session start (model %s, %s mode)\n", ts, r.Model, r.Mode)
+			fmt.Fprintf(&b, "%s%s  ▸ session start (model %s, %s mode)\n", ts, handle, r.Model, r.Mode)
 		case sessionlog.KindSessionFinished:
-			fmt.Fprintf(&b, "%s  ■ session end\n", ts)
+			fmt.Fprintf(&b, "%s%s  ■ session end\n", ts, handle)
 		}
 	}
 	return e.redact(strings.TrimRight(b.String(), "\n")), false
