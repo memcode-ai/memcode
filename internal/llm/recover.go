@@ -79,6 +79,10 @@ func terminalForFallback(err error) bool {
 	}
 	// Credential sentinels are user-action errors: a bound subscription/key at
 	// its usage limit, or no credential for the model. Retrying cannot help.
+	var nr interface{ NoRetry() bool }
+	if errors.As(err, &nr) && nr.NoRetry() {
+		return true // the error says retrying cannot help (binding refused, credentials, agreement…)
+	}
 	var exh *provider.ErrQuotaExhausted
 	var noCred *provider.ErrNoCredential
 	if errors.As(err, &exh) || errors.As(err, &noCred) {

@@ -58,7 +58,23 @@ func AvailablePins(ctx context.Context) []PinnableModel {
 	if err != nil {
 		return CachedPins()
 	}
-	return pinsFrom(info)
+	return withDynamicPins(pinsFrom(info))
+}
+
+// withDynamicPins appends models a credential source registered at runtime
+// (Bedrock discovery) that the gateway list does not carry.
+func withDynamicPins(pins []PinnableModel) []PinnableModel {
+	have := map[string]bool{}
+	for _, p := range pins {
+		have[p.Label] = true
+	}
+	for _, m := range catalog.CatalogModels() {
+		if !m.Dynamic || have[m.Label] {
+			continue
+		}
+		pins = append(pins, PinnableModel{Label: m.Label, Name: m.Name, Desc: m.Desc, Group: m.Group, Window: m.Window, Vision: m.Vision})
+	}
+	return pins
 }
 
 // CachedPins returns the picker rows without touching the network: the last
@@ -67,7 +83,7 @@ func CachedPins() []PinnableModel {
 	pinCache.Lock()
 	defer pinCache.Unlock()
 	if pinCache.ok {
-		return append([]PinnableModel(nil), pinCache.pins...)
+		return withDynamicPins(append([]PinnableModel(nil), pinCache.pins...))
 	}
 	return catalogPins()
 }

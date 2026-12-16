@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
 )
 
@@ -20,13 +21,17 @@ import (
 type sourceKind uint8
 
 const (
-	sourceSub    sourceKind = iota // wizard-consented subscription (memcode auth …)
-	sourceOwnKey                   // exported API key (ANTHROPIC_API_KEY, …)
+	sourceSub     sourceKind = iota // wizard-consented subscription (memcode auth …)
+	sourceOwnKey                    // exported API key (ANTHROPIC_API_KEY, …)
+	sourceBedrock                   // an Amazon Bedrock connection (bedrock:<name>)
 )
 
 func (k sourceKind) String() string {
-	if k == sourceOwnKey {
+	switch k {
+	case sourceOwnKey:
 		return "ownkey"
+	case sourceBedrock:
+		return "bedrock"
 	}
 	return "sub"
 }
@@ -36,6 +41,7 @@ type credSource struct {
 	kind   sourceKind
 	ep     Endpoint
 	c      *conn
+	br     *bedrock.Manager // set for a Bedrock connection (serves many vendors)
 }
 
 // SourceInfo is the UI/ledger surface of an attached credential source.
@@ -54,6 +60,9 @@ func (cs credSource) info() SourceInfo {
 // (claude-sub/codex/copilot/grok-sub — ServingLabel and the $0 cost display
 // key on them); exported keys are "ownkey:<vendor>".
 func (cs credSource) name() string {
+	if cs.br != nil {
+		return cs.br.SourceName()
+	}
 	if cs.kind == sourceOwnKey {
 		return "ownkey:" + cs.vendor
 	}
@@ -82,12 +91,16 @@ func buildSources() []credSource {
 			sources = append(sources, credSource{vendor: v.name, kind: sourceOwnKey, ep: ep, c: dialSource(ep)})
 		}
 	}
-	return sources
+	return append(sources, buildBedrockSourcesFn()...)
 }
 
 // resolveSourceFn is a test seam over resolveSource (real resolvers read
 // other tools' credential stores).
 var resolveSourceFn = resolveSource
+
+// buildBedrockSourcesFn is a test seam over buildBedrockSources (real ones
+// authenticate against AWS).
+var buildBedrockSourcesFn = buildBedrockSources
 
 // dialSource is a test seam over dialEndpoint (native adapters pin real hosts).
 var dialSource = func(ep Endpoint) *conn { return dialEndpoint(ep) }
@@ -106,6 +119,8 @@ func (e *ErrNoCredential) Error() string {
 	for _, l := range e.Attached {
 		if l.Kind == "ownkey" {
 			have = append(have, "your "+l.Vendor+" key")
+		} else if l.Kind == "bedrock" {
+			have = append(have, l.Name)
 		} else {
 			have = append(have, ServingLabel(l.Name)+" subscription")
 		}
@@ -217,6 +232,9 @@ func credentialNoun(kind string) string {
 	if kind == "ownkey" {
 		return "API key"
 	}
+	if kind == "bedrock" {
+		return "AWS account"
+	}
 	return "subscription"
 }
 
@@ -224,6 +242,9 @@ func credentialNoun(kind string) string {
 // ("anthropic","sub",true) for "claude-sub", ("openai","ownkey",true) for
 // "ownkey:openai", ok=false for gateway/exclusive stamps.
 func BackendSource(backend string) (vendor, kind string, ok bool) {
+	if bedrock.IsSource(backend) {
+		return bedrock.DynamicVendor, "bedrock", true
+	}
 	if strings.HasPrefix(backend, "ownkey:") {
 		return strings.TrimPrefix(backend, "ownkey:"), "ownkey", true
 	}
@@ -247,6 +268,9 @@ func BackendServingLabel(backend string) string {
 	}
 	if kind == "ownkey" {
 		return "your " + v + " key"
+	}
+	if kind == "bedrock" {
+		return "AWS Bedrock (" + bedrock.ConnectionName(backend) + ")"
 	}
 	return ServingLabel(backend)
 }

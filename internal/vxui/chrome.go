@@ -328,6 +328,16 @@ func (s *appState) footerRow() ui.Widget {
 	if n := s.agents; n > 0 {
 		add(fmt.Sprintf("%d agent%s", n, pluralS(n)), s.sty.info)
 	}
+	// Bedrock connections signing in or refreshing in the background (the
+	// cached catalog is already usable); a connection with no catalog that
+	// failed to sign in says so.
+	if bl, bad := provider.BedrockStatusLine(); bl != "" {
+		if bad {
+			add(bl, s.sty.warn)
+		} else {
+			add(string(spinFrames[s.spin%len(spinFrames)])+" "+bl, s.sty.info)
+		}
+	}
 	// Live in-session background shells (bash background:true, `$ cmd &`, promoted
 	// foreground commands). Same gating as agents: idle stays clean. The segment
 	// carries a live spinner (animated by the shell ticker even while idle) so a

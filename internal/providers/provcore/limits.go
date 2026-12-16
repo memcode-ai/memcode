@@ -435,3 +435,8 @@ func headerUnix(v string) time.Time {
 	}
 	return time.Time{}
 }
+
+// ErrorBody returns the raw provider error body a registered extractor (or an
+// HTTPError) carries, "" when none — for source-specific diagnostics that
+// must preserve the provider's original error text.
+func ErrorBody(err error) string { return errorBody(err) }

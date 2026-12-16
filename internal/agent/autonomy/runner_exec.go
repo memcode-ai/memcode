@@ -527,7 +527,7 @@ func (e *Executive) execTool(ctx context.Context, runID string, p DelegationPoli
 				return toolResult{}, nil, berr
 			}
 			if bound {
-				childEnv = provider.BindingEnv(b.Model, b.Source)
+				childEnv = provider.BindingEnvFor(b)
 			}
 		}
 		job, err := jobs.SpawnWithSpec(jobs.SpawnSpec{

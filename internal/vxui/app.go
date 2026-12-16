@@ -27,6 +27,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/banner"
+	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/checkpoint"
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/jobs"
@@ -132,6 +133,8 @@ type appState struct {
 
 	// theme picker overlay (modal): ↑↓ live-preview, Enter apply, Esc restore.
 	themePicking bool
+	brPick       *bedrockPick     // /bedrock list modal (nil = closed)
+	brConnecting *bedrock.Manager // a /bedrock connect in progress: its live status drives the busy label
 	themeSel     int
 	themeOrig    string
 	themeNames   []string
@@ -452,6 +455,10 @@ func (s *appState) InitState() {
 				}
 			}()
 		}
+		// Bedrock connections sign in and refresh in the background: re-render
+		// the footer, and swap an open model picker's rows in one step, as
+		// their state changes.
+		provider.OnBedrockChange(func() { s.rt.Dispatch(s.bedrockChanged) })
 		// Shell/monitor spinner: animates the footer's live segments while background
 		// shells, monitors, or site builds run, even when the app is otherwise idle.
 		go func() {
@@ -462,7 +469,7 @@ func (s *appState) InitState() {
 				case <-s.w.ctx.Done():
 					return
 				case <-t.C:
-					if len(s.w.sess.RunningShells()) == 0 && len(s.w.sess.RunningMonitors()) == 0 && len(s.w.sess.RunningSiteBuilds()) == 0 {
+					if bl, _ := provider.BedrockStatusLine(); bl == "" && len(s.w.sess.RunningShells()) == 0 && len(s.w.sess.RunningMonitors()) == 0 && len(s.w.sess.RunningSiteBuilds()) == 0 {
 						continue
 					}
 					s.rt.Dispatch(func() {
@@ -1398,6 +1405,9 @@ func (s *appState) HandleEvent(ctx ui.EventContext, ev ui.Event) ui.EventResult 
 	if s.themePicking {
 		return s.handleThemeKey(key.String())
 	}
+	if s.brPick != nil {
+		return s.handleBedrockKey(key.String())
+	}
 	if s.modelPicking {
 		return s.handleModelKey(key)
 	}
@@ -1725,6 +1735,9 @@ func (s *appState) Build(ctx ui.BuildContext) ui.Widget {
 	}
 	if s.themePicking {
 		return s.themePickerView()
+	}
+	if s.brPick != nil {
+		return s.bedrockPickerView()
 	}
 	if s.modelPicking {
 		return s.modelPickerView()

@@ -42,6 +42,13 @@ const (
 	// or refuses to start; it never resolves a model or source of its own.
 	EnvBindModel  = "MEMCODE_BIND_MODEL"
 	EnvBindSource = "MEMCODE_BIND_SOURCE"
+	// The remaining pins make the child prove it bound the SAME payer, not
+	// merely the same model name: account, opaque credential reference (never
+	// credential material), outbound wire model / invocation id, destination.
+	EnvBindAccount     = "MEMCODE_BIND_ACCOUNT"
+	EnvBindCredential  = "MEMCODE_BIND_CREDENTIAL"
+	EnvBindWireModel   = "MEMCODE_BIND_WIRE_MODEL"
+	EnvBindDestination = "MEMCODE_BIND_DESTINATION"
 	// EnvEndpointContextWindow / EnvEndpointMaxOutput declare the endpoint's
 	// token limits (optional): the context window input+output share, and the
 	// largest output it accepts. Unset = unknown; requests go out unclamped.

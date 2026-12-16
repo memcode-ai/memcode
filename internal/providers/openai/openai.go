@@ -75,17 +75,46 @@ type OpenAI struct {
 	// (xAI's api.x.ai is OpenAI-Responses-compatible and its documented Go path
 	// is this SDK + a base URL; xAI ships no Go SDK). Grok embeds this adapter
 	// with these fields overridden instead of duplicating the dialect.
-	backend      string // wire backend tag stamped on responses ("openai" | "grok")
-	defaultModel string // side-channel + display model (Terra | grok-4.6)
-	keyEnv       string // env var named in missing-key errors
-	clampEffort  bool   // the vendor can't turn reasoning off: EffortOff sends low (xAI)
-	includeEnc   bool   // request encrypted-reasoning round-trip (OpenAI-only includable)
+	backend       string // wire backend tag stamped on responses ("openai" | "grok")
+	defaultModel  string // side-channel + display model (Terra | grok-4.6)
+	keyEnv        string // env var named in missing-key errors
+	clampEffort   bool   // the vendor can't turn reasoning off: EffortOff sends low (xAI)
+	parallelTools bool   // parallel_tool_calls on the wire (default false)
+	includeEnc    bool   // request encrypted-reasoning round-trip (OpenAI-only includable)
 
 	// extraHeaders are sent on every request — the identity a subscription
 	// backend requires (a ChatGPT/Codex endpoint's originator + account id).
 	// Empty for a normal OpenAI/xAI key.
 	extraHeaders map[string]string
+
+	// catalogKey maps the wire model to the catalog id its facts live under
+	// (Amazon Bedrock invokes catalog models under prefixed ids). nil = identity.
+	catalogKey func(string) string
 }
+
+// SetHTTPClient replaces the transport client (Amazon Bedrock: a client that
+// signs every request and still runs the outbound guard).
+func (o *OpenAI) SetHTTPClient(hc *http.Client) { o.http = hc }
+
+// SetEncryptedReasoning toggles the reasoning.encrypted_content round-trip
+// (and reasoning summaries); endpoints that do not implement it get false.
+func (o *OpenAI) SetEncryptedReasoning(on bool) { o.includeEnc = on }
+
+// SetBackend sets the backend tag stamped on responses.
+func (o *OpenAI) SetBackend(tag string) { o.backend = tag }
+
+// SetCatalogKey sets the wire-model → catalog-id mapping.
+func (o *OpenAI) SetCatalogKey(fn func(string) string) { o.catalogKey = fn }
+
+// SetClampEffort makes EffortOff send "low": for a model whose floor is not
+// known (not in the shipped catalog), sending "none" can be rejected outright
+// (GPT-6.3 Astra: supported values are low…max), while "low" is always valid.
+func (o *OpenAI) SetClampEffort(v bool) { o.clampEffort = v }
+
+// SetParallelToolCalls lets the model emit several tool calls in one turn.
+// Off by default (one call per round, the long-standing OpenAI behaviour); a
+// source turns it on only where parallel calls are established for the model.
+func (o *OpenAI) SetParallelToolCalls(v bool) { o.parallelTools = v }
 
 // NewOpenAI returns a client using the given API key. baseURL is left empty so the SDK
 // defaults; tests override it via o.baseURL = srv.URL before use (same pattern as Anthropic).
@@ -252,7 +281,13 @@ func mapEffort(e wire.Effort) shared.ReasoningEffort {
 func (o *OpenAI) effortFor(model string, e wire.Effort) shared.ReasoningEffort {
 	eff := mapEffort(e)
 	if eff == shared.ReasoningEffortNone {
-		if floor := catalog.MinReasoningEffort(model); floor != "" {
+		key := model
+		if o.catalogKey != nil {
+			if k := o.catalogKey(model); k != "" {
+				key = k
+			}
+		}
+		if floor := catalog.MinReasoningEffort(key); floor != "" {
 			return shared.ReasoningEffort(floor)
 		}
 		if o.clampEffort {
@@ -280,8 +315,8 @@ func (o *OpenAI) effortFor(model string, e wire.Effort) shared.ReasoningEffort {
 func (o *OpenAI) buildParams(r wire.Request, maxTok int) responses.ResponseNewParams {
 	p := responses.ResponseNewParams{
 		Model:             shared.ResponsesModel(r.Model),
-		Store:             oai.Bool(false), // stateless — we manage conversation state
-		ParallelToolCalls: oai.Bool(false), // sequential tool calls — the agent loop expects one round at a time
+		Store:             oai.Bool(false),           // stateless — we manage conversation state
+		ParallelToolCalls: oai.Bool(o.parallelTools), // sequential by default; a source opts in where parallel calls are established
 	}
 	if maxTok > 0 {
 		// 0 = uncapped: omit the field so the provider allows up to the model's own max
@@ -580,7 +615,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 	reasoningItems := map[string]*strings.Builder{}
 	var reasoningOrder []string
 	reasoningEncrypted := map[string]string{}
-	var inTok, outTok, cacheRead, reasoningTok int
+	var u usageTally
 	// searchCount: completed web_search_call output items — the native web_search
 	// built-in's per-request fee counter. Counts for grok too (the embedded
 	// adapter serves xAI's Responses-compatible Agent Tools, which bill the same
@@ -590,7 +625,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 	var stopReason string
 	notifyUsage := func() {
 		if h.Usage != nil {
-			h.Usage(inTok, outTok)
+			h.Usage(u.in, u.out)
 		}
 	}
 
@@ -681,11 +716,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 
 		case "response.completed":
 			// Final usage from the completed response.
-			u := evt.Response.Usage
-			inTok = int(u.InputTokens)
-			outTok = int(u.OutputTokens)
-			cacheRead = int(u.InputTokensDetails.CachedTokens)
-			reasoningTok = int(u.OutputTokensDetails.ReasoningTokens)
+			u.set(evt.Response.Usage)
 			// Stop reason: infer from the output. The Responses API doesn't put a single
 			// stop_reason on the completed event; we derive it from the output items below.
 			notifyUsage()
@@ -695,11 +726,7 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			// this INSTEAD of response.completed, so without handling it usage stayed 0
 			// (metered free) and the stop reason inferred as end_turn — the CLI's
 			// truncation/continue handling never fired. Read usage here and mark it.
-			u := evt.Response.Usage
-			inTok = int(u.InputTokens)
-			outTok = int(u.OutputTokens)
-			cacheRead = int(u.InputTokensDetails.CachedTokens)
-			reasoningTok = int(u.OutputTokensDetails.ReasoningTokens)
+			u.set(evt.Response.Usage)
 			stopReason = "max_tokens"
 			notifyUsage()
 
@@ -718,23 +745,14 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 			// response.failed carries the response object, usage included: the
 			// tokens the failed turn consumed are billed, so read them (they
 			// were metered as 0 before).
-			if u := evt.Response.Usage; u.InputTokens > 0 || u.OutputTokens > 0 {
-				inTok = int(u.InputTokens)
-				outTok = int(u.OutputTokens)
-				cacheRead = int(u.InputTokensDetails.CachedTokens)
-				reasoningTok = int(u.OutputTokensDetails.ReasoningTokens)
+			// The "error" event carries no response object (zero usage), so
+			// this only ever adopts a vendor-reported count.
+			if ru := evt.Response.Usage; ru.InputTokens > 0 || ru.OutputTokens > 0 {
+				u.set(ru)
 			}
 			// Preserve partial usage so a failed stream is still billed for the
 			// tokens consumed before the error (mirrors the Anthropic path).
-			partial := wire.Response{
-				InputTokens:     inTok - cacheRead,
-				CacheReadTokens: cacheRead,
-				OutputTokens:    outTok,
-				ReasoningTokens: reasoningTok,
-				SearchCount:     searchCount,
-				Model:           r.Model,
-				Backend:         o.backend,
-			}
+			partial := u.response(wire.Response{SearchCount: searchCount, Model: r.Model, Backend: o.backend})
 			if provcore.IsOverflowMessage(msg) {
 				return partial, emitted, &provcore.ContextOverflowError{Backend: o.backend, Message: msg}
 			}
@@ -754,15 +772,10 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 	}
 	if err := stream.Err(); err != nil {
 		// Preserve partial usage on stream-level errors too (same rationale as above).
-		partial := wire.Response{
-			InputTokens:     inTok - cacheRead,
-			CacheReadTokens: cacheRead,
-			OutputTokens:    outTok,
-			ReasoningTokens: reasoningTok,
-			SearchCount:     searchCount,
-			Model:           r.Model,
-			Backend:         o.backend,
-		}
+		// Usage arrives only on a terminal event (completed / incomplete /
+		// failed), so a stream cut before one reports none: the vendor never
+		// told us a count, and none is invented.
+		partial := u.response(wire.Response{SearchCount: searchCount, Model: r.Model, Backend: o.backend})
 		if ctx.Err() != nil {
 			return partial, emitted, ctx.Err()
 		}
@@ -833,17 +846,13 @@ func (o *OpenAI) streamOnce(ctx context.Context, params responses.ResponseNewPar
 		stopReason = "end_turn"
 	}
 
-	out := wire.Response{
-		StopReason:      stopReason,
-		Blocks:          blocks,
-		InputTokens:     inTok - cacheRead, // disjoint: uncached prompt only (matches the oaClient convention)
-		CacheReadTokens: cacheRead,
-		OutputTokens:    outTok,
-		ReasoningTokens: reasoningTok,
-		SearchCount:     searchCount,
-		Model:           r.Model,
-		Backend:         o.backend,
-	}
+	out := u.response(wire.Response{
+		StopReason:  stopReason,
+		Blocks:      blocks,
+		SearchCount: searchCount,
+		Model:       r.Model,
+		Backend:     o.backend,
+	})
 	if len(r.Tools) > 0 && hasCalls {
 		out.ToolOrigin = "structured_openai"
 	}
@@ -899,16 +908,45 @@ func (o *OpenAI) sideUsage(resp *responses.Response, model string) wire.Response
 			searches++
 		}
 	}
-	cached := int(resp.Usage.InputTokensDetails.CachedTokens)
-	return wire.Response{
-		Model:           model,
-		Backend:         o.backend,
-		InputTokens:     int(resp.Usage.InputTokens) - cached, // disjoint, as on the turn path
-		CacheReadTokens: cached,
-		OutputTokens:    int(resp.Usage.OutputTokens),
-		ReasoningTokens: int(resp.Usage.OutputTokensDetails.ReasoningTokens),
-		SearchCount:     searches,
+	var u usageTally
+	u.set(resp.Usage)
+	return u.response(wire.Response{Model: model, Backend: o.backend, SearchCount: searches})
+}
+
+// usageTally is one Responses usage report. The Responses API's input_tokens
+// is INCLUSIVE: input_tokens = cached_tokens + cache_write_tokens + uncached
+// remainder (OpenAI's prompt-caching docs; AWS's Bedrock OpenAI caching guide
+// states the same formula). reasoning_tokens is a subset of output_tokens.
+// Every report is cumulative for the whole response, so set REPLACES the
+// tally (a later terminal event never adds to an earlier one).
+type usageTally struct{ in, out, cacheRead, cacheWrite, reasoning int }
+
+func (t *usageTally) set(u responses.ResponseUsage) {
+	t.in = int(u.InputTokens)
+	t.out = int(u.OutputTokens)
+	t.cacheRead = int(u.InputTokensDetails.CachedTokens)
+	t.cacheWrite = int(u.InputTokensDetails.CacheWriteTokens)
+	t.reasoning = int(u.OutputTokensDetails.ReasoningTokens)
+}
+
+// response stamps the tally onto r in the wire's disjoint shape: InputTokens
+// is the uncached remainder only (cache reads and writes carved out, never
+// below zero), so RateCard.Cost bills each prompt token exactly once.
+// ReasoningTokens stays a subset of OutputTokens — never added to it.
+func (t usageTally) response(r wire.Response) wire.Response {
+	cr, cw := t.cacheRead, t.cacheWrite
+	if cr > t.in {
+		cr = t.in
 	}
+	if cw > t.in-cr {
+		cw = t.in - cr
+	}
+	r.InputTokens = t.in - cr - cw
+	r.CacheReadTokens = cr
+	r.CacheWriteTokens = cw
+	r.OutputTokens = t.out
+	r.ReasoningTokens = t.reasoning
+	return r
 }
 
 // WebFetch retrieves a URL using the web_search tool with the URL in the prompt (the

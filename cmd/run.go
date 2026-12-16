@@ -192,6 +192,11 @@ for local gateway development. Never store keys in .memcode.`,
 			if err := sess.SelectExecutionBinding(bm, strings.TrimSpace(os.Getenv(provider.EnvBindSource))); err != nil {
 				return fmt.Errorf("cannot run on the selected model %s (%s): %w", bm, os.Getenv(provider.EnvBindSource), err)
 			}
+			if b, ok := sess.ExecutionBinding(); ok {
+				if err := provider.VerifyChildBinding(b); err != nil {
+					return err
+				}
+			}
 			model = bm
 		}
 		sess.SetNoContext(noContext)

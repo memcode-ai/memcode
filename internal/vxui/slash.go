@@ -43,6 +43,7 @@ var slashCommands = []slashCmd{
 	{"/policy", "how you've customized memcode, and where each setting came from", false},
 
 	{"/apikeys", "bring your own provider API keys", false},
+	{"/bedrock", "connect and manage Amazon Bedrock: status, models, refresh, test, routing, pin, limit, disconnect", true},
 	{"/websites", "your AI-built websites (manage with `memcode websites` — pull, dev, publish, assets, …)", false},
 	{"/artifacts", "your published artifact pages", false},
 	{"/cost", "session spend", true},
@@ -93,7 +94,7 @@ var slashAliases = map[string]string{
 var adminSlash = map[string]bool{
 	"/help": true, "/login": true, "/logout": true, "/whoami": true, "/doctor": true,
 	"/status": true, "/mode": true, "/theme": true, "/personality": true,
-	"/effort": true, "/model": true, "/apikeys": true, "/cost": true, "/context": true,
+	"/effort": true, "/model": true, "/apikeys": true, "/bedrock": true, "/cost": true, "/context": true,
 	"/costp": true, "/costby": true, "/debug": true, "/compact": true,
 	"/clear": true, "/resume": true, "/fork": true, "/quit": true,
 }

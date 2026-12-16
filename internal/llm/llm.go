@@ -49,6 +49,9 @@ type Stat struct {
 	In, Out, CacheRead, CacheWrite int
 	Reasoning                      int // subset of Out — never add it to Out again
 	USD                            float64
+	// Unpriced counts calls whose serving source had no authoritative price:
+	// their tokens are in the totals, their dollars are NOT in USD.
+	Unpriced int
 }
 
 func (s *Stat) add(r wire.Response, usd float64) {
@@ -59,6 +62,9 @@ func (s *Stat) add(r wire.Response, usd float64) {
 	s.CacheRead += r.CacheReadTokens
 	s.CacheWrite += r.CacheWriteTokens
 	s.USD += usd
+	if r.Unpriced {
+		s.Unpriced++
+	}
 }
 
 // TotalInput returns the total input tokens seen by the model across all
@@ -98,7 +104,16 @@ type BackendStat struct {
 	// per-component USD (so /cost can PROVE where the money went — input vs
 	// cache-write vs cache-read vs output — instead of hand-waving).
 	InUSD, OutUSD, CacheReadUSD, CacheWriteUSD float64
+	// Unpriced: calls with no authoritative price (tokens counted, dollars not).
+	// LongCtxPartial: calls over LongContextNotice input tokens priced from a
+	// card whose long-context tier is unknown/unapplied — USD may be low.
+	Unpriced, LongCtxPartial int
 }
+
+// LongContextNotice is the prompt size above which a card with an unapplied
+// long-context tier is reported as a possible underestimate (the lowest
+// threshold providers publish for such tiers is 128K).
+const LongContextNotice = 128_000
 
 // TotalInput returns the total input tokens for this backend: uncached + cache reads + cache writes.
 func (b BackendStat) TotalInput() int {
@@ -145,7 +160,22 @@ func (l *Ledger) record(reqModel string, p Purpose, r wire.Response, latency tim
 	// underreport of real session burn). ModelPricing matches the gateway's bare
 	// sanitized ids ("glm-5p2") by family, so no vendor path is needed here.
 	pr := catalog.ModelPricing(model)
+	var cw1h int // 1h-TTL cache writes priced separately (only when the source gave a 1h rate)
+	var cw1hRate float64
 	usd := catalog.CostUSD(model, r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens)
+	switch {
+	case r.Unpriced:
+		// No authoritative price from the serving source: report tokens, never
+		// a catalog default dressed up as a bill.
+		pr, usd = catalog.Pricing{}, 0
+	case r.Rates != nil:
+		rc := *r.Rates
+		pr = catalog.Pricing{Input: rc.Input, Output: rc.Output, CacheRead: rc.CacheRead, CacheWrite: rc.CacheWrite}
+		usd = rc.Cost(r.InputTokens, r.OutputTokens, r.CacheReadTokens, r.CacheWriteTokens, r.CacheWrite1hTokens)
+		if rc.CacheWrite1h > 0 {
+			cw1h, cw1hRate = min(r.CacheWrite1hTokens, r.CacheWriteTokens), rc.CacheWrite1h
+		}
+	}
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -164,8 +194,15 @@ func (l *Ledger) record(reqModel string, p Purpose, r wire.Response, latency tim
 	b.InUSD += float64(r.InputTokens) * pr.Input / 1e6
 	b.OutUSD += float64(r.OutputTokens) * pr.Output / 1e6
 	b.CacheReadUSD += float64(r.CacheReadTokens) * pr.CacheRead / 1e6
-	b.CacheWriteUSD += float64(r.CacheWriteTokens) * pr.CacheWrite / 1e6
+	b.CacheWriteUSD += float64(r.CacheWriteTokens-cw1h) * pr.CacheWrite / 1e6
+	b.CacheWriteUSD += float64(cw1h) * cw1hRate / 1e6
 	b.USD += usd
+	if r.Unpriced {
+		b.Unpriced++
+	}
+	if r.Rates != nil && r.Rates.LongContextUnpriced && r.InputTokens+r.CacheReadTokens+r.CacheWriteTokens > LongContextNotice {
+		b.LongCtxPartial++
+	}
 	b.LatencyMS += latency.Milliseconds()
 	if r.FallbackReason != "" {
 		if b.Reasons == nil {
@@ -602,12 +639,24 @@ func fitEndpointLimits(req *wire.Request, l provider.Limits) error {
 // stronger model via agent{tier:"strong"}. There is no cheap lane to warn and
 // no strong tier to hand off to: the session runs on the model the user picked.
 
-// meter records one ATTEMPT's usage. Success always meters; a FAILED attempt
-// still meters when the response carries usage — the native adapters return
-// the partial usage the vendor already billed alongside the error (a cancelled
-// or mid-stream-cut turn still costs those tokens), and dropping it hid the
-// expensive-failure case from /cost and the bill. Every attempt — retried ones
-// included — is metered exactly once and yields one usage record.
+// meter records one ATTEMPT's usage. The policy, in full:
+//
+//   - Success always meters.
+//   - A FAILED attempt (error, mid-stream cut, cancellation) meters exactly
+//     when its response carries vendor-REPORTED usage (hasUsage). The native
+//     adapters return the usage the vendor already reported alongside the
+//     error — Anthropic's message_start/message_delta counts, a Responses
+//     response.failed/incomplete usage object, Converse's metadata event — so
+//     a cancelled or mid-stream-cut turn is billed for what it consumed.
+//     Adapters never estimate: an attempt the vendor reported nothing for
+//     carries zero usage and is not metered (a record with no tokens would
+//     be noise, and a guessed count would be a fabricated bill).
+//   - Every attempt is metered at most once. The Runner's same-model retries
+//     (runWithRecovery) meter each attempt's own response; a transport's
+//     inner retries (provcore.StreamWithRetry) fold the usage reported by
+//     the attempts they discarded into the response they finally return, so
+//     those tokens reach this meter once, inside that response, and never as
+//     a separate record.
 func (r *Runner) meter(m attemptMeta, resp wire.Response, err error) {
 	var usd float64
 	if err == nil || hasUsage(resp) {
@@ -620,10 +669,11 @@ func (r *Runner) meter(m attemptMeta, resp wire.Response, err error) {
 	}
 }
 
-// hasUsage reports whether a response carries any billed tokens.
+// hasUsage reports whether a response carries any vendor-reported billed
+// usage: tokens, or native web searches (each a per-request fee).
 func hasUsage(resp wire.Response) bool {
 	return resp.InputTokens > 0 || resp.OutputTokens > 0 ||
-		resp.CacheReadTokens > 0 || resp.CacheWriteTokens > 0
+		resp.CacheReadTokens > 0 || resp.CacheWriteTokens > 0 || resp.SearchCount > 0
 }
 
 // Complete runs a non-streamed call — selection, same-model recovery, and

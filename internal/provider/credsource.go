@@ -23,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/subscription/claudesub"
 	"github.com/memcode-ai/memcode/internal/subscription/codex"
 	"github.com/memcode-ai/memcode/internal/subscription/copilot"
@@ -76,6 +77,13 @@ func ServingLabel(name string) string {
 		return "github"
 	case "grok-sub":
 		return "grok"
+	}
+	if bedrock.IsSource(name) {
+		label := "bedrock (" + bedrock.ConnectionName(name)
+		if note := bedrockIdentityNote(name); note != "" {
+			label += " · " + note // a standing caution, never a prompt
+		}
+		return label + ")"
 	}
 	return name
 }

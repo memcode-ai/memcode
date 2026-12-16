@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,5 +143,19 @@ func TestInferenceDiagnosticsAreOptInAndSecretFree(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "secret-token") || strings.Contains(strings.ToLower(string(raw)), "authorization") {
 		t.Fatal("diagnostics leaked a credential header")
+	}
+}
+
+func TestRequestModelBedrockPath(t *testing.T) {
+	for path, want := range map[string]string{
+		"/model/global.anthropic.claude-opus-5-5/invoke-with-response-stream":                              "global.anthropic.claude-opus-5-5",
+		"/model/amazon.nova-pro-v1:0/converse-stream":                                                      "amazon.nova-pro-v1:0",
+		"/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Aapplication-inference-profile%2Fabc/converse-stream": "arn:aws:bedrock:us-east-1:1:application-inference-profile/abc",
+	} {
+		u, _ := url.Parse("https://bedrock-runtime.us-east-1.amazonaws.com" + path)
+		got, err := requestModel(&http.Request{URL: u, Header: http.Header{}})
+		if err != nil || got != want {
+			t.Errorf("%s: got %q, %v; want %q", path, got, err, want)
+		}
 	}
 }

@@ -48,9 +48,15 @@ func (s *Session) OperationBinding(model, source, scope string) (wire.ExecutionB
 		b   wire.ExecutionBinding
 		err error
 	)
-	if source == "" {
+	scoped, isScoped := s.prov.(provider.ScopedBinder)
+	switch {
+	case isScoped && source == "":
+		b, err = scoped.DefaultScopedExecutionBinding(model, scope)
+	case isScoped:
+		b, err = scoped.NewScopedExecutionBinding(model, source, scope)
+	case source == "":
 		b, err = binder.DefaultExecutionBinding(model)
-	} else {
+	default:
 		b, err = binder.NewExecutionBinding(model, source)
 	}
 	if err != nil {
@@ -151,5 +157,5 @@ func (s *Session) ChildBindingEnv() ([]string, error) {
 	if !ok {
 		return nil, nil // a provider without bindings (test fakes)
 	}
-	return provider.BindingEnv(b.Model, b.Source), nil
+	return provider.BindingEnvFor(b), nil
 }

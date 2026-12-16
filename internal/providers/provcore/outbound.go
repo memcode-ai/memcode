@@ -116,6 +116,19 @@ func checkOutbound(req *http.Request, o Outbound) (string, error) {
 // "model" (OpenAI, Anthropic, compat), or the /models/{model}: path segment
 // (Gemini). The body is restored for the real send.
 func requestModel(req *http.Request) (string, error) {
+	// Amazon Bedrock runtime: /model/{modelId}/invoke[-with-response-stream] and
+	// /model/{modelId}/converse[-stream], the id path-escaped (an ARN carries
+	// ':' and '/'). Checked on the escaped path so an escaped '/' stays inside
+	// the segment.
+	if ep := req.URL.EscapedPath(); strings.HasPrefix(ep, "/model/") {
+		seg := strings.TrimPrefix(ep, "/model/")
+		if j := strings.Index(seg, "/"); j >= 0 {
+			seg = seg[:j]
+		}
+		if id, err := url.PathUnescape(seg); err == nil && id != "" {
+			return id, nil
+		}
+	}
 	if i := strings.Index(req.URL.Path, "/models/"); i >= 0 {
 		rest := req.URL.Path[i+len("/models/"):]
 		if j := strings.IndexAny(rest, ":/"); j >= 0 {

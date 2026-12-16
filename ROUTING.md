@@ -52,8 +52,9 @@ There are no worker-model or fallback-model policies (`agent.delegated`,
 ## Sources and execution bindings
 
 A **source** is one authenticated provider connection: the memcode gateway, a configured
-endpoint, or an attached subscription/key (`claude-sub`, `codex`, `copilot`,
-`grok-sub`, `ownkey:<vendor>`). Credentials live inside the source.
+endpoint, an attached subscription/key (`claude-sub`, `codex`, `copilot`,
+`grok-sub`, `ownkey:<vendor>`), or an Amazon Bedrock connection (`bedrock:<name>`).
+Credentials live inside the source.
 
 An **execution binding** (`wire.ExecutionBinding`) associates one explicitly selected
 model with one source, and every inference call carries one. The session has its own;
@@ -66,7 +67,7 @@ one operation and that never touches the session's.
 | `model`, `wire_model` | The selected label and the exact id sent on the wire |
 | `source` | `gateway`, `endpoint`, or an attached subscription/key |
 | `credential` | Which credential the source holds: `source:<name>` for a refreshing subscription token, else a one-way key fingerprint. Never credential material |
-| `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`) |
+| `account` | Only where the provider exposes one (Codex `ChatGPT-Account-Id`; Bedrock: the AWS account from STS) |
 | `destination`, `capabilities` | The source's base URL, and the model's window/vision/PDF snapshot |
 | `billing` | Gateway only: who pays — `byok_only` (your key for that vendor) or `credits`; sent as `memcode_billing` with `memcode_binding`, enforced by the gateway |
 | `scope` | `""` for the session, or the operation it authorizes |
@@ -79,7 +80,9 @@ one operation and that never touches the session's.
   `/advisor [model [source]] [question]` — naming a source is the advanced override.
 - **Subscriptions first.** A model selected without a source binds to its preferred
   serving source: an attached subscription for that vendor (`claude-sub`, `codex`,
-  `grok-sub`, then `copilot`), then an exported own key, then the gateway or endpoint.
+  `grok-sub`, then `copilot`), then a Bedrock connection that discovered the model, then
+  an exported own key, then the gateway or endpoint. Bare `bedrock` names the only
+  connection; with several it is ambiguous and refused.
   With Claude or Codex attached, their models run on the subscription.
 - **Persistence.** The session binding is saved as `execution_binding` in the workspace
   config and restored on the next start only if the source still matches; otherwise every
@@ -133,6 +136,56 @@ one operation and that never touches the session's.
 - **Usage limits suspend, then resume on the same binding.** See
   [Usage limits and suspension](#usage-limits-and-suspension). Nothing reissues a
   limited call on other credentials, models or payers.
+
+## Amazon Bedrock sources
+
+Bedrock is a source, not a model family: a model reachable through Anthropic and
+Bedrock is one catalog entry with two sources. Each connection (`internal/bedrock`:
+profile, region, routing, pins; saved in `~/.memcode/bedrock/connections.json`, or
+process-only via `MEMCODE_USE_BEDROCK=1` + `AWS_PROFILE`/`AWS_REGION`) discovers its
+account's models (foundation models, system/application inference profiles,
+bedrock-mantle) and registers the ones the shipped catalog lacks as dynamic models.
+Mapping to the catalog is exact (`<vendor>.<catalog id>` or the entry's `bedrock`
+list); versions and variants are never merged.
+
+- **Binding.** `account` = STS account, `credential` = `aws:<account>:<principal>`
+  (the role or user, assumed-role session names dropped, so renewed temporary
+  credentials keep it; a bearer key is a fingerprint), `destination` = the endpoint
+  base, `wire_model` = the exact invocation id (`global.anthropic.claude-opus-5-5`, an
+  application-profile ARN, …). `guardBedrock` re-resolves the connection before every
+  dispatch and refuses if any of these moved — including a profile that now signs in as
+  another account or principal. A rotated access key for the same principal is verified
+  once with STS and accepted (`Session.verifyKey`); the signing credentials are pinned to
+  that principal for every adapter.
+- **Children.** `provider.BindingEnvFor` hands detached children (delegates, background
+  jobs, dispatch) the whole binding as `MEMCODE_BIND_*` pins (model, source, account,
+  opaque credential reference, wire model, destination — no secrets); the child's own
+  binding must match all of them (`VerifyChildBinding`) and a Bedrock child without the
+  pins refuses to start.
+- **Bearer keys.** `AWS_BEARER_TOKEN_BEDROCK` is honored only by a connection with
+  `auth: bearer` (`/bedrock` → Bedrock API key, `bedrock connect --api-key`, or
+  `MEMCODE_USE_BEDROCK=1` with no `AWS_PROFILE`/`AWS_ACCESS_KEY_ID`). Every adapter signs
+  through the session's own transport, so an ambient key cannot take over a SigV4
+  connection. The identity of a bearer connection is reported as unverified.
+- **Caches are untrusted.** `internal/bedrock/cachesec.go`: regular 0600 files, size
+  capped, HMAC under a per-install key, schema-validated (account, region, ids, ARNs,
+  endpoint enum). Nothing read from a cache selects a host or a payer; signing hosts
+  are built only from a validated region and allow-listed in the signing transport.
+- **Target choice.** `bedrock.Choose`: a pin (`/bedrock pin`) wins; otherwise the
+  routing (`global` → geo → in-region; `geo`, `in-region`, `application` are
+  restrictions, never widened) is the outer loop and route fidelity (from
+  `internal/bedrock/capabilities.json`: Messages for Claude, then Responses, then
+  Converse, then chat) the inner. Failures never change the target.
+- **Access before dispatch.** Discovery is not access. Binding runs the free metadata
+  check (agreement, authorization, entitlement, region availability, applied quota)
+  and refuses agreement-required / restricted / zero-quota models with their remedy;
+  a model whose tool support is unknown is refused for agent use until
+  `/bedrock test` (one ≤256-token request) verifies it. No automatic probes.
+- **Hosted tools.** Provider-hosted web search is stripped from Bedrock requests;
+  web search on a Bedrock binding refuses rather than bypassing permissions.
+- **Pricing.** Rates come from the AWS Price List per region (global vs geo, 1h cache
+  writes) and ride on the response (`wire.Response.Rates`); with no list price the
+  call is recorded `Unpriced` ($0, tokens kept). Estimates, not the AWS bill.
 
 ## Capability gaps refuse, they do not substitute
 

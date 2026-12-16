@@ -147,6 +147,12 @@ MEMCODE_ENDPOINT_CONTEXT_WINDOW=32768 MEMCODE_ENDPOINT_MAX_OUTPUT=8192 memcode
 
 For a saved endpoint, set `context_window` and `max_output_tokens` on its entry in `config.json`, or per model under `model_limits`.
 
+Run on your own AWS account through Amazon Bedrock: Claude, OpenAI, Nova, Llama, Mistral and every other model your account can reach. Memcode discovers them and lists them in `/model` (see [Amazon Bedrock](https://memcode.ai/docs/code/connect-bedrock)):
+
+```bash
+MEMCODE_USE_BEDROCK=1 AWS_PROFILE=my-profile AWS_REGION=us-east-1 memcode   # then /bedrock to save it
+```
+
 With a memcode account you get one balance across every vendor, a key vault for BYOK, and hosted web search:
 
 ```bash

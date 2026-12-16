@@ -35,6 +35,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/secrets"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/assemble"
+	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/browser"
 	"github.com/memcode-ai/memcode/internal/checkpoint"
 	"github.com/memcode-ai/memcode/internal/events"
@@ -75,6 +76,8 @@ const (
 
 // Session runs one agent task against a project.
 type Session struct {
+	selGen atomic.Int64 // bumped by every explicit model selection (SetPin)
+
 	store   store.Store
 	runner  *llm.Runner            // metered model gateway (this session's own Fork; shares the central Ledger)
 	prov    provider.ModelProvider // raw provider, ONLY for capability checks (WebSearcher/WebFetcher/doctor)
@@ -1899,4 +1902,23 @@ func resolveReadPath(root, p string) string {
 		rootAbs = root
 	}
 	return filepath.Clean(filepath.Join(rootAbs, p))
+}
+
+// AttachBedrock attaches a Bedrock connection to the running provider
+// (/bedrock connect). false when the provider cannot attach sources.
+func (s *Session) AttachBedrock(m *bedrock.Manager) bool {
+	a, ok := s.prov.(provider.BedrockAttacher)
+	if ok {
+		a.AttachBedrock(m)
+		s.InvalidateModels()
+	}
+	return ok
+}
+
+// DetachBedrock removes a Bedrock connection from the running provider.
+func (s *Session) DetachBedrock(source string) {
+	if a, ok := s.prov.(provider.BedrockAttacher); ok {
+		a.DetachBedrock(source)
+		s.InvalidateModels()
+	}
 }

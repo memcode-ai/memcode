@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/cloudclient"
 	"github.com/memcode-ai/memcode/internal/doctrine"
 	compat "github.com/memcode-ai/memcode/internal/providers/compat"
@@ -64,9 +65,10 @@ type turnTransport interface {
 type conn struct {
 	turn turnTransport
 	side *cloudclient.Client
-	ep   *Endpoint // non-nil = arbitrary-endpoint mode (no memcode backend)
-	url  string    // gateway base (hosted mode): the binding destination
-	cred string    // gateway credential identity (fingerprint, never the token)
+	ep   *Endpoint        // non-nil = arbitrary-endpoint mode (no memcode backend)
+	url  string           // gateway base (hosted mode): the binding destination
+	cred string           // gateway credential identity (fingerprint, never the token)
+	br   *bedrock.Manager // set for a Bedrock connection: identity is per bound model
 }
 
 // dial builds the gateway connection for one (url, token) pair: the memcode

@@ -320,6 +320,7 @@ func (s *Session) SetModel(model string) { s.model = model }
 // execution binding (the next request binds it once, to the source its
 // credentials serve it on); re-choosing the bound model keeps the binding.
 func (s *Session) SetPin(label string, window int) {
+	s.selGen.Add(1)
 	if s.runner != nil {
 		if b, ok := s.runner.ExecutionBinding(); ok && label == b.Model && window <= 0 {
 			window = b.Capabilities.ContextWindow
@@ -405,6 +406,34 @@ func (s *Session) RestoreExecutionBinding(saved wire.ExecutionBinding) (err erro
 	}
 	s.SetPin(saved.Model, saved.Capabilities.ContextWindow)
 	return nil
+}
+
+// RestoreExecutionBindingLater restores saved once ready returns (a source
+// still loading its model catalog in the background, e.g. a Bedrock
+// connection with no cache yet), without holding up start-up. Until then
+// every inference call is refused with a "still loading" reason — never run
+// on anything else — and the restore itself is fully validated as usual.
+// onDone reports the outcome (nil = restored).
+func (s *Session) RestoreExecutionBindingLater(ctx context.Context, saved wire.ExecutionBinding, ready func(context.Context) error, onDone func(error)) {
+	if s.runner != nil {
+		s.runner.RefuseUntilSelected(fmt.Errorf("%s is still loading its model catalog; your saved selection (%s) is restored automatically when it finishes", saved.Source, saved.Model))
+	}
+	gen := s.selGen.Load()
+	go func() {
+		err := ready(ctx)
+		if err == nil && s.selGen.Load() != gen {
+			// The user chose a model while the catalog loaded: their newer
+			// choice stands; never flip back to the saved source (and payer).
+			err = fmt.Errorf("a newer model selection was made; the saved %s selection was not restored", saved.Source)
+		} else if err == nil {
+			err = s.RestoreExecutionBinding(saved)
+		} else if s.runner != nil && s.selGen.Load() == gen {
+			s.runner.RefuseUntilSelected(fmt.Errorf("saved model/source selection (%s on %s) is unavailable: %w", saved.Model, saved.Source, err))
+		}
+		if onDone != nil {
+			onDone(err)
+		}
+	}()
 }
 
 // Pin returns the pinned model label ("" = Automatic).

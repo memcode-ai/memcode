@@ -5,12 +5,16 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/wire"
 )
@@ -144,6 +148,9 @@ func baseTarget(c *conn, model, sourceName string) (target, error) {
 
 // sourceTarget resolves an attached credential source.
 func sourceTarget(cs credSource, model string) (target, error) {
+	if cs.br != nil {
+		return bedrockTarget(cs, model)
+	}
 	m, ok := catalog.LookupModel(model)
 	if !ok || m.Vendor != cs.vendor {
 		return target{}, fmt.Errorf("model %q is not served by credential source %q", model, cs.name())
@@ -176,6 +183,7 @@ func (l *Lazy) resolveTarget(model, sourceName string) (target, error) {
 	if sourceName == SourceGateway || sourceName == SourceEndpoint {
 		return baseTarget(l.c.Load(), model, sourceName)
 	}
+	sourceName = l.canonicalSourceName(sourceName)
 	for _, cs := range l.sourceSet() {
 		if cs.name() == sourceName {
 			if cs.c == nil {
@@ -206,7 +214,7 @@ func subscriptionRank(name string) int {
 // binds to, and the one the model list shows; the rest stay selectable by name
 // with /model <model> <source>.
 func (l *Lazy) ServingSources(model string) []string {
-	var subs, keys, base []string
+	var subs, brs, keys, base []string
 	if c := l.c.Load(); c != nil {
 		if c.ep != nil {
 			base = append(base, SourceEndpoint)
@@ -216,6 +224,12 @@ func (l *Lazy) ServingSources(model string) []string {
 	}
 	vendor := catalog.ModelVendor(model)
 	for _, cs := range l.sourceSet() {
+		if cs.br != nil {
+			if cs.br.Serves(model) {
+				brs = append(brs, cs.name())
+			}
+			continue
+		}
 		if vendor == "" || cs.vendor != vendor {
 			continue
 		}
@@ -226,12 +240,42 @@ func (l *Lazy) ServingSources(model string) []string {
 		}
 	}
 	sort.SliceStable(subs, func(i, j int) bool { return subscriptionRank(subs[i]) < subscriptionRank(subs[j]) })
-	return append(append(subs, keys...), base...)
+	// Explicitly connected Bedrock accounts rank after subscriptions and
+	// before ambient exported keys: /bedrock or MEMCODE_USE_BEDROCK=1 is an
+	// explicit choice, an exported key is ambient. Every source stays
+	// selectable by name; this order only decides an UNNAMED selection.
+	sort.Strings(brs)
+	return append(append(append(subs, brs...), keys...), base...)
+}
+
+// canonicalSourceName resolves the bare "bedrock" shorthand to the single
+// attached Bedrock connection (ambiguous with several: left as is, so the
+// lookup fails and names the choices).
+func (l *Lazy) canonicalSourceName(name string) string {
+	if name != "bedrock" {
+		return name
+	}
+	only := ""
+	for _, cs := range l.sourceSet() {
+		if cs.br != nil {
+			if only != "" {
+				return name
+			}
+			only = cs.name()
+		}
+	}
+	if only == "" {
+		return name
+	}
+	return only
 }
 
 // defaultSource is the source for a model selected WITHOUT naming one: the
 // preferred serving source (ServingSources[0]).
 func (l *Lazy) defaultSource(model string) (string, error) {
+	if err := bedrockRequiredGate(); err != nil {
+		return "", err
+	}
 	c := l.ServingSources(model)
 	if len(c) == 0 {
 		if !l.Connected() {
@@ -260,6 +304,19 @@ func newBinding(t target, model string) (wire.ExecutionBinding, error) {
 // NewExecutionBinding creates a snapshot for an explicitly named source. The
 // caller owns the lifecycle: attaching credentials does not replace a binding.
 func (l *Lazy) NewExecutionBinding(model, sourceName string) (wire.ExecutionBinding, error) {
+	return l.NewScopedExecutionBinding(model, sourceName, "")
+}
+
+// ScopedBinder creates bindings for one operation scope ("" = the session).
+// The scope decides what the binding must support: an advisor question
+// carries no tools, everything else does.
+type ScopedBinder interface {
+	NewScopedExecutionBinding(model, source, scope string) (wire.ExecutionBinding, error)
+	DefaultScopedExecutionBinding(model, scope string) (wire.ExecutionBinding, error)
+}
+
+// NewScopedExecutionBinding is NewExecutionBinding for an operation scope.
+func (l *Lazy) NewScopedExecutionBinding(model, sourceName, scope string) (wire.ExecutionBinding, error) {
 	model, sourceName = strings.TrimSpace(model), strings.TrimSpace(sourceName)
 	if model == "" || sourceName == "" {
 		return wire.ExecutionBinding{}, fmt.Errorf("select both a model and a credential source")
@@ -268,12 +325,29 @@ func (l *Lazy) NewExecutionBinding(model, sourceName string) (wire.ExecutionBind
 	if err != nil {
 		return wire.ExecutionBinding{}, err
 	}
-	return newBinding(t, model)
+	if t.cs != nil && t.cs.br != nil {
+		if err := bedrockScopeCheck(*t.cs, model, scope); err != nil {
+			return wire.ExecutionBinding{}, err
+		}
+		if err := bedrockPreflight(*t.cs, model); err != nil {
+			return wire.ExecutionBinding{}, err
+		}
+	}
+	b, err := newBinding(t, model)
+	if err == nil && scope != "" {
+		b.Scope = scope
+	}
+	return b, err
 }
 
 // DefaultExecutionBinding binds model to its preferred serving source
 // (defaultSource).
 func (l *Lazy) DefaultExecutionBinding(model string) (wire.ExecutionBinding, error) {
+	return l.DefaultScopedExecutionBinding(model, "")
+}
+
+// DefaultScopedExecutionBinding is DefaultExecutionBinding for an operation scope.
+func (l *Lazy) DefaultScopedExecutionBinding(model, scope string) (wire.ExecutionBinding, error) {
 	model = strings.TrimSpace(model)
 	if model == "" {
 		if c := l.c.Load(); c != nil && c.ep != nil {
@@ -287,7 +361,7 @@ func (l *Lazy) DefaultExecutionBinding(model string) (wire.ExecutionBinding, err
 	if err != nil {
 		return wire.ExecutionBinding{}, err
 	}
-	return l.NewExecutionBinding(model, sourceName)
+	return l.NewScopedExecutionBinding(model, sourceName, scope)
 }
 
 // checkBound verifies a request against its binding and the source's CURRENT
@@ -314,14 +388,79 @@ func (l *Lazy) routeBound(r wire.Request) (wire.Request, *conn, *credSource, err
 	}
 	t, err := l.resolveTarget(b.Model, b.Source)
 	if err != nil {
-		return r, nil, nil, fmt.Errorf("bound credential source unavailable: %w", err)
+		return r, nil, nil, &ErrBindingRefused{Err: fmt.Errorf("bound credential source unavailable: %w", err)}
 	}
 	rr, err := checkBound(r, t)
 	if err != nil {
-		return r, nil, nil, err
+		return r, nil, nil, &ErrBindingRefused{Err: err}
 	}
 	return rr, t.c, t.cs, nil
 }
+
+// ErrBedrockRequired: Bedrock was explicitly requested for this process
+// (MEMCODE_USE_BEDROCK=1) but it cannot authenticate. A default selection then
+// refuses rather than pick another provider or payer. Choosing a source
+// explicitly (/model <model> <source>) is still allowed.
+type ErrBedrockRequired struct{ Err error }
+
+func (e *ErrBedrockRequired) Error() string {
+	return "MEMCODE_USE_BEDROCK=1 asks for Amazon Bedrock, but it is not usable (" + e.Err.Error() +
+		"); refusing to run on another provider. Fix the sign-in (/bedrock status), unset MEMCODE_USE_BEDROCK, or choose a source explicitly with /model <model> <source>"
+}
+func (e *ErrBedrockRequired) Unwrap() error { return e.Err }
+func (e *ErrBedrockRequired) NoRetry() bool { return true }
+
+// bedrockRequiredGate enforces the explicit-request policy: with
+// MEMCODE_USE_BEDROCK=1, an unbound selection waits briefly for the
+// environment connection to sign in and fails closed if it cannot. A Bedrock
+// connection that is merely configured (saved) takes no part: it is one
+// ordinary source in the normal subscription-first order.
+func bedrockRequiredGate() error {
+	if !bedrock.EnvRequested() {
+		return nil
+	}
+	bedrockManagers.Lock()
+	var envs []*bedrock.Manager
+	for _, m := range bedrockManagers.m {
+		if m.Conn().FromEnv {
+			envs = append(envs, m)
+		}
+	}
+	bedrockManagers.Unlock()
+	for _, m := range envs {
+		ctx, cancel := context.WithTimeout(context.Background(), bedrockRequiredWait)
+		_ = m.WaitUsable(ctx)
+		cancel()
+		if m.Usable() {
+			continue
+		}
+		err := m.LastError()
+		if err == nil {
+			err = m.Status().Err
+		}
+		if err == nil {
+			err = errors.New("still signing in")
+		}
+		return &ErrBedrockRequired{Err: err}
+	}
+	return nil
+}
+
+// bedrockRequiredWait bounds how long an unbound selection waits for the
+// explicitly requested connection to finish signing in.
+var bedrockRequiredWait = 15 * time.Second
+
+// ErrBindingRefused is a request refused because it no longer matches its
+// execution binding (source detached, account/credential/destination changed).
+// Only the user can fix it (/model), so it is never retried — a retry cannot
+// change the answer and would only stall the turn.
+type ErrBindingRefused struct{ Err error }
+
+func (e *ErrBindingRefused) Error() string { return e.Err.Error() }
+func (e *ErrBindingRefused) Unwrap() error { return e.Err }
+
+// NoRetry marks the error terminal for the runner's retry/fallback logic.
+func (e *ErrBindingRefused) NoRetry() bool { return true }
 
 // sourceName is the binding source name of a base connection.
 func (c *conn) sourceName() string {
@@ -366,6 +505,9 @@ func (c *conn) guard(r wire.Request) error {
 	b := r.Binding
 	if err := b.Validate(); err != nil {
 		return err
+	}
+	if c.br != nil {
+		return guardBedrock(c.br, r)
 	}
 	dest, cred, billing := c.url, c.cred, gatewayBilling(b.Model)
 	if c.ep != nil {
@@ -454,4 +596,43 @@ func (l *Lazy) boundSide(b wire.ExecutionBinding, capability string) (nativeWeb,
 // source, or refuses to start.
 func BindingEnv(model, source string) []string {
 	return []string{EnvBindModel + "=" + model, EnvBindSource + "=" + source}
+}
+
+// BindingEnvFor hands a child the parent's COMPLETE execution binding: besides
+// model and source, the account, the opaque credential reference, the wire
+// model (a Bedrock invocation id) and the destination. The child re-derives
+// its own binding and must match all of them (VerifyChildBinding).
+func BindingEnvFor(b wire.ExecutionBinding) []string {
+	return append(BindingEnv(b.Model, b.Source),
+		EnvBindAccount+"="+b.Account, EnvBindCredential+"="+b.Credential,
+		EnvBindWireModel+"="+b.WireModel, EnvBindDestination+"="+b.Destination)
+}
+
+// VerifyChildBinding checks the binding a child derived against the pins its
+// parent handed down. A Bedrock child MUST have all of them: it never
+// resolves its own account, credential, region, endpoint or invocation id,
+// and a mismatch (another account, a re-logged-in profile, a different
+// region or route) refuses to run rather than pay from somewhere else.
+func VerifyChildBinding(got wire.ExecutionBinding) error {
+	if strings.TrimSpace(os.Getenv(EnvBindModel)) == "" {
+		return nil
+	}
+	pins := []struct{ env, name, have string }{
+		{EnvBindAccount, "account", got.Account}, {EnvBindCredential, "credential", got.Credential},
+		{EnvBindWireModel, "wire model", got.WireModel}, {EnvBindDestination, "destination", got.Destination},
+	}
+	strict := bedrock.IsSource(got.Source)
+	for _, p := range pins {
+		want, ok := os.LookupEnv(p.env)
+		if !ok {
+			if strict {
+				return fmt.Errorf("the parent did not hand down its %s pin; refusing to bind a Bedrock source independently", p.name)
+			}
+			continue
+		}
+		if want != p.have {
+			return fmt.Errorf("the child's %s differs from the parent's execution binding; refusing to run on a different payer — select the model again", p.name)
+		}
+	}
+	return nil
 }

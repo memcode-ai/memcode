@@ -13,6 +13,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/authflow"
+	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/policy"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/theme"
@@ -77,6 +78,8 @@ func (s *appState) runSlash(line string) (quit bool) {
 		s.modelSlash(args)
 	case "/apikeys":
 		s.apikeysSlash()
+	case "/bedrock":
+		s.bedrockSlash(args)
 	case "/websites":
 		s.websitesSlash()
 	case "/artifacts":
@@ -288,7 +291,10 @@ func (s *appState) costDetail(byPurpose bool) string {
 	// not-a-charge), own-key turns are the user's own provider dollars.
 	onSub := onEndpoint && provider.SubscriptionEndpointName(ep.Name)
 	var billed, subUSD, keyUSD float64
+	var unpriced, longCtx int
 	for _, bs := range s.w.sess.SpendByBackend() {
+		unpriced += bs.Unpriced
+		longCtx += bs.LongCtxPartial
 		if _, kind, ok := provider.BackendSource(bs.Backend); ok {
 			if kind == "sub" {
 				subUSD += bs.USD
@@ -317,6 +323,12 @@ func (s *appState) costDetail(byPurpose bool) string {
 		fmt.Fprintf(&b, "  ~ cost     $%.2f", usd)
 	} else {
 		b.WriteString("  ~ cost     — (custom endpoint, model not in the rate catalog: token counts only)")
+	}
+	if longCtx > 0 {
+		fmt.Fprintf(&b, "\n  ⚠ may be incomplete: %d call(s) sent over %dK input tokens on a model whose long-context price tier is not applied here", longCtx, llmLongContextK)
+	}
+	if unpriced > 0 {
+		fmt.Fprintf(&b, "\n  ⚠ %d call(s) have no list price: their tokens are counted, their dollars are not", unpriced)
 	}
 	if byPurpose {
 		b.WriteString("\n\n  by purpose:\n")
@@ -757,3 +769,6 @@ func (s *appState) runAlwaysStep(step string) {
 		s.planAskAdvisor()
 	}
 }
+
+// llmLongContextK is the prompt size (thousands of tokens) above which /cost flags a possibly incomplete estimate.
+const llmLongContextK = llm.LongContextNotice / 1000

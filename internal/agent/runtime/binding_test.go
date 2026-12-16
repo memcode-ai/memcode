@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"errors"
 	"io"
 	"strings"
@@ -122,7 +123,65 @@ func TestChildBindingEnvIsTheSessionBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := strings.Join(env, " ")
-	if got != "MEMCODE_BIND_MODEL=sol MEMCODE_BIND_SOURCE=codex" {
+	if got != "MEMCODE_BIND_MODEL=sol MEMCODE_BIND_SOURCE=codex MEMCODE_BIND_ACCOUNT= MEMCODE_BIND_CREDENTIAL= MEMCODE_BIND_WIRE_MODEL=wire MEMCODE_BIND_DESTINATION=https://example.invalid" {
 		t.Fatalf("child env = %q", got)
+	}
+}
+
+func laterFixture(t *testing.T) (*Session, *llm.Runner, wire.ExecutionBinding) {
+	t.Helper()
+	b := wire.ExecutionBinding{ContextID: "saved-context", Model: "sol", Provider: "openai", Source: "bedrock:dev", Account: "111111111111", WireModel: "wire", Destination: "https://example.invalid"}
+	p := &bindingProvider{binding: b}
+	runner := llm.NewRunner(p)
+	return New(nil, runner, t.TempDir(), "sol", permissions.ModeAuto, io.Discard), runner, b
+}
+
+// The saved binding of a source that is still loading is restored when it
+// becomes ready; until then turns are refused (never run elsewhere).
+func TestRestoreLaterRestoresWhenReady(t *testing.T) {
+	s, runner, b := laterFixture(t)
+	ready, done := make(chan struct{}), make(chan error, 1)
+	s.RestoreExecutionBindingLater(t.Context(), b, func(context.Context) error { <-ready; return nil }, func(err error) { done <- err })
+	if _, err := runner.Complete(t.Context(), llm.MainLoop, wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}); err == nil {
+		t.Fatal("a turn ran while the saved source was still loading")
+	}
+	close(ready)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := s.ExecutionBinding(); !ok || got != b {
+		t.Fatalf("binding not restored: %+v", got)
+	}
+}
+
+// A model the user chose while the catalog was loading is never overwritten
+// by the late restore (which would silently switch the payer back).
+func TestRestoreLaterNeverOverridesNewerSelection(t *testing.T) {
+	s, _, b := laterFixture(t)
+	ready, done := make(chan struct{}), make(chan error, 1)
+	s.RestoreExecutionBindingLater(t.Context(), b, func(context.Context) error { <-ready; return nil }, func(err error) { done <- err })
+	s.SetPin("other-model", 0) // the user picked something else meanwhile
+	close(ready)
+	if err := <-done; err == nil {
+		t.Fatal("restore reported success over a newer selection")
+	}
+	if got, ok := s.ExecutionBinding(); ok && got == b {
+		t.Fatal("late restore replaced the user's newer selection")
+	}
+	if s.Pin() != "other-model" {
+		t.Fatalf("pin changed to %q", s.Pin())
+	}
+}
+
+// A source that never becomes ready leaves the session refusing turns.
+func TestRestoreLaterFailureRefuses(t *testing.T) {
+	s, runner, b := laterFixture(t)
+	done := make(chan error, 1)
+	s.RestoreExecutionBindingLater(t.Context(), b, func(context.Context) error { return errors.New("sign-in failed") }, func(err error) { done <- err })
+	if err := <-done; err == nil {
+		t.Fatal("expected failure")
+	}
+	if _, err := runner.Complete(t.Context(), llm.MainLoop, wire.Request{Messages: []wire.Message{{Role: "user", Blocks: []wire.Block{wire.TextBlock("hi")}}}}); err == nil {
+		t.Fatal("turn ran after the saved source failed to load")
 	}
 }

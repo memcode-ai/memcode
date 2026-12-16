@@ -33,6 +33,10 @@ type BackendSpend struct {
 	InUSD, OutUSD, CacheReadUSD, CacheWriteUSD float64
 	AvgLatencyMS                               int64
 	Reasons                                    map[string]int
+	// Unpriced calls (no list price) and calls over the long-context notice
+	// size on a card whose long-context tier is not applied: /cost marks the
+	// estimate as possibly incomplete.
+	Unpriced, LongCtxPartial int
 }
 
 // TotalInput returns total input tokens for this backend (In + CacheRead + CacheWrite).
@@ -98,7 +102,7 @@ func SpendByBackend(r Reader) []BackendSpend {
 		}
 		out = append(out, BackendSpend{
 			Backend: b, Calls: st.Calls, In: st.In, Out: st.Out,
-			CacheRead: st.CacheRead, CacheWrite: st.CacheWrite,
+			CacheRead: st.CacheRead, CacheWrite: st.CacheWrite, Unpriced: st.Unpriced, LongCtxPartial: st.LongCtxPartial,
 			USD:   st.USD,
 			InUSD: st.InUSD, OutUSD: st.OutUSD, CacheReadUSD: st.CacheReadUSD, CacheWriteUSD: st.CacheWriteUSD,
 			AvgLatencyMS: avg, Reasons: st.Reasons,

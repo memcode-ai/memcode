@@ -249,6 +249,19 @@ type Response struct {
 	// prompt-cache telemetry (tokens written to / read from the cache this call)
 	CacheWriteTokens int `json:"cache_write_tokens,omitempty"`
 	CacheReadTokens  int `json:"cache_read_tokens,omitempty"`
+	// CacheWrite1hTokens is the part of CacheWriteTokens written with the
+	// 1-hour TTL, when the vendor reports the split (Anthropic
+	// usage.cache_creation.ephemeral_1h_input_tokens). A SUBSET, never added
+	// again; it only selects the 1h write rate for that share.
+	CacheWrite1hTokens int `json:"cache_write_1h_tokens,omitempty"`
+
+	// Rates, when set, is the serving source's OWN rate card for this call
+	// (Amazon Bedrock prices per target from the AWS Price List: global vs
+	// geographic routing, cache TTLs). It supersedes the catalog card.
+	Rates *RateCard `json:"rates,omitempty"`
+	// Unpriced: the serving source has no authoritative price for this call.
+	// Cost is reported as unknown — tokens only — never a catalog default.
+	Unpriced bool `json:"unpriced,omitempty"`
 
 	// ReasoningTokens is the part of OutputTokens the model spent thinking,
 	// when the vendor reports it (OpenAI output_tokens_details.reasoning_tokens,
@@ -317,6 +330,33 @@ type Response struct {
 }
 
 // Text returns the concatenated text blocks of a response.
+// RateCard is USD per million tokens. CacheWrite1h = 0 falls back to CacheWrite.
+type RateCard struct {
+	Input        float64 `json:"input"`
+	Output       float64 `json:"output"`
+	CacheRead    float64 `json:"cache_read"`
+	CacheWrite   float64 `json:"cache_write"`
+	CacheWrite1h float64 `json:"cache_write_1h,omitempty"`
+	Source       string  `json:"source,omitempty"` // provenance, e.g. "aws-price-list 2026-12-16"
+	// LongContextUnpriced: the source lists a separate long-context tier for
+	// this model that the card does not apply, so a very large prompt can cost
+	// more than Cost reports.
+	LongContextUnpriced bool `json:"long_context_unpriced,omitempty"`
+}
+
+// Cost prices usage under the card. Token counts are cache-exclusive.
+func (c RateCard) Cost(in, out, cacheRead, cacheWrite, cacheWrite1h int) float64 {
+	w1h := c.CacheWrite1h
+	if w1h == 0 {
+		w1h = c.CacheWrite
+	}
+	if cacheWrite1h > cacheWrite {
+		cacheWrite1h = cacheWrite
+	}
+	return (float64(in)*c.Input + float64(out)*c.Output + float64(cacheRead)*c.CacheRead +
+		float64(cacheWrite-cacheWrite1h)*c.CacheWrite + float64(cacheWrite1h)*w1h) / 1e6
+}
+
 func (r Response) Text() string {
 	var out string
 	for _, bl := range r.Blocks {

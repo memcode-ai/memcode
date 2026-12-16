@@ -15,8 +15,10 @@ import (
 	"strings"
 
 	anthropicsdk "github.com/anthropics/anthropic-sdk-go"
+	"github.com/anthropics/anthropic-sdk-go/bedrock"
 	"github.com/anthropics/anthropic-sdk-go/option"
 	"github.com/anthropics/anthropic-sdk-go/packages/param"
+	"github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/memcode-ai/memcode/catalog"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
@@ -64,6 +66,34 @@ type Anthropic struct {
 	// may be replaced by a Claude Code re-auth. A 401 asks it for a replacement
 	// and retries once, so the session self-heals without a restart.
 	tokens TokenSource
+
+	// bedrock, when set, serves the Messages dialect through Amazon Bedrock
+	// (InvokeModel / InvokeModelWithResponseStream) with this AWS config:
+	// SigV4 or a Bedrock API key instead of x-api-key, the model id in the
+	// path, betas moved into the body. Provider-hosted server tools are never
+	// sent on this path.
+	bedrock *aws.Config
+	// catalogKey maps the wire model to the catalog id its facts live under
+	// (identity when nil).
+	catalogKey func(string) string
+}
+
+// SetBedrock switches the adapter to Amazon Bedrock with cfg, sending
+// requests through hc (the guarded, binding-checked client).
+func (a *Anthropic) SetBedrock(cfg aws.Config, hc *http.Client, catalogKey func(string) string) {
+	a.bedrock, a.catalogKey, a.oauth = &cfg, catalogKey, false
+	if hc != nil {
+		a.http = hc
+	}
+}
+
+func (a *Anthropic) catalogID(model string) string {
+	if a.catalogKey != nil {
+		if k := a.catalogKey(model); k != "" {
+			return k
+		}
+	}
+	return model
 }
 
 // TokenSource is a live credential provider (claudesub.TokenSource).
@@ -150,6 +180,13 @@ func (a *Anthropic) clientWithKey(key string, extraOpts ...option.RequestOption)
 		option.WithMaxRetries(0), // we run our own bounded retry loop
 		option.WithHTTPClient(a.http),
 	}
+	if a.bedrock != nil {
+		// Request options first so the Bedrock adaptation (URL/body rewrite,
+		// signing) runs closest to the wire and sees the final request.
+		opts = append(opts, extraOpts...)
+		opts = append(opts, bedrock.WithConfig(*a.bedrock))
+		return anthropicsdk.NewClient(opts...)
+	}
 	if a.oauth {
 		// Bearer auth (NOT x-api-key), the OAuth betas ADDED so the cache-TTL
 		// beta survives, and the Claude Code client identity.
@@ -191,6 +228,10 @@ type wireRequest struct {
 	// buildWire strips — wireToParams appends the server-side web_search_20250305 tool
 	// instead (a ToolUnionParam member, not a ToolDef, so it can't ride w.Tools).
 	NativeWebSearch bool `json:"-"`
+	// catalogModel is the catalog id model facts are looked up under. It
+	// differs from Model on Amazon Bedrock, where Model is the invocation id
+	// (an inference profile) of the same catalog model.
+	catalogModel string
 }
 
 // wireThinking is the Messages API `thinking` object. Current Opus/Sonnet use
@@ -296,7 +337,7 @@ func cacheParam(cc *wire.CacheControl) anthropicsdk.CacheControlEphemeralParam {
 //     history at the cache-write rate. It is never part of the saved history: the
 //     next request's prefix matches this one's up to the breakpoint.
 func buildWire(r wire.Request, maxTok int, stream bool, ccIdentity string) wireRequest {
-	w := wireRequest{Model: r.Model, MaxTokens: maxTok, Stream: stream}
+	w := wireRequest{Model: r.Model, MaxTokens: maxTok, Stream: stream, catalogModel: r.Model}
 	var sys []sysBlock
 	// OAuth/Claude-Code path: the identity is its OWN leading block, verbatim. The
 	// filter keys on system[0] being EXACTLY the identity string, so it must not be
@@ -485,7 +526,7 @@ func wireToParams(w wireRequest) anthropicsdk.MessageNewParams {
 		// Models that 400 on a forced choice (Fable 5.1, Opus 5.5) get auto plus a
 		// closing instruction instead; the caller's decoder is unchanged.
 		if w.ToolChoice != "" {
-			if catalog.RejectsForcedToolChoice(w.Model) {
+			if catalog.RejectsForcedToolChoice(w.catalogModel) {
 				p.ToolChoice = anthropicsdk.ToolChoiceUnionParam{OfAuto: &anthropicsdk.ToolChoiceAutoParam{}}
 				askForTool = w.ToolChoice
 			} else {
@@ -803,14 +844,15 @@ func (a *Anthropic) sideSystem(prompt string) []anthropicsdk.TextBlockParam {
 // not counted in web_search_requests.
 func anthropicSideUsage(msg *anthropicsdk.Message, model string) wire.Response {
 	return wire.Response{
-		Model:            model,
-		Backend:          "anthropic",
-		InputTokens:      int(msg.Usage.InputTokens),
-		OutputTokens:     int(msg.Usage.OutputTokens),
-		CacheReadTokens:  int(msg.Usage.CacheReadInputTokens),
-		CacheWriteTokens: int(msg.Usage.CacheCreationInputTokens),
-		ReasoningTokens:  int(msg.Usage.OutputTokensDetails.ThinkingTokens),
-		SearchCount:      int(msg.Usage.ServerToolUse.WebSearchRequests),
+		Model:              model,
+		Backend:            "anthropic",
+		InputTokens:        int(msg.Usage.InputTokens),
+		OutputTokens:       int(msg.Usage.OutputTokens),
+		CacheReadTokens:    int(msg.Usage.CacheReadInputTokens),
+		CacheWriteTokens:   int(msg.Usage.CacheCreationInputTokens),
+		CacheWrite1hTokens: min(int(msg.Usage.CacheCreation.Ephemeral1hInputTokens), int(msg.Usage.CacheCreationInputTokens)),
+		ReasoningTokens:    int(msg.Usage.OutputTokensDetails.ThinkingTokens),
+		SearchCount:        int(msg.Usage.ServerToolUse.WebSearchRequests),
 	}
 }
 
@@ -912,7 +954,7 @@ type blockAccum struct {
 // the reliability the escalation paths (self_heal, plan review) most need. A stream can't
 // resume mid-flight, so it only re-attempts when nothing was forwarded to h yet.
 func (a *Anthropic) Stream(ctx context.Context, r wire.Request, h wire.StreamHandler) (wire.Response, error) {
-	if a.apiKey == "" {
+	if a.apiKey == "" && a.bedrock == nil {
 		return wire.Response{}, fmt.Errorf("no Anthropic API key (set %s)", EnvAnthropicKey)
 	}
 	// Claude Code compatibility mode: shape the request (identity + mcp__ tool
@@ -941,7 +983,7 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		// own max output from the catalog (a value above the model max would 400).
 		// The 4096 floor only covers a model the catalog doesn't declare — routing
 		// serves cataloged models, so in practice the catalog value is used.
-		if maxTok = catalog.MaxOutputTokens(r.Model); maxTok == 0 {
+		if maxTok = catalog.MaxOutputTokens(a.catalogID(r.Model)); maxTok == 0 {
 			maxTok = 4096
 		}
 	}
@@ -950,9 +992,14 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 	if a.oauth {
 		ccIdentity = claudeCodeSystemPrefix
 	}
-	params := wireToParams(buildWire(r, maxTok, true, ccIdentity))
+	ck := a.catalogID(r.Model)
+	rc := r
+	rc.Model = ck // model facts (thinking shape, forced tool choice) by catalog id
+	w := buildWire(rc, maxTok, true, ccIdentity)
+	w.Model = r.Model // the wire carries the exact invocation id
+	params := wireToParams(w)
 	var extra []option.RequestOption
-	if catalog.DropsUnboundThinking(r.Model) {
+	if catalog.DropsUnboundThinking(ck) {
 		extra = append(extra, option.WithHeaderAdd("anthropic-beta", thinkingBindingBeta))
 	}
 	cl := a.clientWithKey(key, extra...)
@@ -964,15 +1011,12 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 
 	builders := map[int]*blockAccum{}
 	var order []int
-	var inTok, outTok, cacheWrite, cacheRead, thinkTok int
-	// searchCount: usage.server_tool_use.web_search_requests — the native
-	// web_search_20250305 tool's per-request fee counter (a serving turn with
-	// NativeWebSearch can run up to MaxUses searches, each billed upstream).
-	var searchCount int
+	// u is the message's usage as the vendor reported it (see streamUsage).
+	var u streamUsage
 	var stopReason string
 	notifyUsage := func() {
 		if h.Usage != nil {
-			h.Usage(inTok, outTok)
+			h.Usage(u.in, u.out)
 		}
 	}
 
@@ -980,11 +1024,7 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		watch.Touch()
 		switch evt := stream.Current().AsAny().(type) {
 		case anthropicsdk.MessageStartEvent:
-			inTok = int(evt.Message.Usage.InputTokens)
-			outTok = int(evt.Message.Usage.OutputTokens)
-			cacheWrite = int(evt.Message.Usage.CacheCreationInputTokens)
-			cacheRead = int(evt.Message.Usage.CacheReadInputTokens)
-			searchCount = int(evt.Message.Usage.ServerToolUse.WebSearchRequests)
+			u.start(evt.Message.Usage)
 			notifyUsage()
 
 		case anthropicsdk.ContentBlockStartEvent:
@@ -1056,28 +1096,7 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 			if evt.Delta.StopReason != "" {
 				stopReason = string(evt.Delta.StopReason)
 			}
-			outTok = int(evt.Usage.OutputTokens)
-			// message_delta usage is CUMULATIVE for the whole message. Input and
-			// cache counts were frozen at message_start, which under-reports a
-			// turn whose server tools (web search) add input mid-message; take
-			// the delta's value whenever it is larger (never lower a count).
-			if n := int(evt.Usage.InputTokens); n > inTok {
-				inTok = n
-			}
-			if n := int(evt.Usage.CacheCreationInputTokens); n > cacheWrite {
-				cacheWrite = n
-			}
-			if n := int(evt.Usage.CacheReadInputTokens); n > cacheRead {
-				cacheRead = n
-			}
-			if n := int(evt.Usage.OutputTokensDetails.ThinkingTokens); n > 0 {
-				thinkTok = n
-			}
-			// Cumulative count — searches run mid-turn, so the delta event's
-			// value supersedes message_start's (usually 0 there).
-			if n := int(evt.Usage.ServerToolUse.WebSearchRequests); n > searchCount {
-				searchCount = n
-			}
+			u.delta(evt.Usage)
 			notifyUsage()
 		}
 	}
@@ -1085,13 +1104,12 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 		// Return whatever the vendor already billed before the cut — a cancelled or failed
 		// stream still costs those tokens, and the Runner meters a response with usage even
 		// on error, so this keeps the expensive-failure case visible in /status and the bill.
-		partial := wire.Response{
-			InputTokens: inTok, OutputTokens: outTok,
-			CacheWriteTokens: cacheWrite, CacheReadTokens: cacheRead,
-			ReasoningTokens: thinkTok,
-			SearchCount:     searchCount,
-			Model:           r.Model, Backend: "anthropic",
-		}
+		// What that is: message_start's usage (input + cache counts, billed
+		// once the request was accepted) plus the latest cumulative
+		// message_delta, if one arrived before the cut. Output generated after
+		// the last reported delta was never counted by the vendor in-stream and
+		// is not estimated here.
+		partial := u.response(wire.Response{Model: r.Model, Backend: "anthropic"})
 		if ctx.Err() != nil {
 			return partial, emitted, ctx.Err()
 		}
@@ -1129,12 +1147,85 @@ func (a *Anthropic) streamOnce(ctx context.Context, key string, r wire.Request, 
 			blocks = append(blocks, wire.Block{Type: "redacted_thinking", Data: b.data})
 		}
 	}
-	return wire.Response{
+	return u.response(wire.Response{
 		StopReason: stopReason, Blocks: blocks,
-		InputTokens: inTok, OutputTokens: outTok,
-		CacheWriteTokens: cacheWrite, CacheReadTokens: cacheRead,
-		ReasoningTokens: thinkTok,
-		SearchCount:     searchCount,
-		Model:           r.Model, Backend: "anthropic",
-	}, emitted, nil
+		Model: r.Model, Backend: "anthropic",
+	}), emitted, nil
+}
+
+// streamUsage tallies one streamed message's usage. Anthropic (direct and on
+// Amazon Bedrock) reports usage twice: message_start carries the input side
+// (input_tokens, cache_read/cache_creation_input_tokens and the per-TTL
+// cache_creation breakdown) with a placeholder output count, and every
+// message_delta carries CUMULATIVE totals for the whole message — output
+// always, input/cache fields when the vendor revises them (server tools add
+// input mid-message). Because the counts are cumulative, each field takes the
+// larger of what it has and the new report: never summed (double billing),
+// never lowered by a delta that omits or zeroes a field. input_tokens is
+// cache-EXCLUSIVE on this API (cache reads and writes are reported beside it),
+// which is wire.Response's disjoint convention as-is.
+type streamUsage struct {
+	in, out, cacheRead, cacheWrite, cacheWrite1h, thinking int
+	// searches: usage.server_tool_use.web_search_requests — the native
+	// web_search tool's per-request fee counter (billed upstream per search).
+	searches int
+}
+
+func (u *streamUsage) raise(dst *int, v int64) {
+	if int(v) > *dst {
+		*dst = int(v)
+	}
+}
+
+// start adopts message_start's usage.
+func (u *streamUsage) start(m anthropicsdk.Usage) {
+	u.raise(&u.in, m.InputTokens)
+	u.raise(&u.out, m.OutputTokens)
+	u.raise(&u.cacheRead, m.CacheReadInputTokens)
+	u.raise(&u.cacheWrite, m.CacheCreationInputTokens)
+	u.cacheTTL(m.CacheCreation.Ephemeral1hInputTokens, m.CacheCreation.Ephemeral5mInputTokens)
+	u.raise(&u.thinking, m.OutputTokensDetails.ThinkingTokens)
+	u.raise(&u.searches, m.ServerToolUse.WebSearchRequests)
+}
+
+// delta folds in a message_delta's cumulative usage. The SDK's
+// MessageDeltaUsage has no cache_creation field, so the per-TTL breakdown is
+// read from the raw JSON when the vendor sends it there.
+func (u *streamUsage) delta(d anthropicsdk.MessageDeltaUsage) {
+	u.raise(&u.in, d.InputTokens)
+	u.raise(&u.out, d.OutputTokens)
+	u.raise(&u.cacheRead, d.CacheReadInputTokens)
+	u.raise(&u.cacheWrite, d.CacheCreationInputTokens)
+	u.raise(&u.thinking, d.OutputTokensDetails.ThinkingTokens)
+	u.raise(&u.searches, d.ServerToolUse.WebSearchRequests)
+	if raw := d.RawJSON(); strings.Contains(raw, `"cache_creation"`) {
+		var x struct {
+			CacheCreation *struct {
+				H1 int64 `json:"ephemeral_1h_input_tokens"`
+				M5 int64 `json:"ephemeral_5m_input_tokens"`
+			} `json:"cache_creation"`
+		}
+		if json.Unmarshal([]byte(raw), &x) == nil && x.CacheCreation != nil {
+			u.cacheTTL(x.CacheCreation.H1, x.CacheCreation.M5)
+		}
+	}
+}
+
+// cacheTTL folds in a per-TTL cache-write breakdown. Its sum is the cache
+// write total too, so a report whose cache_creation_input_tokens lags the
+// breakdown still counts every written token.
+func (u *streamUsage) cacheTTL(h1, m5 int64) {
+	u.raise(&u.cacheWrite1h, h1)
+	u.raise(&u.cacheWrite, h1+m5)
+}
+
+// response stamps the tally onto r. CacheWrite1hTokens is a subset of
+// CacheWriteTokens; ReasoningTokens a subset of OutputTokens.
+func (u streamUsage) response(r wire.Response) wire.Response {
+	r.InputTokens, r.OutputTokens = u.in, u.out
+	r.CacheReadTokens, r.CacheWriteTokens = u.cacheRead, u.cacheWrite
+	r.CacheWrite1hTokens = min(u.cacheWrite1h, u.cacheWrite)
+	r.ReasoningTokens = min(u.thinking, u.out)
+	r.SearchCount = u.searches
+	return r
 }

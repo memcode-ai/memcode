@@ -96,6 +96,16 @@ type CatalogModel struct {
 	// what the vendor's own migration does. A real label always wins over an
 	// alias, so an alias can never shadow a live model.
 	Aliases []string `json:"aliases,omitempty"`
+
+	// Bedrock lists Amazon Bedrock foundation-model ids that are EXACTLY this
+	// model (same version and variant), beyond the default "<vendor>.<id>"
+	// convention LookupBedrock applies. Never list a different version.
+	Bedrock []string `json:"bedrock,omitempty"`
+
+	// Dynamic marks an entry registered at runtime from a credential source's
+	// discovery (RegisterDynamic), not shipped in models.json. Its capability
+	// fields carry only what the source established; zero means unknown.
+	Dynamic bool `json:"-"`
 }
 
 // familyRule is one ordered substring rule for ids the catalog doesn't list
@@ -202,7 +212,14 @@ func mustLoadModelCatalog(data []byte) *loadedCatalog {
 }
 
 // CatalogModels returns every models.json entry in file order (the display order).
-func CatalogModels() []CatalogModel { return modelCatalog.file.Models }
+func CatalogModels() []CatalogModel {
+	dyn := dynamicModels()
+	if len(dyn) == 0 {
+		return modelCatalog.file.Models
+	}
+	out := make([]CatalogModel, 0, len(modelCatalog.file.Models)+len(dyn))
+	return append(append(out, modelCatalog.file.Models...), dyn...)
+}
 
 // ModelVendor returns the authoritative serving vendor for a model id or label
 // ("openai" | "anthropic" | "gemini" | "grok" | "fireworks"), "" when unknown.
@@ -247,7 +264,8 @@ func RetiredReplacement(name string) (string, bool) {
 	return m.ID, true
 }
 
-// LookupModel resolves a raw id or a client-facing label to its catalog entry.
+// LookupModel resolves a raw id or a client-facing label to its catalog entry,
+// then any dynamically registered model (RegisterDynamic).
 func LookupModel(idOrLabel string) (CatalogModel, bool) {
 	if m, ok := modelCatalog.byID[idOrLabel]; ok {
 		return m, true
@@ -255,8 +273,10 @@ func LookupModel(idOrLabel string) (CatalogModel, bool) {
 	if m, ok := modelCatalog.byLabel[idOrLabel]; ok {
 		return m, true
 	}
-	m, ok := modelCatalog.byAlias[idOrLabel]
-	return m, ok
+	if m, ok := modelCatalog.byAlias[idOrLabel]; ok {
+		return m, true
+	}
+	return lookupDynamic(idOrLabel)
 }
 
 // ContextWindow returns the input context-window size (tokens) for a model id or
@@ -472,6 +492,11 @@ func rateCard(model string) (Pricing, []PriceTier) {
 func rateCardOn(model, date string) (Pricing, []PriceTier) {
 	if m, ok := LookupModel(model); ok && m.PriceIn > 0 {
 		return effectivePricing(m.PriceIn, m.PriceOut, m.PriceCacheRead, m.PromoPricing, date), m.PriceTiers
+	} else if ok && m.Dynamic {
+		// A runtime-registered model (Bedrock discovery) is priced only by its
+		// own serving source's list price; a vendor family rule or the global
+		// default would put another provider's dollars on it.
+		return Pricing{}, nil
 	}
 	for _, r := range modelCatalog.file.Families {
 		if r.PriceIn > 0 && r.matches(model) {
@@ -497,6 +522,9 @@ func LookupModelPricingOn(model, date string) (Pricing, bool) {
 	if m, ok := LookupModel(model); ok {
 		if m.PriceIn > 0 {
 			return effectivePricing(m.PriceIn, m.PriceOut, m.PriceCacheRead, m.PromoPricing, date), true
+		}
+		if m.Dynamic {
+			return Pricing{}, false // unpriced until its source reports a list price
 		}
 		for _, r := range modelCatalog.file.Families {
 			if r.PriceIn > 0 && (r.matches(m.ID) || r.matches(m.Label)) {

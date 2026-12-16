@@ -112,6 +112,7 @@ func AddUsage(resp, extra wire.Response) wire.Response {
 	resp.OutputTokens += extra.OutputTokens
 	resp.CacheReadTokens += extra.CacheReadTokens
 	resp.CacheWriteTokens += extra.CacheWriteTokens
+	resp.CacheWrite1hTokens += extra.CacheWrite1hTokens
 	resp.ReasoningTokens += extra.ReasoningTokens
 	resp.SearchCount += extra.SearchCount
 	return resp

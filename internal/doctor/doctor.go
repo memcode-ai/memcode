@@ -186,6 +186,9 @@ func Check(ctx context.Context, st store.Store, root string, prov provider.Model
 		}
 	}
 
+	// Amazon Bedrock connections: credentials, identity, discovery, access.
+	out = append(out, bedrockChecks(ctx)...)
+
 	return out
 }
 

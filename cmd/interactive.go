@@ -103,7 +103,11 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 		sess.SetPolicy(sessionPolicy(cfg.Root))
 	}
 	if cfg.ExecutionBinding != nil {
-		if err := sess.RestoreExecutionBinding(*cfg.ExecutionBinding); err != nil {
+		if loading, wait := provider.BedrockSourceLoading(cfg.ExecutionBinding.Source); loading {
+			// The Bedrock connection is still signing in / loading its catalog in
+			// the background: restore (fully validated) once it is usable.
+			sess.RestoreExecutionBindingLater(ctx, *cfg.ExecutionBinding, wait, nil)
+		} else if err := sess.RestoreExecutionBinding(*cfg.ExecutionBinding); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: saved model selection is unavailable: %v\n", err)
 		}
 	} else if pin := sess.Pin(); pin != "" {
