@@ -99,7 +99,7 @@ func TestAdvisorSelectorBindsTheSelectedRow(t *testing.T) {
 	if opusRows != 1 {
 		t.Fatalf("opus rows = %d: want each model exactly once", opusRows)
 	}
-	st.SetState(func() { st.modelSel = pick })
+	st.SetState(func() { st.modelNav.sel = pick })
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, time.Now())
 	pumpUntil(t, be, runner, func() bool { return strings.Contains(be.recorded(), "ADVICE from opus") })
 	got := prov.bindings("advisor")
@@ -140,7 +140,7 @@ func TestReviewSelectorBindsTheSelectedRow(t *testing.T) {
 	if pick < 0 {
 		t.Fatal("no sonnet row")
 	}
-	st.SetState(func() { st.modelSel = pick })
+	st.SetState(func() { st.modelNav.sel = pick })
 	runner.HandleEvent(vaxis.Key{Keycode: vaxis.KeyEnter}, time.Now())
 	pumpUntil(t, be, runner, func() bool { return len(prov.bindings("review")) > 0 && !st.busy() })
 	for _, b := range prov.bindings("review") {

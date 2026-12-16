@@ -241,3 +241,44 @@ func TestScopeOf(t *testing.T) {
 		}
 	}
 }
+
+// The default selector offers a model only when this account can use it:
+// verified, or available per the free metadata check. Everything else —
+// agreement required, restricted, zero quota, never checked — is hidden
+// (and stays listed, with its state, by /bedrock models).
+func TestSelectableOnlyEligibleModels(t *testing.T) {
+	opus := opusModel(opusGlobal, opusUS)
+	ctx := context.Background()
+	clean := availability(btypes.AgreementStatusAvailable, btypes.AuthorizationStatusAuthorized)
+	agree := availability(btypes.AgreementStatusNotAvailable, btypes.AuthorizationStatusAuthorized)
+	restricted := availability(btypes.AgreementStatusAvailable, btypes.AuthorizationStatusNotAuthorized)
+	zero := bookWith(quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "L-1", 0))
+	cases := []struct {
+		name string
+		book *AccessBook
+		meta MetadataAPI
+		want bool
+	}{
+		{"unchecked", bookWith(), nil, false},
+		{"available (unverified)", bookWith(), &fakeMeta{out: clean}, true},
+		{"agreement required", bookWith(), &fakeMeta{out: agree}, false},
+		{"access restricted", bookWith(), &fakeMeta{out: restricted}, false},
+		{"zero quota", zero, &fakeMeta{out: clean}, false},
+	}
+	for _, c := range cases {
+		if c.meta != nil {
+			c.book.Check(ctx, c.meta, opus, rcGlobal)
+		}
+		m := &Manager{conn: Connection{}, cat: &Catalog{Models: []Model{opus}}, access: c.book}
+		if got := m.Selectable(opus.ID); got != c.want {
+			t.Errorf("%s: Selectable = %v, want %v (state %s)", c.name, got, c.want, m.Access(opus.ID).State)
+		}
+	}
+	// A real inference success makes it verified and therefore selectable.
+	b := bookWith()
+	b.Check(ctx, &fakeMeta{out: clean}, opus, rcGlobal)
+	b.RecordSuccess(opus.ID, rcGlobal, Verified{Tools: Yes})
+	if m := (&Manager{cat: &Catalog{Models: []Model{opus}}, access: b}); !m.Selectable(opus.ID) {
+		t.Error("verified model must be selectable")
+	}
+}

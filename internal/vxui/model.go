@@ -114,7 +114,7 @@ func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string
 			name = p.Label
 		}
 		e := modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok}
-		srcs := s.w.sess.ServingSources(p.Label)
+		srcs := provider.SelectableSources(s.w.sess.ServingSources(p.Label), p.Label)
 		if len(srcs) == 0 && (purpose != pickSession || (connected && bindable)) {
 			continue
 		}
@@ -234,13 +234,12 @@ func (s *appState) openModelPicker(entries []modelEntry, cur string) {
 		s.SetState(func() {
 			s.modelEntries = sorted
 			s.modelOrig = cur
-			s.modelSel = 0
 			s.modelTyping = false
 			s.modelInput = nil
-			s.modelFilter, s.modelTop = "", 0
+			s.modelNav.clear()
 			s.modelPicking = true
 			if i := s.visibleIndexOf(cur); i >= 0 {
-				s.modelSel = i
+				s.modelNav.sel = i
 			}
 			s.clampModelTop(len(s.visibleModels()))
 		})
@@ -398,32 +397,12 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 	}
 	vis := s.visibleModels()
 	n = len(vis)
-	page := s.modelListRows()
-	move := func(to int) ui.EventResult {
-		if n == 0 {
-			return ui.EventHandled
-		}
-		to = max(0, min(n-1, to))
-		s.SetState(func() { s.modelSel = to; s.clampModelTop(n) })
-		return ui.EventHandled
-	}
+	rows := s.modelListRows()
 	switch key.String() {
-	case "Up":
-		return move(s.modelSel - 1)
-	case "Down":
-		return move(s.modelSel + 1)
-	case "Page_Up":
-		return move(s.modelSel - page)
-	case "Page_Down":
-		return move(s.modelSel + page)
-	case "Home":
-		return move(0)
-	case "End":
-		return move(n - 1)
 	case "Tab":
 		// Cycle the highlighted model through the providers that serve it.
 		if n > 0 {
-			idx := vis[min(s.modelSel, n-1)]
+			idx := vis[min(s.modelNav.sel, n-1)]
 			e := s.modelEntries[idx]
 			if parts := strings.Split(e.srcs, ","); len(parts) > 1 {
 				next := parts[0]
@@ -440,18 +419,9 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 			}
 		}
 		return ui.EventHandled
-	case "Backspace", "BackSpace":
-		if s.modelFilter != "" {
-			s.SetState(func() {
-				r := []rune(s.modelFilter)
-				s.modelFilter = string(r[:len(r)-1])
-				s.modelSel, s.modelTop = 0, 0
-			})
-		}
-		return ui.EventHandled
 	case "Enter":
 		if n > 0 {
-			e := s.modelEntries[vis[min(s.modelSel, n-1)]]
+			e := s.modelEntries[vis[min(s.modelNav.sel, n-1)]]
 			if e.freeText {
 				s.SetState(func() {
 					s.modelTyping = true
@@ -459,23 +429,24 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 				})
 				return ui.EventHandled
 			}
-			s.SetState(func() { s.modelPicking = false; s.modelFilter, s.modelTop = "", 0 })
+			s.SetState(func() { s.modelPicking = false; s.modelNav.clear() })
 			s.applyPickedModel(e)
 		}
 		return ui.EventHandled
 	case "Escape":
 		// A search is cleared first; a second Escape cancels. Cancelling
 		// selects nothing and changes nothing, for any purpose.
-		if s.modelFilter != "" {
-			s.SetState(func() { s.modelFilter, s.modelSel, s.modelTop = "", 0, 0 })
+		if s.modelNav.filter != "" {
+			s.SetState(func() { s.modelNav.clear() })
 			return ui.EventHandled
 		}
-		s.SetState(func() { s.modelPicking = false; s.modelPickPurpose = ""; s.modelTop = 0 })
+		s.SetState(func() { s.modelPicking = false; s.modelPickPurpose = ""; s.modelNav.clear() })
 		return ui.EventHandled
 	}
-	// Anything printable searches model names, providers and makers.
-	if key.Text != "" && key.Modifiers&(vaxis.ModCtrl|vaxis.ModAlt) == 0 {
-		s.SetState(func() { s.modelFilter += key.Text; s.modelSel, s.modelTop = 0, 0 })
+	// Arrows, paging, Home/End and type-to-search (names, providers, makers).
+	nav := s.modelNav
+	if handled, _ := nav.key(key, n, rows); handled {
+		s.SetState(func() { s.modelNav = nav })
 		return ui.EventHandled
 	}
 	return ui.EventIgnored
@@ -547,29 +518,28 @@ func (s *appState) modelPickerView() ui.Widget {
 		ui.RichText{Spans: []ui.TextSpan{{Text: lay.header(), Style: s.sty.muted}}},
 	)
 	list := s.modelListRows()
-	top := min(s.modelTop, max(0, len(vis)-list))
-	end := min(len(vis), top+list)
+	top, end := s.modelNav.window(len(vis), list)
 	opts := make([]choice, 0, list)
 	for _, row := range modelPickerRowsLayout(shown[top:end], s.modelOrig, lay) {
 		opts = append(opts, choice{label: row})
 	}
-	rows = append(rows, s.optionList(opts, s.modelSel-top, false)...)
+	rows = append(rows, s.optionList(opts, min(s.modelNav.sel, max(0, len(vis)-1))-top, false)...)
 	if len(vis) == 0 {
-		rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "  no model matches “" + s.modelFilter + "”", Style: s.sty.muted}}})
+		rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "  no model matches “" + s.modelNav.filter + "”", Style: s.sty.muted}}})
 	}
-	search := "search: " + s.modelFilter + "▏"
-	if s.modelFilter == "" {
+	search := "search: " + s.modelNav.filter + "▏"
+	if s.modelNav.filter == "" {
 		search = "type to search models and providers"
 	}
 	pos := ""
 	if len(vis) > 0 {
-		pos = fmt.Sprintf(" · %d–%d of %d", top+1, end, len(vis))
+		pos = " · " + s.modelNav.position(len(vis))
 		if len(vis) != len(s.modelEntries) {
 			pos += fmt.Sprintf(" (%d total)", len(s.modelEntries))
 		}
 	}
 	esc := "cancel"
-	if s.modelFilter != "" {
+	if s.modelNav.filter != "" {
 		esc = "clear"
 	}
 	hint := "↑↓ PgUp/PgDn · Enter · Esc " + esc
@@ -587,17 +557,14 @@ func (s *appState) modelPickerView() ui.Widget {
 // the terminal height (minus the status row, input, footer and the card's own
 // title / header / search / hint lines), never the whole catalog.
 func (s *appState) modelListRows() int {
-	if s.height <= 0 {
-		return 12
-	}
-	return max(3, min(30, s.height-12))
+	return pickerRows(s.height)
 }
 
 // visibleModels returns the indexes (into modelEntries) of the rows matching
 // the search, in order. The free-text row always stays.
 func (s *appState) visibleModels() []int {
 	out := make([]int, 0, len(s.modelEntries))
-	q := strings.ToLower(strings.TrimSpace(s.modelFilter))
+	q := strings.ToLower(strings.TrimSpace(s.modelNav.filter))
 	for i, e := range s.modelEntries {
 		if q == "" || e.freeText || modelMatches(e, q) {
 			out = append(out, i)
@@ -619,10 +586,10 @@ func modelMatches(e modelEntry, q string) bool {
 }
 
 func (s *appState) selectedModelEntry(vis []int) (modelEntry, bool) {
-	if s.modelSel < 0 || s.modelSel >= len(vis) {
+	if s.modelNav.sel < 0 || s.modelNav.sel >= len(vis) {
 		return modelEntry{}, false
 	}
-	return s.modelEntries[vis[s.modelSel]], true
+	return s.modelEntries[vis[s.modelNav.sel]], true
 }
 
 // visibleIndexOf is the position of model label among the visible rows (-1).
@@ -639,28 +606,20 @@ func (s *appState) visibleIndexOf(label string) int {
 }
 
 // clampModelTop keeps the highlighted row inside the visible window.
-func (s *appState) clampModelTop(n int) {
-	list := s.modelListRows()
-	if s.modelSel < s.modelTop {
-		s.modelTop = s.modelSel
-	}
-	if s.modelSel >= s.modelTop+list {
-		s.modelTop = s.modelSel - list + 1
-	}
-	s.modelTop = max(0, min(s.modelTop, max(0, n-list)))
-}
+func (s *appState) clampModelTop(n int) { s.modelNav.clamp(n, s.modelListRows()) }
 
 // replaceModelEntries swaps the rows in one step (background discovery
-// finished) and keeps the highlighted model highlighted when it still exists.
+// finished or narrowed the list) and keeps the highlighted model highlighted
+// when it still exists; when it vanished the selection stays at the same
+// position instead of jumping to the top.
 func (s *appState) replaceModelEntries(fresh []modelEntry) {
-	label := ""
-	if vis := s.visibleModels(); s.modelSel < len(vis) {
-		label = s.modelEntries[vis[s.modelSel]].label
+	label, was := "", s.modelNav.sel
+	if vis := s.visibleModels(); was < len(vis) {
+		label = s.modelEntries[vis[was]].label
 	}
 	s.modelEntries = fresh
-	s.modelSel = 0
 	if i := s.visibleIndexOf(label); i >= 0 {
-		s.modelSel = i
+		s.modelNav.sel = i
 	}
 	s.clampModelTop(len(s.visibleModels()))
 }

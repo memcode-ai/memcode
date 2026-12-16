@@ -148,12 +148,10 @@ type appState struct {
 	// for the session (the normal case), "review" runs one plan critique on it
 	// without touching the pin or either persisted store.
 	modelPickPurpose string
-	advisorQuestion  string // the /advisor question awaiting its model selection
-	modelSel         int
+	advisorQuestion  string       // the /advisor question awaiting its model selection
+	modelNav         listNav      // selection, viewport and search text of the model selector
 	modelOrig        string       // the pin at picker-open time
 	modelEntries     []modelEntry // picker rows: the gateway-reported pinnable models
-	modelFilter      string       // the selector's search text (names, providers, makers)
-	modelTop         int          // first visible row of the selector's scrolling list
 	height           int          // terminal rows, for bounding tall lists
 	modelTyping      bool         // endpoint mode: the free-text id-entry stage is active
 	modelInput       []rune       // the id being typed in that stage
@@ -1413,7 +1411,7 @@ func (s *appState) HandleEvent(ctx ui.EventContext, ev ui.Event) ui.EventResult 
 		return s.handleThemeKey(key.String())
 	}
 	if s.brPick != nil {
-		return s.handleBedrockKey(key.String())
+		return s.handleBedrockKey(key)
 	}
 	if s.modelPicking {
 		return s.handleModelKey(key)

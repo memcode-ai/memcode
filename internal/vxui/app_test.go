@@ -921,7 +921,7 @@ func TestModelPickerEnterUsesFriendlyNameAndWindow(t *testing.T) {
 		{}, // row 0: Automatic
 		{label: "sonnet", name: "Sonnet 5", desc: "Efficient for routine tasks", window: 1_000_000},
 	}
-	st.modelSel = 1
+	st.modelNav.sel = 1
 	st.modelPicking = true
 	_ = runner.HandleFrame(now)
 

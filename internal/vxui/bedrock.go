@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/vaxis"
 	"github.com/memcode-ai/vaxis/ui"
 
 	"github.com/memcode-ai/memcode/internal/bedrock"
@@ -23,8 +24,20 @@ import (
 type bedrockPick struct {
 	title  string
 	rows   []choice
-	sel    int
+	nav    listNav // windowed + searchable like every picker
 	onPick func(i int)
+}
+
+// visible returns the indexes of rows matching the search.
+func (p *bedrockPick) visible() []int {
+	q := strings.ToLower(strings.TrimSpace(p.nav.filter))
+	out := make([]int, 0, len(p.rows))
+	for i, r := range p.rows {
+		if q == "" || strings.Contains(strings.ToLower(r.label), q) {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 const bedrockUsage = "usage: /bedrock [status|models [filter]|refresh|test <model>|routing <global|geo|in-region|application>|pin <model> [id]|unpin <model>|limit <model> window=N|connect|disconnect] [connection]"
@@ -425,37 +438,58 @@ func (s *appState) bedrockConnectFlow() {
 
 func (s *appState) openBedrockPick(title string, rows []choice, sel int, onPick func(int)) {
 	s.SetState(func() {
-		s.brPick = &bedrockPick{title: title, rows: rows, sel: sel, onPick: onPick}
+		s.brPick = &bedrockPick{title: title, rows: rows, nav: listNav{sel: sel}, onPick: onPick}
 	})
 }
 
 // handleBedrockKey drives the /bedrock list modal. Owns the keyboard.
-func (s *appState) handleBedrockKey(k string) ui.EventResult {
+func (s *appState) handleBedrockKey(key vaxis.Key) ui.EventResult {
 	p := s.brPick
-	switch k {
-	case "Up":
-		if p.sel > 0 {
-			s.SetState(func() { p.sel-- })
-		}
-	case "Down":
-		if p.sel < len(p.rows)-1 {
-			s.SetState(func() { p.sel++ })
-		}
+	vis := p.visible()
+	switch key.String() {
 	case "Enter":
-		i := p.sel
+		if len(vis) == 0 {
+			return ui.EventHandled
+		}
+		i := vis[min(p.nav.sel, len(vis)-1)]
 		s.SetState(func() { s.brPick = nil })
 		p.onPick(i)
+		return ui.EventHandled
 	case "Escape":
-		s.SetState(func() { s.brPick = nil })
+		if p.nav.filter != "" {
+			s.SetState(func() { p.nav.clear() })
+		} else {
+			s.SetState(func() { s.brPick = nil })
+		}
+		return ui.EventHandled
 	}
+	nav := p.nav
+	nav.key(key, len(vis), pickerRows(s.height))
+	s.SetState(func() { p.nav = nav })
 	return ui.EventHandled
 }
 
 func (s *appState) bedrockPickerView() ui.Widget {
 	p := s.brPick
-	rows := []ui.Widget{ui.RichText{Spans: []ui.TextSpan{{Text: p.title, Style: s.sty.brand}}}, ui.SizedBox{Height: 1}}
-	rows = append(rows, s.optionList(p.rows, p.sel, false)...)
-	rows = append(rows, ui.SizedBox{Height: 1}, s.hintRow("↑↓ select · Enter · Esc cancel"))
+	vis := p.visible()
+	n := len(vis)
+	rows := []ui.Widget{ui.RichText{Spans: []ui.TextSpan{{Text: p.title, Style: s.sty.brand}}}}
+	top, end := p.nav.window(n, pickerRows(s.height))
+	opts := make([]choice, 0, end-top)
+	for _, i := range vis[top:end] {
+		opts = append(opts, p.rows[i])
+	}
+	rows = append(rows, s.optionList(opts, min(p.nav.sel, max(0, n-1))-top, false)...)
+	status := "type to search"
+	if p.nav.filter != "" {
+		status = "search: " + p.nav.filter + "▏"
+	}
+	if pos := p.nav.position(n); pos != "" {
+		status += " · " + pos
+	} else {
+		status += " · no match"
+	}
+	rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: status, Style: s.sty.muted}}}, s.hintRow("↑↓ PgUp/PgDn · Enter · Esc cancel"))
 	return s.card(rows...)
 }
 

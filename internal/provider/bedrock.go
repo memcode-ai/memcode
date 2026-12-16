@@ -150,6 +150,27 @@ func sameConn(a, b bedrock.Connection) bool {
 	return true
 }
 
+// SelectableSources narrows a model's serving sources to those the default
+// selector should offer: a Bedrock connection only when this account can use
+// the model (verified, or available per the free metadata check). Other
+// sources pass through. Resolution and explicit /model <model> <source>
+// still see every serving source; this only decides what the picker lists.
+func SelectableSources(srcs []string, model string) []string {
+	out := make([]string, 0, len(srcs))
+	for _, s := range srcs {
+		if name, ok := strings.CutPrefix(s, bedrock.SourcePrefix); ok {
+			bedrockManagers.Lock()
+			mgr := bedrockManagers.m[name]
+			bedrockManagers.Unlock()
+			if mgr != nil && !mgr.Selectable(model) {
+				continue
+			}
+		}
+		out = append(out, s)
+	}
+	return out
+}
+
 // BedrockManagers lists the managers of this process's attached connections.
 func BedrockManagers() []*bedrock.Manager {
 	conns, _ := bedrock.Active()

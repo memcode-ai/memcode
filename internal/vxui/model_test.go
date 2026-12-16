@@ -193,22 +193,22 @@ func TestModelSelectorSearchAndWindow(t *testing.T) {
 		st.modelEntries = append(st.modelEntries, modelEntry{label: fmt.Sprintf("m-%d", i), name: fmt.Sprintf("Model %d", i), provider: "Bedrock"})
 	}
 	st.modelEntries = append(st.modelEntries, modelEntry{label: "x", name: "Sonnet", provider: "Anthropic"})
-	if got := st.modelListRows(); got != 12 {
-		t.Fatalf("list rows at height 24 = %d, want 12", got)
+	if got := st.modelListRows(); got != 10 {
+		t.Fatalf("list rows at height 24 = %d, want 10", got)
 	}
-	st.modelFilter = "anthropic"
+	st.modelNav.filter = "anthropic"
 	if v := st.visibleModels(); len(v) != 1 || st.modelEntries[v[0]].label != "x" {
 		t.Fatalf("provider search = %v", v)
 	}
-	st.modelFilter = "bedrock model 7"
+	st.modelNav.filter = "bedrock model 7"
 	if v := st.visibleModels(); len(v) != 6 {
 		t.Fatalf("multi-term search = %v", v)
 	}
-	st.modelFilter = ""
-	st.modelSel = 40
+	st.modelNav.filter = ""
+	st.modelNav.sel = 40
 	st.clampModelTop(len(st.visibleModels()))
-	if st.modelSel < st.modelTop || st.modelSel >= st.modelTop+st.modelListRows() {
-		t.Fatalf("selection %d outside window top=%d", st.modelSel, st.modelTop)
+	if st.modelNav.sel < st.modelNav.top || st.modelNav.sel >= st.modelNav.top+st.modelListRows() {
+		t.Fatalf("selection %d outside window top=%d", st.modelNav.sel, st.modelNav.top)
 	}
 	// narrow layout never exceeds the width
 	for _, w := range []int{60, 80, 100, 140} {

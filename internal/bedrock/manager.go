@@ -295,6 +295,9 @@ func (m *Manager) Start(ctx context.Context) {
 		m.setStatus(Status{Phase: PhaseAccess, Step: "applied quotas"})
 		_ = m.refreshQuotas(ctx, false)
 	}
+	if s.Bearer == "" {
+		m.CheckPendingAccess(ctx) // free metadata only; narrows the model picker as results land
+	}
 	m.setStatus(Status{Phase: PhaseReady})
 }
 
@@ -832,6 +835,29 @@ func (m *Manager) DynamicModels() []catalog.CatalogModel {
 	return out
 }
 
+// Selectable reports whether the default model selector may offer model: this
+// account's access is verified, or available per the free metadata check.
+// Agreement-required, restricted, zero-quota and not-yet-checked models are
+// hidden (they stay listed, with their state, by /bedrock models). A bearer-key
+// session cannot run the metadata checks, so there access is unknowable and
+// nothing is hidden on that basis.
+func (m *Manager) Selectable(model string) bool {
+	cat := m.Catalog()
+	bm, ok := cat.Lookup(model)
+	if !ok {
+		return false
+	}
+	switch m.Access(bm.ID).State {
+	case StateVerified, StateUnverified:
+		return true
+	case StateDiscovered:
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		return m.sess != nil && m.sess.Bearer != ""
+	}
+	return false
+}
+
 // DynamicVendor is the vendor of runtime-registered Bedrock models: only a
 // Bedrock connection can serve them (their ids are Bedrock ids).
 const DynamicVendor = "bedrock"
@@ -841,6 +867,17 @@ const DynamicVendor = "bedrock"
 // force re-reads the applied quotas even when they are fresh. Models without
 // a route under the routing restriction are skipped.
 func (m *Manager) CheckAllAccess(ctx context.Context, force bool) {
+	m.sweepAccess(ctx, force, false)
+}
+
+// CheckPendingAccess is the background pass: the same free metadata check
+// (never inference), but only for models never checked or checked longer ago
+// than AccessTTL, so a warm start makes no calls.
+func (m *Manager) CheckPendingAccess(ctx context.Context) {
+	m.sweepAccess(ctx, false, true)
+}
+
+func (m *Manager) sweepAccess(ctx context.Context, force, pendingOnly bool) {
 	s, err := m.Session(ctx)
 	cat := m.Catalog()
 	if err != nil || cat == nil {
@@ -867,10 +904,21 @@ func (m *Manager) CheckAllAccess(ctx context.Context, force bool) {
 		res MetaResult
 	}
 	var jobs []*job
+	m.mu.Lock()
 	for _, bm := range cat.Models {
+		if pendingOnly {
+			if a, ok := book.Models[bm.ID]; ok && !a.CheckedAt.IsZero() && time.Since(a.CheckedAt) < AccessTTL {
+				continue
+			}
+		}
 		if rc, err := Choose(bm, conn); err == nil {
 			jobs = append(jobs, &job{bm: bm, rc: rc})
 		}
+	}
+	m.mu.Unlock()
+	if pendingOnly && len(jobs) == 0 {
+		<-qdone
+		return
 	}
 	m.setStatus(Status{Phase: PhaseAccess, Done: 0, Total: len(jobs)})
 	sem := make(chan struct{}, 8)
