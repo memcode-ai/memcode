@@ -173,8 +173,6 @@ var (
 	arnRE     = regexp.MustCompile(`^arn:aws[a-z\-]*:bedrock:([a-z0-9\-]*):([0-9]{0,12}):[A-Za-z0-9._:/+\-]{1,300}$`)
 )
 
-func validAccount(a string) bool { return a == "" || accountRE.MatchString(a) }
-
 func shortText(s string, max int) bool { return len(s) <= max && !strings.ContainsAny(s, "\x00\r") }
 
 // validateCatalog rejects a catalog that does not belong to this session or

@@ -264,17 +264,19 @@ func Remove(name string) (bool, error) {
 		return false, err
 	}
 	out := conns[:0]
-	found := false
+	var gone *Connection
 	for _, c := range conns {
 		if c.Name == name {
-			found = true
+			cc := c // a copy: out reuses conns' backing array
+			gone = &cc
 			continue
 		}
 		out = append(out, c)
 	}
-	if !found {
+	if gone == nil {
 		return false, nil
 	}
+	forgetIdentity(*gone) // a disconnected connection keeps no cached identity
 	return true, SavePersisted(out)
 }
 

@@ -398,7 +398,7 @@ func (t *bedrockTurn) call(ctx context.Context, r wire.Request, h *wire.StreamHa
 	}
 	r.Model = r.Pin // the bound invocation id, always
 	if r.Model != res.Choice.Target.InvocationID {
-		return wire.Response{}, fmt.Errorf("Bedrock target for %s changed (bound %s, now %s); select again with /model", res.Model.Name, r.Model, res.Choice.Target.InvocationID)
+		return wire.Response{}, fmt.Errorf("bedrock target for %s changed (bound %s, now %s); select again with /model", res.Model.Name, r.Model, res.Choice.Target.InvocationID)
 	}
 	// Provider-hosted tools are never enabled: they would act outside
 	// memcode's permission system. The web_search pseudo-tool is dropped.

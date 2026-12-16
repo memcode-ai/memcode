@@ -574,7 +574,7 @@ type Resolved struct {
 var ErrNotDiscovered = errors.New("not offered by this Bedrock connection")
 
 // ErrDiscovering: the connection has no catalog yet and discovery is running.
-var ErrDiscovering = errors.New("Bedrock discovery is still running for this connection — try again in a moment")
+var ErrDiscovering = errors.New("bedrock discovery is still running for this connection — try again in a moment")
 
 // Resolve maps a canonical model id (or catalog label) onto this
 // connection's exact target. It needs a signed-in session (joining one in
