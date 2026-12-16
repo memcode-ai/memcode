@@ -478,16 +478,5 @@ func (s *appState) bedrockChanged() {
 		s.SetState(func() {})
 		return
 	}
-	s.SetState(func() {
-		label := ""
-		if s.modelSel < len(s.modelEntries) {
-			label = s.modelEntries[s.modelSel].label
-		}
-		s.modelEntries, s.modelSel = fresh, 0
-		for i, e := range fresh {
-			if e.label == label {
-				s.modelSel = i
-			}
-		}
-	})
+	s.SetState(func() { s.replaceModelEntries(fresh) })
 }

@@ -28,6 +28,15 @@ type modelEntry struct {
 	window   int
 	byok     bool // served by a vendor the user brought their own API key for
 	freeText bool // the "type a model id" row (endpoint mode's fallback entry)
+
+	// provider is the EXECUTION provider shown for the row (who runs and bills
+	// the request: Anthropic, OpenAI, Bedrock, …), distinct from group, the
+	// model's manufacturer. srcs lists every connected source serving the
+	// model (comma-joined; comparable) and src is the one the row is bound to:
+	// the preferred source until the user cycles it with Tab.
+	provider string
+	srcs     string
+	src      string
 }
 
 // Selector purposes: what a selection in the ONE model selector means. Rows are
@@ -85,19 +94,7 @@ func (s *appState) openModelSelector(purpose string) {
 			if !s.modelPicking || s.modelTyping || s.modelPickPurpose != purpose || sameEntries(fresh, s.modelEntries) {
 				return
 			}
-			s.SetState(func() {
-				// Keep the highlighted row on the same model when the list changes.
-				label := ""
-				if s.modelSel < len(s.modelEntries) {
-					label = s.modelEntries[s.modelSel].label
-				}
-				s.modelEntries, s.modelSel = fresh, 0
-				for i, e := range fresh {
-					if e.label == label {
-						s.modelSel = i
-					}
-				}
-			})
+			s.SetState(func() { s.replaceModelEntries(fresh) })
 		})
 	}()
 }
@@ -117,8 +114,13 @@ func (s *appState) selectorEntries(pins []provider.PinnableModel, purpose string
 			name = p.Label
 		}
 		e := modelEntry{label: p.Label, name: name, desc: p.Desc, group: p.Group, window: p.Window, byok: p.Byok}
-		if len(s.w.sess.ServingSources(p.Label)) == 0 && (purpose != pickSession || (connected && bindable)) {
+		srcs := s.w.sess.ServingSources(p.Label)
+		if len(srcs) == 0 && (purpose != pickSession || (connected && bindable)) {
 			continue
+		}
+		if len(srcs) > 0 {
+			e.srcs, e.src = strings.Join(srcs, ","), srcs[0]
+			e.provider = provider.ProviderLabel(srcs[0])
 		}
 		entries = append(entries, e)
 	}
@@ -233,14 +235,14 @@ func (s *appState) openModelPicker(entries []modelEntry, cur string) {
 			s.modelEntries = sorted
 			s.modelOrig = cur
 			s.modelSel = 0
-			for i, e := range sorted {
-				if e.label != "" && e.label == cur {
-					s.modelSel = i
-				}
-			}
 			s.modelTyping = false
 			s.modelInput = nil
+			s.modelFilter, s.modelTop = "", 0
 			s.modelPicking = true
+			if i := s.visibleIndexOf(cur); i >= 0 {
+				s.modelSel = i
+			}
+			s.clampModelTop(len(s.visibleModels()))
 		})
 	})
 }
@@ -394,20 +396,62 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 		}
 		return ui.EventHandled // modal: swallow everything else
 	}
+	vis := s.visibleModels()
+	n = len(vis)
+	page := s.modelListRows()
+	move := func(to int) ui.EventResult {
+		if n == 0 {
+			return ui.EventHandled
+		}
+		to = max(0, min(n-1, to))
+		s.SetState(func() { s.modelSel = to; s.clampModelTop(n) })
+		return ui.EventHandled
+	}
 	switch key.String() {
 	case "Up":
-		if s.modelSel > 0 {
-			s.SetState(func() { s.modelSel-- })
+		return move(s.modelSel - 1)
+	case "Down":
+		return move(s.modelSel + 1)
+	case "Page_Up":
+		return move(s.modelSel - page)
+	case "Page_Down":
+		return move(s.modelSel + page)
+	case "Home":
+		return move(0)
+	case "End":
+		return move(n - 1)
+	case "Tab":
+		// Cycle the highlighted model through the providers that serve it.
+		if n > 0 {
+			idx := vis[min(s.modelSel, n-1)]
+			e := s.modelEntries[idx]
+			if parts := strings.Split(e.srcs, ","); len(parts) > 1 {
+				next := parts[0]
+				for i, p := range parts {
+					if p == e.src {
+						next = parts[(i+1)%len(parts)]
+					}
+				}
+				s.SetState(func() {
+					es := append([]modelEntry(nil), s.modelEntries...)
+					es[idx].src, es[idx].provider = next, provider.ProviderLabel(next)
+					s.modelEntries = es
+				})
+			}
 		}
 		return ui.EventHandled
-	case "Down":
-		if s.modelSel < n-1 {
-			s.SetState(func() { s.modelSel++ })
+	case "Backspace", "BackSpace":
+		if s.modelFilter != "" {
+			s.SetState(func() {
+				r := []rune(s.modelFilter)
+				s.modelFilter = string(r[:len(r)-1])
+				s.modelSel, s.modelTop = 0, 0
+			})
 		}
 		return ui.EventHandled
 	case "Enter":
 		if n > 0 {
-			e := s.modelEntries[s.modelSel]
+			e := s.modelEntries[vis[min(s.modelSel, n-1)]]
 			if e.freeText {
 				s.SetState(func() {
 					s.modelTyping = true
@@ -415,13 +459,23 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 				})
 				return ui.EventHandled
 			}
-			s.SetState(func() { s.modelPicking = false })
+			s.SetState(func() { s.modelPicking = false; s.modelFilter, s.modelTop = "", 0 })
 			s.applyPickedModel(e)
 		}
 		return ui.EventHandled
 	case "Escape":
-		// Cancel: nothing is selected and nothing is changed, for any purpose.
-		s.SetState(func() { s.modelPicking = false; s.modelPickPurpose = "" })
+		// A search is cleared first; a second Escape cancels. Cancelling
+		// selects nothing and changes nothing, for any purpose.
+		if s.modelFilter != "" {
+			s.SetState(func() { s.modelFilter, s.modelSel, s.modelTop = "", 0, 0 })
+			return ui.EventHandled
+		}
+		s.SetState(func() { s.modelPicking = false; s.modelPickPurpose = ""; s.modelTop = 0 })
+		return ui.EventHandled
+	}
+	// Anything printable searches model names, providers and makers.
+	if key.Text != "" && key.Modifiers&(vaxis.ModCtrl|vaxis.ModAlt) == 0 {
+		s.SetState(func() { s.modelFilter += key.Text; s.modelSel, s.modelTop = 0, 0 })
 		return ui.EventHandled
 	}
 	return ui.EventIgnored
@@ -432,15 +486,22 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 func (s *appState) applyPickedModel(e modelEntry) {
 	purpose := s.modelPickPurpose
 	s.SetState(func() { s.modelPickPurpose = "" })
+	// The row's provider is the one the model binds to. Only a provider the
+	// user cycled to (Tab) is named explicitly; otherwise resolution is the
+	// usual subscription-first default, which is what the row already showed.
+	source := ""
+	if first, _, _ := strings.Cut(e.srcs, ","); e.src != "" && e.src != first {
+		source = e.src
+	}
 	switch purpose {
 	case pickAdvisor:
-		s.adviseWith(e.label, "", s.advisorQuestion)
+		s.adviseWith(e.label, source, s.advisorQuestion)
 	case pickPlanAdvisor:
-		s.planAdviseWith(e.label, "")
+		s.planAdviseWith(e.label, source)
 	case pickReview:
-		s.planReviewWithModel(e.label, "", e.name)
+		s.planReviewWithModel(e.label, source, e.name)
 	default:
-		s.selectSessionModel(e.label, "", e.name, e.window)
+		s.selectSessionModel(e.label, source, e.name, e.window)
 	}
 }
 
@@ -471,26 +532,137 @@ func (s *appState) modelPickerView() ui.Widget {
 		)
 		return s.card(rows...)
 	}
-	hdr := modelPickerHeader(s.modelEntries)
-	titlePad := (2 + modelPickerNameWidth(s.modelEntries) + 3) - utf8.RuneCountInString(title)
-	if titlePad < 2 {
-		titlePad = 2
+	vis := s.visibleModels()
+	shown := make([]modelEntry, len(vis))
+	for i, idx := range vis {
+		shown[i] = s.modelEntries[idx]
 	}
+	lay := modelPickerLayout(s.modelEntries, s.width) // widths from the whole catalog: stable while searching
+	// The header and search line stay put; only the bounded list scrolls.
 	rows = append(rows,
 		ui.RichText{Spans: []ui.TextSpan{
 			{Text: title, Style: s.sty.brand},
-			{Text: strings.Repeat(" ", titlePad) + "USD / MTok", Style: s.sty.muted},
+			{Text: "   USD / MTok", Style: s.sty.muted},
 		}},
-		ui.SizedBox{Height: 1},
-		ui.RichText{Spans: []ui.TextSpan{{Text: hdr, Style: s.sty.muted}}},
+		ui.RichText{Spans: []ui.TextSpan{{Text: lay.header(), Style: s.sty.muted}}},
 	)
-	opts := make([]choice, 0, len(s.modelEntries))
-	for _, row := range modelPickerRows(s.modelEntries, s.modelOrig) {
+	list := s.modelListRows()
+	top := min(s.modelTop, max(0, len(vis)-list))
+	end := min(len(vis), top+list)
+	opts := make([]choice, 0, list)
+	for _, row := range modelPickerRowsLayout(shown[top:end], s.modelOrig, lay) {
 		opts = append(opts, choice{label: row})
 	}
-	rows = append(rows, s.optionList(opts, s.modelSel, false)...)
-	rows = append(rows, ui.SizedBox{Height: 1}, s.hintRow("↑↓ select · Enter · Esc cancel"))
+	rows = append(rows, s.optionList(opts, s.modelSel-top, false)...)
+	if len(vis) == 0 {
+		rows = append(rows, ui.RichText{Spans: []ui.TextSpan{{Text: "  no model matches “" + s.modelFilter + "”", Style: s.sty.muted}}})
+	}
+	search := "search: " + s.modelFilter + "▏"
+	if s.modelFilter == "" {
+		search = "type to search models and providers"
+	}
+	pos := ""
+	if len(vis) > 0 {
+		pos = fmt.Sprintf(" · %d–%d of %d", top+1, end, len(vis))
+		if len(vis) != len(s.modelEntries) {
+			pos += fmt.Sprintf(" (%d total)", len(s.modelEntries))
+		}
+	}
+	esc := "cancel"
+	if s.modelFilter != "" {
+		esc = "clear"
+	}
+	hint := "↑↓ PgUp/PgDn · Enter · Esc " + esc
+	if e, ok := s.selectedModelEntry(vis); ok && strings.Contains(e.srcs, ",") {
+		hint += " · Tab provider"
+	}
+	rows = append(rows,
+		ui.RichText{Spans: []ui.TextSpan{{Text: search + pos, Style: s.sty.muted}}},
+		s.hintRow(hint),
+	)
 	return s.card(rows...)
+}
+
+// modelListRows is how many model rows the selector shows at once: bounded by
+// the terminal height (minus the status row, input, footer and the card's own
+// title / header / search / hint lines), never the whole catalog.
+func (s *appState) modelListRows() int {
+	if s.height <= 0 {
+		return 12
+	}
+	return max(3, min(30, s.height-12))
+}
+
+// visibleModels returns the indexes (into modelEntries) of the rows matching
+// the search, in order. The free-text row always stays.
+func (s *appState) visibleModels() []int {
+	out := make([]int, 0, len(s.modelEntries))
+	q := strings.ToLower(strings.TrimSpace(s.modelFilter))
+	for i, e := range s.modelEntries {
+		if q == "" || e.freeText || modelMatches(e, q) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// modelMatches: every whitespace-separated term must appear in the model's
+// name, id, execution provider or maker.
+func modelMatches(e modelEntry, q string) bool {
+	hay := strings.ToLower(e.name + " " + e.label + " " + e.provider + " " + e.group)
+	for _, term := range strings.Fields(q) {
+		if !strings.Contains(hay, term) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *appState) selectedModelEntry(vis []int) (modelEntry, bool) {
+	if s.modelSel < 0 || s.modelSel >= len(vis) {
+		return modelEntry{}, false
+	}
+	return s.modelEntries[vis[s.modelSel]], true
+}
+
+// visibleIndexOf is the position of model label among the visible rows (-1).
+func (s *appState) visibleIndexOf(label string) int {
+	if label == "" {
+		return -1
+	}
+	for i, idx := range s.visibleModels() {
+		if s.modelEntries[idx].label == label {
+			return i
+		}
+	}
+	return -1
+}
+
+// clampModelTop keeps the highlighted row inside the visible window.
+func (s *appState) clampModelTop(n int) {
+	list := s.modelListRows()
+	if s.modelSel < s.modelTop {
+		s.modelTop = s.modelSel
+	}
+	if s.modelSel >= s.modelTop+list {
+		s.modelTop = s.modelSel - list + 1
+	}
+	s.modelTop = max(0, min(s.modelTop, max(0, n-list)))
+}
+
+// replaceModelEntries swaps the rows in one step (background discovery
+// finished) and keeps the highlighted model highlighted when it still exists.
+func (s *appState) replaceModelEntries(fresh []modelEntry) {
+	label := ""
+	if vis := s.visibleModels(); s.modelSel < len(vis) {
+		label = s.modelEntries[vis[s.modelSel]].label
+	}
+	s.modelEntries = fresh
+	s.modelSel = 0
+	if i := s.visibleIndexOf(label); i >= 0 {
+		s.modelSel = i
+	}
+	s.clampModelTop(len(s.visibleModels()))
 }
 
 // fmtPrice formats a per-MTok USD rate ($0.10, $0.025, $15.00), keeping at least
@@ -507,45 +679,6 @@ func fmtPrice(v float64) string {
 	return "$" + s
 }
 
-func modelPickerCols(entries []modelEntry) (nameW, inW, cacheW, outW, winW int) {
-	rlen := utf8.RuneCountInString
-	nameW = rlen("Model")
-	inW = rlen("Input")
-	cacheW = rlen("Cache")
-	outW = rlen("Output")
-	winW = rlen("Context")
-	for _, e := range entries {
-		n := e.name
-		if e.freeText {
-			n = "Type a model id…"
-		}
-		if w := rlen(n); w > nameW {
-			nameW = w
-		}
-		if p, ok := catalog.LookupModelPricing(e.label); ok {
-			if w := rlen(fmtPrice(p.Input)); w > inW {
-				inW = w
-			}
-			if w := rlen(fmtPrice(p.CacheRead)); w > cacheW {
-				cacheW = w
-			}
-			if w := rlen(fmtPrice(p.Output)); w > outW {
-				outW = w
-			}
-		}
-		if w := rlen(fmtWindow(e.window)); w > winW {
-			winW = w
-		}
-	}
-	nameW += 2 // room for " ✔"
-	return nameW, inW, cacheW, outW, winW
-}
-
-func modelPickerNameWidth(entries []modelEntry) int {
-	nameW, _, _, _, _ := modelPickerCols(entries)
-	return nameW
-}
-
 func padLeftRunes(s string, w int) string {
 	if pad := w - utf8.RuneCountInString(s); pad > 0 {
 		return strings.Repeat(" ", pad) + s
@@ -560,51 +693,169 @@ func padRightRunes(s string, w int) string {
 	return s
 }
 
-func modelPickerHeader(entries []modelEntry) string {
-	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
+// modelLayout is the selector's column plan for one terminal width. Natural
+// widths come from the rows; when the terminal is too narrow, optional columns
+// drop in a fixed order (Maker, Cache, Context) and then Model / Provider
+// shrink with an ellipsis — the row never wraps and never overflows.
+type modelLayout struct {
+	nameW, provW, makerW, inW, cacheW, outW, winW int
+	showProv, showMaker, showCache, showWin       bool
+	byok                                          bool
+}
+
+func truncRunes(s string, w int) string {
+	if w <= 0 || utf8.RuneCountInString(s) <= w {
+		return s
+	}
+	if w == 1 {
+		return "…"
+	}
+	return string([]rune(s)[:w-1]) + "…"
+}
+
+func modelPickerLayout(entries []modelEntry, width int) modelLayout {
+	rlen := utf8.RuneCountInString
+	l := modelLayout{nameW: rlen("Model"), provW: rlen("Provider"), makerW: rlen("Maker"),
+		inW: rlen("Input"), cacheW: rlen("Cache"), outW: rlen("Output"), winW: rlen("Context"), showCache: true, showWin: true}
+	for _, e := range entries {
+		n := e.name
+		if e.freeText {
+			n = "Type a model id…"
+		}
+		l.nameW = max(l.nameW, rlen(n))
+		if e.provider != "" {
+			l.showProv = true
+			l.provW = max(l.provW, rlen(e.provider))
+		}
+		if e.group != "" && !strings.EqualFold(e.group, e.provider) {
+			l.showMaker = true
+			l.makerW = max(l.makerW, rlen(e.group))
+		}
+		if e.byok {
+			l.byok = true
+		}
+		if p, ok := catalog.LookupModelPricing(e.label); ok {
+			l.inW = max(l.inW, rlen(fmtPrice(p.Input)))
+			l.cacheW = max(l.cacheW, rlen(fmtPrice(p.CacheRead)))
+			l.outW = max(l.outW, rlen(fmtPrice(p.Output)))
+		}
+		l.winW = max(l.winW, rlen(fmtWindow(e.window)))
+	}
+	l.nameW += 2 // room for " ✔"
+	if width <= 0 {
+		return l
+	}
+	budget := width - 2 // the ❯ marker column
+	for l.total() > budget {
+		switch {
+		case l.showMaker:
+			l.showMaker = false
+		case l.showCache:
+			l.showCache = false
+		case l.showWin:
+			l.showWin = false
+		case l.nameW > 16 && l.nameW >= l.provW:
+			l.nameW--
+		case l.showProv && l.provW > 8:
+			l.provW--
+		case l.nameW > 10:
+			l.nameW--
+		default:
+			return l
+		}
+	}
+	return l
+}
+
+func (l modelLayout) total() int {
+	t := l.nameW + 3 + l.inW + 3 + l.outW
+	if l.showProv {
+		t += 3 + l.provW
+	}
+	if l.showMaker {
+		t += 3 + l.makerW
+	}
+	if l.showCache {
+		t += 3 + l.cacheW
+	}
+	if l.showWin {
+		t += 3 + l.winW
+	}
+	if l.byok {
+		t += 6
+	}
+	return t
+}
+
+func (l modelLayout) header() string {
 	// optionList prefixes every row with 2 columns ("  " or "❯ "), so "Model" spans 2+nameW.
-	return padRightRunes("Model", 2+nameW) +
-		"   " + padLeftRunes("Input", inW) +
-		"   " + padLeftRunes("Cache", cacheW) +
-		"   " + padLeftRunes("Output", outW) +
-		"   " + padLeftRunes("Context", winW)
+	h := padRightRunes("Model", 2+l.nameW)
+	if l.showProv {
+		h += "   " + padRightRunes("Provider", l.provW)
+	}
+	if l.showMaker {
+		h += "   " + padRightRunes("Maker", l.makerW)
+	}
+	h += "   " + padLeftRunes("Input", l.inW)
+	if l.showCache {
+		h += "   " + padLeftRunes("Cache", l.cacheW)
+	}
+	h += "   " + padLeftRunes("Output", l.outW)
+	if l.showWin {
+		h += "   " + padLeftRunes("Context", l.winW)
+	}
+	return strings.TrimRight(h, " ")
+}
+
+func modelPickerHeader(entries []modelEntry) string {
+	return modelPickerLayout(entries, 0).header()
 }
 
 // modelPickerRows lays out the selector rows in aligned columns: friendly name
-// (✔ marks the session's model), Input / Cache / Output prices per MTok,
-// Context window, and a trailing byok tag when served on the user's own API
-// key. Rows are models only: no credential source is shown.
+// (✔ marks the session's model), the EXECUTION provider that will run it, the
+// maker when different, Input / Cache / Output prices per MTok (a dash when
+// unknown — never zero), Context window, and a trailing byok tag when served
+// on the user's own API key.
 func modelPickerRows(entries []modelEntry, orig string) []string {
-	const freeTextName = "Type a model id…"
-	nameW, inW, cacheW, outW, winW := modelPickerCols(entries)
+	return modelPickerRowsLayout(entries, orig, modelPickerLayout(entries, 0))
+}
+
+func modelPickerRowsLayout(entries []modelEntry, orig string, l modelLayout) []string {
 	out := make([]string, 0, len(entries))
 	for _, e := range entries {
 		if e.freeText {
-			out = append(out, freeTextName)
+			out = append(out, "Type a model id…")
 			continue
 		}
 		name := e.name
 		if e.label == orig {
-			name += " ✔"
+			name = truncRunes(name, l.nameW-2) + " ✔"
 		}
-		name = padRightRunes(name, nameW)
+		name = padRightRunes(truncRunes(name, l.nameW), l.nameW)
 		inStr, cacheStr, outStr := "-", "-", "-"
 		if p, ok := catalog.LookupModelPricing(e.label); ok {
-			inStr = fmtPrice(p.Input)
-			cacheStr = fmtPrice(p.CacheRead)
-			outStr = fmtPrice(p.Output)
+			inStr, cacheStr, outStr = fmtPrice(p.Input), fmtPrice(p.CacheRead), fmtPrice(p.Output)
 		}
-		w := fmtWindow(e.window)
-		winCell := ""
-		if w != "" || e.byok {
-			winCell = padLeftRunes(w, winW)
+		row := name
+		if l.showProv {
+			row += "   " + padRightRunes(truncRunes(e.provider, l.provW), l.provW)
 		}
-		row := name +
-			"   " + padLeftRunes(inStr, inW) +
-			"   " + padLeftRunes(cacheStr, cacheW) +
-			"   " + padLeftRunes(outStr, outW)
-		if winCell != "" {
-			row += "   " + winCell
+		if l.showMaker {
+			mk := e.group
+			if strings.EqualFold(mk, e.provider) {
+				mk = ""
+			}
+			row += "   " + padRightRunes(truncRunes(mk, l.makerW), l.makerW)
+		}
+		row += "   " + padLeftRunes(inStr, l.inW)
+		if l.showCache {
+			row += "   " + padLeftRunes(cacheStr, l.cacheW)
+		}
+		row += "   " + padLeftRunes(outStr, l.outW)
+		if l.showWin {
+			if w := fmtWindow(e.window); w != "" || e.byok {
+				row += "   " + padLeftRunes(w, l.winW)
+			}
 		}
 		if e.byok {
 			row += "  byok"

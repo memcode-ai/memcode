@@ -96,6 +96,16 @@ func (s *appState) statusRow() ui.Widget {
 		}}
 	}
 	spans := []ui.TextSpan{{Text: "○ idle", Style: s.sty.dim}}
+	// Background provider work (Bedrock sign-in, discovery, pricing) is
+	// transient activity: it lives here, in the one activity row, and never in
+	// the footer. It does not make the session busy, so input stays free.
+	if bl, bad := provider.BedrockStatusLine(); bl != "" {
+		if bad {
+			spans = []ui.TextSpan{{Text: "⚠ " + bl, Style: s.sty.warn}}
+		} else {
+			spans = []ui.TextSpan{{Text: string(spinFrames[s.spin%len(spinFrames)]) + " " + bl + "…", Style: s.sty.info}}
+		}
+	}
 	queuedCount := len(s.queued)
 	if s.w != nil && s.w.sess != nil {
 		queuedCount += len(s.w.sess.PlanDeferredTitles())
@@ -327,16 +337,6 @@ func (s *appState) footerRow() ui.Widget {
 	// /jobs shell count (these are detached agent processes, not in-session shells).
 	if n := s.agents; n > 0 {
 		add(fmt.Sprintf("%d agent%s", n, pluralS(n)), s.sty.info)
-	}
-	// Bedrock connections signing in or refreshing in the background (the
-	// cached catalog is already usable); a connection with no catalog that
-	// failed to sign in says so.
-	if bl, bad := provider.BedrockStatusLine(); bl != "" {
-		if bad {
-			add(bl, s.sty.warn)
-		} else {
-			add(string(spinFrames[s.spin%len(spinFrames)])+" "+bl, s.sty.info)
-		}
 	}
 	// Live in-session background shells (bash background:true, `$ cmd &`, promoted
 	// foreground commands). Same gating as agents: idle stays clean. The segment

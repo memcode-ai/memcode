@@ -209,3 +209,56 @@ func ResolveCredentialSource(name string) (Endpoint, bool) {
 	}
 	return Endpoint{}, false
 }
+
+// ProviderLabel names the EXECUTION provider behind a credential source, for
+// the model selector's Provider column: who runs the request and bills it,
+// which is not always the model's manufacturer (Claude through Bedrock is
+// executed by Bedrock). Several Bedrock connections are told apart by name.
+func ProviderLabel(source string) string {
+	switch source {
+	case "claude-sub":
+		return "Anthropic"
+	case "codex":
+		return "OpenAI"
+	case "copilot":
+		return "GitHub Copilot"
+	case "grok-sub":
+		return "xAI"
+	case SourceGateway:
+		return "Memcode"
+	case SourceEndpoint:
+		return "Endpoint"
+	}
+	if bedrock.IsSource(source) {
+		bedrockManagers.Lock()
+		n := len(bedrockManagers.m)
+		bedrockManagers.Unlock()
+		if n > 1 {
+			return "Bedrock · " + bedrock.ConnectionName(source)
+		}
+		return "Bedrock"
+	}
+	if v, ok := strings.CutPrefix(source, "ownkey:"); ok {
+		return vendorLabel(v) + " key"
+	}
+	return source
+}
+
+func vendorLabel(v string) string {
+	switch strings.ToLower(v) {
+	case "anthropic":
+		return "Anthropic"
+	case "openai":
+		return "OpenAI"
+	case "gemini", "google":
+		return "Google"
+	case "grok", "xai":
+		return "xAI"
+	case "vertex", "vertexai", "vertex-ai":
+		return "Vertex AI"
+	}
+	if v == "" {
+		return v
+	}
+	return strings.ToUpper(v[:1]) + v[1:]
+}

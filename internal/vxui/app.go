@@ -152,6 +152,9 @@ type appState struct {
 	modelSel         int
 	modelOrig        string       // the pin at picker-open time
 	modelEntries     []modelEntry // picker rows: the gateway-reported pinnable models
+	modelFilter      string       // the selector's search text (names, providers, makers)
+	modelTop         int          // first visible row of the selector's scrolling list
+	height           int          // terminal rows, for bounding tall lists
 	modelTyping      bool         // endpoint mode: the free-text id-entry stage is active
 	modelInput       []rune       // the id being typed in that stage
 
@@ -394,6 +397,9 @@ func (s *appState) InitState() {
 	if s.w.live {
 		if w, _, e := term.GetSize(os.Stdin.Fd()); e == nil {
 			s.width = w
+			if _, h, e2 := term.GetSize(os.Stdout.Fd()); e2 == nil {
+				s.height = h
+			}
 			s.w.sess.SetWidth(w) // seed the diff renderer's width so the first edit's diff isn't clipped to the 95-col fallback
 		}
 		if s.w.introMatrix {
@@ -1332,6 +1338,7 @@ func (s *appState) HandleEvent(ctx ui.EventContext, ev ui.Event) ui.EventResult 
 	if r, ok := ev.(ui.Resize); ok {
 		s.SetState(func() {
 			s.width = r.Cols
+			s.height = r.Rows
 			s.w.sess.SetWidth(r.Cols)
 		})
 		return ui.EventIgnored
