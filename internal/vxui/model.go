@@ -362,7 +362,6 @@ func (s *appState) persistModel(mut func(*config.Config)) {
 // borrowed by a modal): type + Backspace edit, Enter applies, Esc returns to
 // the list.
 func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
-	n := len(s.modelEntries)
 	if s.modelTyping {
 		switch key.String() {
 		case "Enter":
@@ -396,7 +395,7 @@ func (s *appState) handleModelKey(key vaxis.Key) ui.EventResult {
 		return ui.EventHandled // modal: swallow everything else
 	}
 	vis := s.visibleModels()
-	n = len(vis)
+	n := len(vis)
 	rows := s.modelListRows()
 	switch key.String() {
 	case "Tab":
