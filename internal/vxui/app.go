@@ -1887,7 +1887,8 @@ func (s *appState) resolveServingDefault() {
 	fctx, cancel := context.WithTimeout(s.w.ctx, 2*time.Second)
 	defer cancel()
 	vendor := ""
-	if info, err := provider.FetchModels(fctx); err == nil {
+	info, fetchErr := provider.FetchModels(fctx)
+	if fetchErr == nil {
 		vendor = info.DefaultVendor()
 		// The ladder's "everyday lane" guess lived here: mirror main_loop's
 		// {roles:["standard"], tier:"balanced"} verdict so the banner could
@@ -1902,7 +1903,33 @@ func (s *appState) resolveServingDefault() {
 				s.defaultVendor = vendor
 			}
 		})
+		if fetchErr == nil && !s.busy() {
+			s.settleStartingModel(info)
+		}
 	})
+}
+
+// settleStartingModel is the after-sign-in half of the first-run model check:
+// a model the user never chose moves onto one their account offers, and binds.
+func (s *appState) settleStartingModel(info provider.ModelsInfo) {
+	var notice string
+	s.updateConfig(func(cfg *config.Config) {
+		if !config.UnconfirmedSeed(cfg) {
+			return
+		}
+		notice = s.w.sess.SettleStartingModel(cfg, info, true)
+		if _, bound := s.w.sess.ExecutionBinding(); bound && notice == "" {
+			return
+		}
+		if err := s.w.sess.SelectExecutionBinding(s.w.sess.Pin(), ""); err == nil {
+			if b, ok := s.w.sess.ExecutionBinding(); ok {
+				cfg.ExecutionBinding = &b
+			}
+		}
+	})
+	if notice != "" {
+		s.sysln(notice)
+	}
 }
 
 // updateConfig is the ONE way the TUI mutates the on-disk config: it serializes

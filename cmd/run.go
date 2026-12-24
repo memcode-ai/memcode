@@ -180,10 +180,11 @@ for local gateway development. Never store keys in .memcode.`,
 			}
 			sess.SetPin(pin, win)
 			sess.SetPolicy(sessionPolicy(cfg.Root))
+			settleStartingModel(ctx, sess, cfg, modelFlag)
 			// The header must name the model that will actually serve. It used
 			// to print a config/provider default, which under Automatic was a
 			// guess and is now simply wrong.
-			model = pin
+			model = sess.Pin()
 		}
 		// A detached child (a delegated job, a scheduled task, a gateway job)
 		// runs on the binding its parent handed it — exactly that model on

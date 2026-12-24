@@ -38,6 +38,9 @@ import (
 type prefsFile struct {
 	PinnedModel  string `json:"pinned_model,omitempty"`
 	PinnedWindow int    `json:"pinned_window,omitempty"`
+	// PinSeeded marks a model the user never chose: the seed, until it has
+	// been checked against what their account offers (see UnconfirmedSeed).
+	PinSeeded bool `json:"pin_seeded,omitempty"`
 	// SessionRetentionDays is the user-level session retention (see SessionRetention).
 	SessionRetentionDays *int `json:"session_retention_days,omitempty"`
 	// PreventSleep is the user-level sleep-prevention setting ("ac"|"always"|"off").
@@ -104,8 +107,36 @@ func SaveUserPin(label string, window int) error {
 		return nil
 	}
 	p := loadUserPrefs()
-	p.PinnedModel, p.PinnedWindow = label, window
+	p.PinnedModel, p.PinnedWindow, p.PinSeeded = label, window, false
 	return writeUserPrefs(p)
+}
+
+// saveSeedPin records a starting model the user has not chosen, so it stays
+// open to being settled against their account.
+func saveSeedPin(label string, window int) error {
+	p := loadUserPrefs()
+	p.PinnedModel, p.PinnedWindow, p.PinSeeded = label, window, true
+	return writeUserPrefs(p)
+}
+
+// UnconfirmedSeed reports whether this workspace's model is still the starting
+// one: never picked by the user and never checked against their account.
+func UnconfirmedSeed(cfg *Config) bool {
+	p := loadUserPrefs()
+	return p.PinSeeded && (cfg == nil || cfg.PinnedModel == "" || cfg.PinnedModel == p.PinnedModel)
+}
+
+// SettleSeedPin records where the starting model landed. confirmed means the
+// account was consulted, so it is never moved again; otherwise (signed out) it
+// stays open for the next check. The caller saves cfg.
+func SettleSeedPin(cfg *Config, label string, window int, confirmed bool) error {
+	if cfg != nil {
+		cfg.PinnedModel, cfg.PinnedWindow = label, window
+	}
+	if confirmed {
+		return SaveUserPin(label, window)
+	}
+	return saveSeedPin(label, window)
 }
 
 // ResolvePin returns the model this session runs on, plus its context window.
@@ -169,7 +200,7 @@ func ResolvePinSeeded(cfg *Config, override string) (label string, window int, w
 	} else {
 		wsErr = errors.New("no workspace config")
 	}
-	usrErr = SaveUserPin(seed, w)
+	usrErr = saveSeedPin(seed, w)
 	if wsErr != nil && usrErr != nil {
 		warn = fmt.Errorf("could not record the model pin (workspace: %v; user: %v) — "+
 			"this session runs on %s, but the next one will seed again", wsErr, usrErr, seed)

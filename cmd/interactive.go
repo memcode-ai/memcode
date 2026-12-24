@@ -101,6 +101,7 @@ func runInteractive(ctx context.Context, mode permissions.Mode, modeExplicit boo
 		}
 		sess.SetPin(pin, win)
 		sess.SetPolicy(sessionPolicy(cfg.Root))
+		settleStartingModel(ctx, sess, cfg, "")
 	}
 	if cfg.ExecutionBinding != nil {
 		if loading, wait := provider.BedrockSourceLoading(cfg.ExecutionBinding.Source); loading {

@@ -85,7 +85,12 @@ func (s *appState) openModelSelector(purpose string) {
 		s.openEndpointSelector(ep, cur, purpose)
 		return
 	}
-	s.openModelPicker(s.selectorEntries(provider.CachedPins(), purpose), cur)
+	cached := s.selectorEntries(provider.CachedPins(), purpose)
+	if len(cached) == 0 {
+		// Enabled models are a display choice; say how to get one running.
+		s.sysln("none of your enabled models can run here — add a key with /apikeys, add credits, or change the list at memcode.ai/account/models")
+	}
+	s.openModelPicker(cached, cur)
 	go func() {
 		ctx, cancel := context.WithTimeout(s.w.ctx, 10*time.Second)
 		defer cancel()

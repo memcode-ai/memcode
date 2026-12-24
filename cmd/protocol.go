@@ -45,6 +45,7 @@ func runStreamJSON(ctx context.Context, mode permissions.Mode, chrome bool, resu
 		}
 		sess.SetPin(pin, win)
 		sess.SetPolicy(sessionPolicy(cfg.Root))
+		settleStartingModel(ctx, sess, cfg, modelFlag)
 	}
 	if bm := strings.TrimSpace(os.Getenv(provider.EnvBindModel)); bm != "" {
 		if err := sess.SelectExecutionBinding(bm, strings.TrimSpace(os.Getenv(provider.EnvBindSource))); err != nil {

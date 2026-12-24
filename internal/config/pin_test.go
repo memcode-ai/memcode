@@ -163,3 +163,25 @@ func TestOverrideNeverWarns(t *testing.T) {
 		t.Errorf("an override persists nothing, so it cannot warn: %v", warn)
 	}
 }
+
+// The seed stays open until the account is consulted; a user's pick never is.
+func TestSeedPinIsUnconfirmedUntilSettled(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	cfg := &Config{Root: t.TempDir()}
+	ResolvePin(cfg, "")
+	if !UnconfirmedSeed(cfg) {
+		t.Fatal("a fresh seed should be unconfirmed")
+	}
+	if err := SettleSeedPin(cfg, "opus", 1, false); err != nil || !UnconfirmedSeed(cfg) {
+		t.Fatalf("a signed-out move stays open (err=%v)", err)
+	}
+	if err := SettleSeedPin(cfg, "opus", 1, true); err != nil || UnconfirmedSeed(cfg) {
+		t.Fatalf("a confirmed model is settled (err=%v)", err)
+	}
+	if err := saveSeedPin("opus", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveUserPin("opus", 1); err != nil || UnconfirmedSeed(cfg) {
+		t.Fatalf("a pick is never a seed (err=%v)", err)
+	}
+}
