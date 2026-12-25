@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/gitsafe"
+	"github.com/memcode-ai/memcode/internal/sandbox"
 )
 
 // formatters maps a file extension to its canonical formatter (run IN PLACE, if-installed).
@@ -31,25 +32,84 @@ var formatters = map[string][]string{
 	".md": {"prettier", "--write"}, ".yaml": {"prettier", "--write"}, ".yml": {"prettier", "--write"},
 }
 
+// runsRepoCode are formatters that execute code the repository supplies
+// (prettier loads JavaScript config files and plugins).
+var runsRepoCode = map[string]bool{"prettier": true}
+
 // Format runs the canonical formatter for path's language, by extension, IN PLACE — if
 // that tool is on PATH. Best-effort: a missing tool or a formatter error (e.g. the edit
 // left a syntax error) is silently ignored; formatting is a courtesy, never a gate.
 // Returns the tool name when it ran, "" otherwise (for display).
+//
+// The formatter runs inside the same OS sandbox as the agent's shell commands,
+// without network. Where there is no sandbox to run it in, a formatter that
+// executes repository code is skipped.
 func Format(ctx context.Context, root, path string) string {
-	cmd, ok := formatters[strings.ToLower(filepath.Ext(path))]
+	argv, ok := formatters[strings.ToLower(filepath.Ext(path))]
 	if !ok {
 		return ""
 	}
-	if _, err := exec.LookPath(cmd[0]); err != nil {
+	if _, err := exec.LookPath(argv[0]); err != nil {
 		return ""
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	args := append(append([]string{}, cmd[1:]...), filepath.Join(root, path))
-	if exec.CommandContext(ctx, cmd[0], args...).Run() != nil {
+	name := argv[0]
+	argv = append(append([]string{}, argv...), filepath.Join(root, path))
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if !sandbox.Disabled() {
+		pol := sandbox.PolicyFor(false, root)
+		pol.DenyNetwork = true
+		switch {
+		case sandbox.Contains(pol):
+			line, ok := sandbox.WrapArgv(argv, pol)
+			if !ok {
+				return ""
+			}
+			cmd = exec.CommandContext(ctx, "/bin/sh", "-c", line)
+		case runsRepoCode[name]:
+			return ""
+		}
+	}
+	cmd.Dir = root
+	if cmd.Run() != nil {
 		return ""
 	}
-	return cmd[0]
+	return name
+}
+
+// InGitDir reports whether path (relative to root) is, or resolves to
+// something, inside a git directory. Files there configure what git runs, so
+// the file tools never write them.
+func InGitDir(root, path string) bool {
+	inside := func(p string) bool {
+		for _, part := range strings.Split(filepath.ToSlash(filepath.Clean(p)), "/") {
+			// Case-insensitive disks (and Windows' trailing dots) alias the name.
+			if strings.EqualFold(strings.TrimRight(part, ". "), ".git") {
+				return true
+			}
+		}
+		return false
+	}
+	if inside(path) {
+		return true
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return false
+	}
+	// Resolve the longest existing prefix of the target.
+	tail := ""
+	for dir := filepath.Join(realRoot, path); ; dir = filepath.Dir(dir) {
+		if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+			rel, err := filepath.Rel(realRoot, filepath.Join(resolved, tail))
+			return err == nil && inside(rel)
+		}
+		if dir == filepath.Dir(dir) {
+			return false
+		}
+		tail = filepath.Join(filepath.Base(dir), tail)
+	}
 }
 
 // Result reports the outcome of an edit.
@@ -70,6 +130,9 @@ type Result struct {
 // is captured for the agent to inspect.
 func Apply(ctx context.Context, root, path, oldString, newString string, replaceAll bool) (Result, error) {
 	abs := filepath.Join(root, path)
+	if InGitDir(root, path) {
+		return Result{}, fmt.Errorf("%s is inside a git directory, which the file tools don't write; change git settings with git commands", path)
+	}
 
 	// Create-new-file path.
 	if oldString == "" {

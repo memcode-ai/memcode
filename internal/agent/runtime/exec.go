@@ -1946,6 +1946,9 @@ func (s *Session) applyPatch(ctx context.Context, input json.RawMessage) toolRes
 		if err != nil {
 			return errResult("apply_patch: bad path " + e.Path + ": " + err.Error())
 		}
+		if edit.InGitDir(s.root, rel) {
+			return errResult("apply_patch: " + rel + " is inside a git directory, which the file tools don't write (nothing was applied)")
+		}
 		in.Edits[i].Path = rel
 	}
 	paths := make([]string, len(in.Edits))
