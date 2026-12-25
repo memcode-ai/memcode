@@ -1,15 +1,6 @@
 package email
 
-import (
-	"context"
-	"testing"
-
-	"github.com/memcode-ai/memcode/internal/channels"
-)
-
-type countSink struct{ n int }
-
-func (s *countSink) Deliver(context.Context, channels.Inbound) error { s.n++; return nil }
+import "testing"
 
 // A verdict header counts only when the mailbox provider itself wrote it: one a
 // sender put in the message, on a provider that added none, authorizes nobody.

@@ -22,7 +22,7 @@ and credentials, not about data leaving the machine.
 | | Workspace (normal sessions) | ReadOnly (Read Only, explorers) | Analytical (plan/research) |
 |---|---|---|---|
 | Writable | root + git common dir of every repo under it (linked worktrees, nested repos), `/tmp`, `$TMPDIR` (canonical; the command's `TMPDIR` points there), memcode's private sandbox cache, toolchain-reported stores, `allow_write` grants | tmp + private cache + toolchain stores | the session scratchpad only |
-| Write-protected inside | `.git/hooks`, `.git/config`, the root's shell startup files (liftable only by an explicit grant of that path, per command or session) | — | — |
+| Write-protected inside | each git dir's hooks, `config`, `config.worktree` and `commondir` (submodules and worktrees included), linked checkouts' `.git` files, the root's shell startup files (liftable only by an explicit grant of that path, per command or session). Git dirs and the folders above them can't be moved or removed. On Linux, a protected file that doesn't exist yet can't be covered | — | — |
 | Stored credentials, agent sockets, secret env vars | hidden unless explicitly granted (below) | hidden, never lifted | hidden, never lifted |
 | Network | on | on for Safe commands; **off** for a contained Medium command | off |
 
@@ -156,6 +156,13 @@ local-only ones run under ReadOnly containment with the network cut; others are
 refused. The LLM risk check is used only on hosts with no backend. **Plan** runs
 in the analytical sandbox: read-only inspection and scratchpad experiments, no
 project writes, no network.
+
+## File tools, formatters and saved scripts
+
+`edit_file` and `apply_patch` never write inside a git directory. Formatters run
+in the sandbox without network; where there is no sandbox, `prettier` (which
+loads the repository's config and plugins) is skipped. A saved script's body
+goes through the same gate as a `bash` command.
 
 ## Asking for more: `allow_write`
 

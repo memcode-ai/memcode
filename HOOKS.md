@@ -14,6 +14,9 @@ Two plain-JSON files you own, merged in order (user first, then project):
 | `~/.memcode/hooks.json` | every project |
 | `~/.memcode/projects/<project>/hooks.json` | this project (runs after user hooks); `memcode doctor` shows the folder |
 
+A `.memcode/hooks.json` inside a project is never read or imported: copy one you
+trust to the project folder above.
+
 Missing files are fine. Malformed JSON or a bad matcher becomes a one-time session
 warning — a broken hooks.json never takes the agent down.
 

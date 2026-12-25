@@ -338,8 +338,11 @@ func sedProgram(s string) Risk {
 			}
 			d := s[i]
 			i++
-			if !skip(d) || !skip(d) {
-				return max(risk, Medium)
+			// two sections: pattern and replacement
+			for section := 0; section < 2; section++ {
+				if !skip(d) {
+					return max(risk, Medium)
+				}
 			}
 			for c == 's' && i < n && strings.IndexByte(";\n} ", s[i]) < 0 {
 				switch f := s[i]; {
@@ -584,6 +587,13 @@ type localData struct {
 // data: substitutions, `read`, loops and `set --` over either.
 func taintedData(f *syntax.File) localData {
 	d := localData{vars: map[string]bool{}}
+	functions := map[string]bool{}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if fn, ok := n.(*syntax.FuncDecl); ok && fn.Name != nil {
+			functions[fn.Name.Value] = true
+		}
+		return true
+	})
 	for changed := true; changed; {
 		changed = false
 		mark := func(name string) {
@@ -626,6 +636,13 @@ func taintedData(f *syntax.File) localData {
 					return true
 				}
 				argv := wordsToArgv(x.Args)
+				if functions[argv[0]] { // its arguments become $1, $@ …
+					for _, w := range x.Args[1:] {
+						if d.word(w) && !d.positional {
+							d.positional, changed = true, true
+						}
+					}
+				}
 				switch argv[0] {
 				case "read", "mapfile", "readarray":
 					mark("REPLY")

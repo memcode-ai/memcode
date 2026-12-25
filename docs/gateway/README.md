@@ -297,7 +297,7 @@ endpoint over HTTPS (a tunnel in local dev) and point the platform's webhook at
 ### GitHub
 
 GitHub is an event source, not a chat surface. A failed `workflow_run` becomes an
-agent task; the result is routed to the chat conversation named by
+agent task (runs for a fork's branch are ignored); the result is routed to the chat conversation named by
 `github.reply_to` (e.g. `telegram:123456`). Deliveries are authenticated by
 HMAC-SHA256 over the raw body and de-duplicated on `X-GitHub-Delivery`;
 memcode's own bot and `memcode/*` branches are ignored so a fix run can't trigger

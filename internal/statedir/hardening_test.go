@@ -99,3 +99,22 @@ func TestMigrateSkipsSymlinks(t *testing.T) {
 		t.Fatal("a project symlink became the sessions directory")
 	}
 }
+
+// Task worktrees git knows about still move; a directory that merely carries
+// the name does not.
+func TestMigrateMovesOnlyRegisteredWorktrees(t *testing.T) {
+	t.Setenv(EnvHome, t.TempDir())
+	root := t.TempDir()
+	gitIn(t, root, "init", "-q")
+	gitIn(t, root, "commit", "-qm", "x", "--allow-empty")
+	gitIn(t, root, "worktree", "add", "-q", "--detach", filepath.Join(LegacyName, "worktrees", "t1"))
+	if _, err := os.Stat(filepath.Join(For(root), "worktrees", "t1", ".git")); err != nil {
+		t.Fatalf("registered worktree not moved: %v", err)
+	}
+	other := t.TempDir()
+	gitIn(t, other, "init", "-q")
+	put(t, filepath.Join(other, LegacyName, "worktrees", "x", "f"))
+	if _, err := os.Lstat(filepath.Join(For(other), "worktrees")); err == nil {
+		t.Fatal("an unregistered directory became task worktrees")
+	}
+}
