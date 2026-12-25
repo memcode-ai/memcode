@@ -17,13 +17,9 @@ import (
 const maxScriptMatches = 6
 
 // useScript drives the script tool. LIST/FIND are read-only (never gated) — they only
-// describe what's already saved. SAVE/DELETE/RUN each get exactly ONE coarse permission
-// decision (s.gate — the same Yes/remember/cancel card edits use), never a deep look inside
-// the script: the commands a script is MADE OF were already approved (per-command, by the
-// real bash gate) the moment they first ran live — that's what earned the script its "this
-// is repeatable" status. Re-classifying its contents on every replay would be redundant,
-// over-cautious, and exactly the bespoke-permissions layer this tool must NOT add. So `run`
-// asks "run script X?" once, then executes straight through — no inner classifier.
+// describe what's already saved. SAVE/DELETE are gated like any file write. RUN goes
+// through the shell gate on the script's body, exactly as if it were typed into bash: a
+// saved file is just a command, and saving one approves nothing it does.
 func (s *Session) useScript(ctx context.Context, input json.RawMessage) toolResult {
 	var in tools.ScriptInput
 	if err := json.Unmarshal(input, &in); err != nil {
@@ -87,13 +83,8 @@ func (s *Session) findScripts(query string) toolResult {
 	return textResult(strings.TrimRight(b.String(), "\n"))
 }
 
-// runScript hands the saved body to execution under a SINGLE, script-level permission
-// decision — not bash's per-command risk classifier. The classifier/gate already did its
-// job on every command that went into this script WHILE it was being run live and approved
-// (that's what made it worth saving); re-litigating that content command-by-command on
-// every replay is exactly the redundant, over-cautious layer this tool must NOT add. So a
-// saved script gets ONE gate — "run script <slug>?" — mirroring save/delete's card, honoring
-// the same session "don't ask again" — and then runs straight through runGatedCommand.
+// runScript runs the saved body under the shell gate (classifier, deny list,
+// remembered rules, read-only modes), then executes it like a bash call.
 func (s *Session) runScript(ctx context.Context, slug string, background bool) toolResult {
 	sc, ok := scripts.Get(s.root, slug)
 	if !ok {
@@ -111,13 +102,11 @@ func (s *Session) runScript(ctx context.Context, slug string, background bool) t
 		}
 		return errResult(msg + " List them with script{list:true}.")
 	}
-	if ok, reason := s.gate(ctx, permissions.Medium, false, ApprovalRequest{
-		Title: sc.Slug, Label: "Run script", Detail: clip(sc.Description, 200), Editable: true,
-		Risk: permissions.Medium.String(),
-	}); !ok {
-		return errResult("script not run: " + reason)
+	ok, command, denial := s.gateShell(ctx, sc.Body, "", false)
+	if !ok {
+		return errResult("script not run: " + denial)
 	}
-	tr := s.runGatedCommand(ctx, sc.Body, "", background)
+	tr := s.runGatedCommand(ctx, command, "", background)
 	if !tr.isError {
 		scripts.RecordRun(s.root, slug)
 	}

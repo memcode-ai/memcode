@@ -40,7 +40,7 @@ const (
 	Fetch            = "fetch"             // fetch a specific URL and return its text
 	Skill            = "skill"             // recruit an installed skill's expert guidance on demand (gated)
 	Task             = "task"              // turn recurring work into a durable autonomous task (gated; asks when underspecified)
-	Script           = "script"            // save/find/run/delete a reusable multi-step command sequence (each gated ONCE at the script level, not per inner command)
+	Script           = "script"            // save/find/run/delete a reusable multi-step command sequence (run is gated like bash)
 	Artifact         = "artifact"          // publish/update/list/delete a self-contained HTML page hosted at memcode.ai (publish gated)
 	Websites         = "websites"          // make memcode websites locally (git-like: create/develop, then push/publish to memcode.ai) and manage hosted ones
 	Knowledge        = "knowledge"         // consult memcode's baseline facts/idioms for a stack (ungated reference)
@@ -378,14 +378,13 @@ type (
 		Find  string `json:"find,omitempty"`  // search query → matching pack names
 		Topic string `json:"topic,omitempty"` // exact pack name → its full Facts + Idioms (ungated)
 	}
-	// ScriptInput drives the script tool: SAVE/DELETE/RUN each get exactly ONE coarse
-	// permission decision (never a deep look inside the script — its commands were already
-	// approved, per-command, the moment they first ran live); LIST/FIND are read-only.
+	// ScriptInput drives the script tool: SAVE/DELETE are gated like a file write,
+	// RUN like a bash command; LIST/FIND are read-only.
 	ScriptInput struct {
 		Save        string `json:"save,omitempty"`        // slug (lowercase-hyphen) to save/update — pairs with description + command (gated)
 		Description string `json:"description,omitempty"` // one-line description for `save`
 		Command     string `json:"command,omitempty"`     // the command body for `save`
-		Run         string `json:"run,omitempty"`         // exact saved slug to execute (gated once, at the script level — its contents are NOT re-classified)
+		Run         string `json:"run,omitempty"`         // exact saved slug to execute (its body is gated like a bash command)
 		Background  bool   `json:"background,omitempty"`  // `run`: start detached instead of blocking (long-running scripts)
 		List        bool   `json:"list,omitempty"`        // list every saved script (read-only)
 		Find        string `json:"find,omitempty"`        // search saved scripts by topic (read-only)
@@ -841,12 +840,12 @@ func Defs() []wire.ToolDef {
 		},
 		{
 			Name:        Script,
-			Description: "Save, find, run, and delete reusable multi-step command SEQUENCES — a proven recipe (\"rebuild the cli\", \"commit, push, deploy\") replayed by name instead of re-derived every time. `list`/`find` are read-only. `run` asks ONCE — \"run script X?\" — and then executes; it does NOT re-classify or re-approve the individual commands inside (those were already vetted, live, the first time the sequence ran and earned its \"this is repeatable\" status). `save` after you've run a sequence and seen it work (your judgment, not a special ceremony) — one script per distinct operation, named for what it does. `delete` soft-removes one (recoverable, not gone for good).",
+			Description: "Save, find, run, and delete reusable multi-step command SEQUENCES — a proven recipe (\"rebuild the cli\", \"commit, push, deploy\") replayed by name instead of re-derived every time. `list`/`find` are read-only. `run` puts the saved body through the same permission gate as a bash command. `save` after you've run a sequence and seen it work (your judgment, not a special ceremony) — one script per distinct operation, named for what it does. `delete` soft-removes one (recoverable, not gone for good).",
 			InputSchema: obj(map[string]any{
 				"save":        str("slug (lowercase-hyphen) to save or update — pairs with description + command (gated)"),
 				"description": str("one-line description of what the script does, for `save`"),
 				"command":     str("the command body to save, for `save`"),
-				"run":         str("exact saved slug to execute — gated ONCE at the script level, not per inner command"),
+				"run":         str("exact saved slug to execute — its body is gated like a bash command"),
 				"background":  boolean("with `run`: start detached instead of blocking, for a long-running script (dev server/watcher)"),
 				"list":        boolean("list every saved script (read-only)"),
 				"find":        str("search query: saved scripts matching a topic (read-only)"),

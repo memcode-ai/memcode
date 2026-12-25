@@ -20,8 +20,7 @@ func scriptsPointer(saved []scripts.Script) string {
 	}
 	return "SAVED SCRIPTS — reusable multi-step command sequences from past work (e.g. \"rebuild the cli\", " +
 		"\"commit, push, deploy\"). Use the `script` tool: `find`/`list` to see what's saved, `run` to replay one by " +
-		"slug — it asks ONCE (\"run script X?\"), then executes; it does NOT re-classify the commands inside (they " +
-		"were already vetted, live, the first time the sequence ran). Before RE-DERIVING a sequence you've likely " +
+		"slug — the body goes through the same permission gate as a bash command. Before RE-DERIVING a sequence you've likely " +
 		"run before, check `script{find:\"...\"}` first. After a multi-step sequence you just ran WORKS, consider " +
 		"`script{save:...}` it for next time — your judgment, not a required ceremony."
 }

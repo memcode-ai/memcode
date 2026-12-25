@@ -201,9 +201,8 @@ func TestScriptRunUnknownSlugSuggestsNearMatch(t *testing.T) {
 	}
 }
 
-// TestScriptRunGatedOnce: `run` on a KNOWN slug is gated exactly ONCE, at the script level
-// ("run script X?") — NOT re-classified/re-approved command-by-command the way a raw bash
-// call would be. A decline reports a clean error and never executes the command.
+// TestScriptRunGatedOnce: `run` on a KNOWN slug asks once, with the ordinary
+// command card for its body. A decline reports a clean error and never executes the command.
 func TestScriptRunGatedOnce(t *testing.T) {
 	s := scriptSession(t)
 	dir := t.TempDir()
@@ -213,7 +212,7 @@ func TestScriptRunGatedOnce(t *testing.T) {
 	asked := 0
 	s.approve = func(_ context.Context, r ApprovalRequest) ApprovalDecision {
 		asked++
-		if r.Title != "make-a-file" || r.Label != "Run script" {
+		if r.Label != "Bash command" {
 			t.Errorf("unexpected approval request: %+v", r)
 		}
 		return Denied("not now")
@@ -223,7 +222,7 @@ func TestScriptRunGatedOnce(t *testing.T) {
 		t.Errorf("declined run should report not-run: %q", r.text())
 	}
 	if asked != 1 {
-		t.Errorf("run must go through exactly one script-level ask, got %d", asked)
+		t.Errorf("run must go through exactly one ask, got %d", asked)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "out.txt")); err == nil {
 		t.Error("declined run must not actually execute the command")
@@ -235,7 +234,7 @@ func TestScriptRunGatedOnce(t *testing.T) {
 }
 
 // TestScriptRunApprovedExecutesAndRecordsRun: an approved run actually executes the saved
-// body and bumps the run counter — WITHOUT the classifier ever weighing in a second time.
+// body and bumps the run counter — with one approval.
 func TestScriptRunApprovedExecutesAndRecordsRun(t *testing.T) {
 	sandboxtest.RequireExecution(t) // the script runs through the sandboxed bash path
 	s := scriptSession(t)
