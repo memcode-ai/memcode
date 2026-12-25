@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // formatters maps a file extension to its canonical formatter (run IN PLACE, if-installed).
@@ -196,7 +198,7 @@ func gitDiff(ctx context.Context, root, path string) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		return ""
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "diff", "--", path).Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "diff", "--", path).Output()
 	if err != nil {
 		return ""
 	}

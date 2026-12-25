@@ -3,8 +3,9 @@ package autonomy
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 type GeneratedIndex struct {
@@ -20,7 +21,7 @@ func InitializeGeneratedWorkspace(home string) (string, error) {
 		return "", err
 	}
 	if _, err := os.Stat(filepath.Join(root, ".git")); os.IsNotExist(err) {
-		cmd := exec.Command("git", "init", "--quiet")
+		cmd := gitsafe.Command("init", "--quiet")
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return "", fmt.Errorf("initialize generated workspace: %v: %s", err, out)
@@ -30,7 +31,7 @@ func InitializeGeneratedWorkspace(home string) (string, error) {
 }
 func CommitGenerated(root, message string) error {
 	for _, args := range [][]string{{"add", "--all"}, {"-c", "user.name=Memcode Personal", "-c", "user.email=personal@localhost", "commit", "--quiet", "--allow-empty", "-m", message}} {
-		cmd := exec.Command("git", args...)
+		cmd := gitsafe.Command(args...)
 		cmd.Dir = root
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("git %v: %v: %s", args, err, out)
@@ -39,7 +40,7 @@ func CommitGenerated(root, message string) error {
 	return nil
 }
 func RollbackGenerated(root, revision string) error {
-	cmd := exec.Command("git", "reset", "--hard", revision)
+	cmd := gitsafe.Command("reset", "--hard", revision)
 	cmd.Dir = root
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("rollback generated workspace: %v: %s", err, out)

@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/atomicfile"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	detachedjobs "github.com/memcode-ai/memcode/internal/jobs"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/todos"
@@ -294,7 +294,7 @@ func porcelainPaths(porcelain string) map[string]string {
 
 func recoveryWorktreeState(ctx context.Context, root string) (string, bool, string) {
 	git := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd := gitsafe.CommandContext(ctx, args...)
 		cmd.Dir = root
 		return cmd.Output()
 	}

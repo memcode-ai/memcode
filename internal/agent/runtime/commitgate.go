@@ -2,11 +2,11 @@ package runtime
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/events"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // commitGateOK is the "commit before a large work block?" check, run at the
@@ -118,17 +118,17 @@ func (s *Session) CommitGateNeeded(ctx context.Context) bool {
 // staging everything IS their instruction. Failure warns and proceeds — a
 // mixed diff beats a bricked apply.
 func (s *Session) checkpointCommit(ctx context.Context) {
-	if out, err := exec.CommandContext(ctx, "git", "-C", s.root, "add", "-A").CombinedOutput(); err != nil {
+	if out, err := gitsafe.CommandContext(ctx, "-C", s.root, "add", "-A").CombinedOutput(); err != nil {
 		s.printf("%s\n", metaStyle.Render("  ⎿ checkpoint commit failed (git add): "+clip(strings.TrimSpace(string(out)), 120)+" — continuing on the dirty tree"))
 		return
 	}
 	msg := "checkpoint: uncommitted work before plan execution"
-	out, err := exec.CommandContext(ctx, "git", "-C", s.root, "commit", "-m", msg).CombinedOutput()
+	out, err := gitsafe.CommandContext(ctx, "-C", s.root, "commit", "-m", msg).CombinedOutput()
 	if err != nil {
 		s.printf("%s\n", metaStyle.Render("  ⎿ checkpoint commit failed: "+clip(strings.TrimSpace(string(out)), 120)+" — continuing on the dirty tree"))
 		return
 	}
-	sha, _ := exec.CommandContext(ctx, "git", "-C", s.root, "rev-parse", "--short", "HEAD").Output()
+	sha, _ := gitsafe.CommandContext(ctx, "-C", s.root, "rev-parse", "--short", "HEAD").Output()
 	s.printf("%s\n", metaStyle.Render("  ⎿ checkpointed your changes as "+strings.TrimSpace(string(sha))+" — executing the plan on a clean tree"))
 	s.emit(ctx, events.KindCommandExecuted, map[string]any{"command": "git commit (pre-plan checkpoint)", "via": "commit-gate"})
 }

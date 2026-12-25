@@ -2,11 +2,11 @@ package runtime
 
 import (
 	"context"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/sources"
 	"github.com/memcode-ai/memcode/internal/structure"
 )
@@ -59,7 +59,7 @@ func (s *Session) Orientation(ctx context.Context) Orientation {
 }
 
 func branchName(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "symbolic-ref", "--short", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "symbolic-ref", "--short", "HEAD").Output()
 	if err != nil {
 		return ""
 	}

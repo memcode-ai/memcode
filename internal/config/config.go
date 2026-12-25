@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/memcode-ai/memcode/internal/atomicfile"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/wire"
@@ -536,7 +537,7 @@ func gitToplevel(start string) (string, bool) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", false
 	}
-	cmd := exec.Command("git", "-C", start, "rev-parse", "--show-toplevel")
+	cmd := gitsafe.Command("-C", start, "rev-parse", "--show-toplevel")
 	out, err := cmd.Output()
 	if err != nil {
 		return "", false

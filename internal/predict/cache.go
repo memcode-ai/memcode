@@ -5,11 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/focus"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/store"
 )
 
@@ -95,7 +95,7 @@ func StoreCached(ctx context.Context, st store.Store, root, fingerprint, text st
 
 // Head returns the current HEAD SHA (empty outside a repo).
 func Head(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}

@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/events"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/sources"
@@ -147,7 +147,7 @@ func ensureInitialized(ctx context.Context) (*config.Config, error) {
 // currentHead returns the repo's HEAD sha, or "" if it can't be determined (no git,
 // no commits) — in which case auto-refresh is skipped (nothing reliable to compare).
 func currentHead(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}

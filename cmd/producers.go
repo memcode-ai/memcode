@@ -3,13 +3,13 @@ package cmd
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/memcode-ai/memcode/internal/gitlog"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/producer"
 	"github.com/memcode-ai/memcode/internal/structure"
 )
@@ -112,7 +112,7 @@ func rank(m map[string]int) []kv {
 // recentFiles maps each recent commit (short hash) to the files it changed.
 func recentFiles(ctx context.Context, root string, n int) map[string][]string {
 	out := map[string][]string{}
-	cmd := exec.CommandContext(ctx, "git", "-C", root, "log", "-n", fmt.Sprintf("%d", n),
+	cmd := gitsafe.CommandContext(ctx, "-C", root, "log", "-n", fmt.Sprintf("%d", n),
 		"--name-only", "--format=\x01%h")
 	res, err := cmd.Output()
 	if err != nil {

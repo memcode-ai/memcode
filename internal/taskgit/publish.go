@@ -3,8 +3,9 @@ package taskgit
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // Publishing an autonomous change is entirely deterministic. The model decided
@@ -216,7 +217,7 @@ func MergeConflicts(ctx context.Context, repo, remote, defaultBranch, head strin
 	}
 	// merge-tree --write-tree performs the merge in memory and exits non-zero on
 	// conflict. Available since git 2.38; older gits report ok=false.
-	cmd := exec.CommandContext(ctx, "git", "merge-tree", "--write-tree", target, head)
+	cmd := gitsafe.CommandContext(ctx, "merge-tree", "--write-tree", target, head)
 	cmd.Dir = repo
 	out, err := cmd.CombinedOutput()
 	if err == nil {

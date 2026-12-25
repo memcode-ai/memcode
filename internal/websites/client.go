@@ -21,12 +21,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/atomicfile"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
 )
@@ -153,7 +153,7 @@ func New() (*Client, error) {
 }
 
 func execGit(dir string, args ...string) error {
-	cmd := exec.Command("git", args...)
+	cmd := gitsafe.Command(args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	if err != nil {

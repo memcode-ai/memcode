@@ -7,12 +7,12 @@ package predict
 
 import (
 	"context"
-	"os/exec"
 	"strings"
 
 	"github.com/memcode-ai/memcode/internal/agent/focus"
 	"github.com/memcode-ai/memcode/internal/agent/secrets"
 	"github.com/memcode-ai/memcode/internal/gitlog"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/objectives"
 	"github.com/memcode-ai/memcode/internal/producer"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
@@ -129,7 +129,7 @@ func UserPrompt(ev Evidence) (user string) {
 // --- deterministic git helpers ---
 
 func dirtyFiles(ctx context.Context, root string) []string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "status", "--porcelain").Output()
 	if err != nil {
 		return nil
 	}
@@ -151,7 +151,7 @@ func dirtyFiles(ctx context.Context, root string) []string {
 }
 
 func workingDiff(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "diff").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "diff").Output()
 	if err != nil {
 		return ""
 	}
@@ -159,7 +159,7 @@ func workingDiff(ctx context.Context, root string) string {
 }
 
 func recentlyChanged(ctx context.Context, root string, nCommits int) []string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "show", "--name-only", "--format=").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "show", "--name-only", "--format=").Output()
 	if err != nil {
 		return nil
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/gateway/occurrence"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/task"
 	"github.com/memcode-ai/memcode/internal/taskrun"
 )
@@ -145,10 +146,10 @@ func checkTaskVisibility(root string) taskVisibility {
 	// whenever any pattern MATCHES, including a negation, so a healthy repo
 	// whose !tasks/** rule matched would be reported as shadowed. -q exits 0
 	// only when the path is genuinely excluded.
-	if err := exec.Command("git", "-C", root, "check-ignore", "-q", probe).Run(); err != nil {
+	if err := gitsafe.Command("-C", root, "check-ignore", "-q", probe).Run(); err != nil {
 		return taskVisibility{} // visible, or not a git repo
 	}
-	out, err := exec.Command("git", "-C", root, "check-ignore", "-v", probe).Output()
+	out, err := gitsafe.Command("-C", root, "check-ignore", "-v", probe).Output()
 	if err != nil {
 		return taskVisibility{Remedy: RemedyLines, Shadowed: true}
 	}

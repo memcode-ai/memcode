@@ -14,6 +14,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/jobs"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/store"
@@ -369,11 +370,11 @@ func (s *Session) runSiteWorker(ctx context.Context, client *websites.Client, l 
 // dirtyStamp summarizes uncommitted changes, so a pass that edited files
 // is told apart from one that changed nothing.
 func dirtyStamp(dir string) string {
-	out, _ := exec.Command("git", "-C", dir, "status", "--porcelain").Output()
+	out, _ := gitsafe.Command("-C", dir, "status", "--porcelain").Output()
 	if len(out) == 0 {
 		return ""
 	}
-	h, _ := exec.Command("git", "-C", dir, "diff", "HEAD").Output()
+	h, _ := gitsafe.Command("-C", dir, "diff", "HEAD").Output()
 	return fmt.Sprintf("%x", sha256.Sum256(append(out, h...)))
 }
 

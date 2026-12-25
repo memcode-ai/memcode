@@ -12,6 +12,8 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // List returns project files as slash paths relative to root, excluding anything git ignores
@@ -58,7 +60,7 @@ func gitList(ctx context.Context, root string) ([]string, bool) {
 		return nil, false
 	}
 	// tracked + untracked-not-ignored = what git considers part of the project.
-	cmd := exec.CommandContext(ctx, "git", "-C", root,
+	cmd := gitsafe.CommandContext(ctx, "-C", root,
 		"ls-files", "--cached", "--others", "--exclude-standard", "-z")
 	out, err := cmd.Output()
 	if err != nil {

@@ -9,7 +9,7 @@
 // autonomous task is a standing instruction a team reviews and commits like
 // code, so it belongs with the code (see internal/task).
 //
-// Leaf package on purpose (stdlib only): everything that touches project state
+// Leaf package on purpose (stdlib and internal/gitsafe only): everything that touches project state
 // imports it, and config imports half the tree.
 package statedir
 
@@ -17,11 +17,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // LegacyName is the per-project directory memcode used to create inside the
@@ -260,7 +261,7 @@ func hasLink(path string) bool {
 
 // registeredWorktrees reports whether git lists a worktree inside dir.
 func registeredWorktrees(root, dir string) bool {
-	out, err := gitCommand(root, "worktree", "list", "--porcelain", "-z").Output()
+	out, err := gitsafe.Command("-C", root, "worktree", "list", "--porcelain", "-z").Output()
 	if err != nil {
 		return false
 	}
@@ -271,11 +272,6 @@ func registeredWorktrees(root, dir string) bool {
 		}
 	}
 	return false
-}
-
-// gitCommand runs git in root without letting the repo's config start programs.
-func gitCommand(root string, args ...string) *exec.Cmd {
-	return exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", root}, args...)...)
 }
 
 func copyTree(from, to string) error {
@@ -300,14 +296,14 @@ func repairWorktrees(root, dir string) {
 	if err != nil {
 		return
 	}
-	args := []string{"worktree", "repair"}
+	args := []string{"-C", root, "worktree", "repair"}
 	for _, e := range entries {
 		if e.IsDir() {
 			args = append(args, filepath.Join(dir, e.Name()))
 		}
 	}
-	if len(args) > 2 {
-		_ = gitCommand(root, args...).Run()
+	if len(args) > 4 {
+		_ = gitsafe.Command(args...).Run()
 	}
 }
 
@@ -316,7 +312,7 @@ func repairWorktrees(root, dir string) {
 // itself (as a link or a submodule).
 func trackedUnder(root, dir string) (names map[string]bool, whole bool) {
 	names = map[string]bool{}
-	out, err := gitCommand(root, "ls-files", "-z", "--", ":(icase)"+dir).Output()
+	out, err := gitsafe.Command("-C", root, "ls-files", "-z", "--", ":(icase)"+dir).Output()
 	if err != nil {
 		return names, false // not a git repo: only inert state moves anyway
 	}

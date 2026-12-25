@@ -15,13 +15,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/agent/edit"
 	"github.com/memcode-ai/memcode/internal/agent/gitporcelain"
 	"github.com/memcode-ai/memcode/internal/events"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/store"
 )
 
@@ -263,11 +263,11 @@ func claimEvidence(outcome string, f fileState) string {
 // --- git helpers ---
 
 func isGitRepo(ctx context.Context, root string) bool {
-	return exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--is-inside-work-tree").Run() == nil
+	return gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "--is-inside-work-tree").Run() == nil
 }
 
 func dirtySet(ctx context.Context, root string) map[string]bool {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "status", "--porcelain").Output()
 	set := map[string]bool{}
 	if err != nil {
 		return set
@@ -291,7 +291,7 @@ func committedSince(ctx context.Context, root, baseline, path string) bool {
 	if baseline == "" {
 		return false
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", root,
+	out, err := gitsafe.CommandContext(ctx, "-C", root,
 		"log", "--oneline", baseline+"..HEAD", "--", path).Output()
 	if err != nil {
 		return false
@@ -307,7 +307,7 @@ func committedSinceTime(ctx context.Context, root, path string, since time.Time)
 	if since.IsZero() {
 		return false
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", root,
+	out, err := gitsafe.CommandContext(ctx, "-C", root,
 		"log", "--oneline", "--since", since.UTC().Format(time.RFC3339), "--", path).Output()
 	if err != nil {
 		return false

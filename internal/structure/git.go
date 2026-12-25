@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/gitlog"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // gitRepo gathers ownership and change-frequency signals by shelling out to git.
@@ -28,7 +29,7 @@ func newGit(root string) *gitRepo {
 		return g
 	}
 	// `git rev-parse` succeeds only inside a work tree.
-	cmd := exec.Command("git", "-C", root, "rev-parse", "--is-inside-work-tree")
+	cmd := gitsafe.Command("-C", root, "rev-parse", "--is-inside-work-tree")
 	if out, err := cmd.Output(); err == nil && strings.TrimSpace(string(out)) == "true" {
 		g.available = true
 	}
@@ -97,7 +98,7 @@ func (g *gitRepo) stats(ctx context.Context, relpath string) (commits, recent in
 	cutoff := time.Now().AddDate(0, 0, -recentWindowDays).Unix()
 
 	authors := map[string]int{}
-	cmd := exec.CommandContext(ctx, "git", "-C", g.root, "log", "--format=%an|%ct", "--", relpath)
+	cmd := gitsafe.CommandContext(ctx, "-C", g.root, "log", "--format=%an|%ct", "--", relpath)
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, 0, nil
@@ -166,7 +167,7 @@ func (g *gitRepo) recentActivity(ctx context.Context, relpath string) (churn, ac
 		"--since", strconv.Itoa(recentWindowDays) + " days ago",
 		"--no-merges", "--date=format:%Y-%m-%d", "--format=D%cd", "--numstat", "--", relpath}
 	args = append(args, generatedExcludes...) // don't let lockfiles/build output inflate churn
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := gitsafe.CommandContext(ctx, args...)
 	out, err := cmd.Output()
 	if err != nil {
 		return 0, 0

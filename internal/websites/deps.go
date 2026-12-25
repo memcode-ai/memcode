@@ -35,6 +35,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // Policy limits for a package outside the kit.
@@ -182,7 +184,7 @@ func kitFromTarGz(r io.Reader) (Kit, error) {
 // BaselineKit is the dependency set the site itself started from: package.json
 // in its first commit. The fallback when the current template can't be read.
 func BaselineKit(dir string) (Kit, error) {
-	out, err := exec.Command("git", "-C", dir, "rev-list", "--max-parents=0", "HEAD").Output()
+	out, err := gitsafe.Command("-C", dir, "rev-list", "--max-parents=0", "HEAD").Output()
 	if err != nil {
 		return Kit{}, fmt.Errorf("finding the site's first commit: %w", err)
 	}
@@ -190,7 +192,7 @@ func BaselineKit(dir string) (Kit, error) {
 	if len(roots) == 0 {
 		return Kit{}, errors.New("the site has no commits")
 	}
-	raw, err := exec.Command("git", "-C", dir, "show", roots[len(roots)-1]+":package.json").Output()
+	raw, err := gitsafe.Command("-C", dir, "show", roots[len(roots)-1]+":package.json").Output()
 	if err != nil {
 		return Kit{}, fmt.Errorf("reading the site's original package.json: %w", err)
 	}

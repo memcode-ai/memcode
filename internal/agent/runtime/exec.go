@@ -19,6 +19,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/secrets"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/events"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	detachedjobs "github.com/memcode-ai/memcode/internal/jobs"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
@@ -1686,7 +1687,7 @@ func (s *Session) ripgrep(ctx context.Context, input json.RawMessage) toolResult
 	case inGitRepo(sctx, s.root):
 		// git grep honors .gitignore for tracked AND untracked files (--untracked),
 		// so the fallback respects ignores instead of scanning the whole tree.
-		cmd = exec.CommandContext(sctx, "git", "-C", s.root, "grep", "-nIE", "--no-color", "--untracked",
+		cmd = gitsafe.CommandContext(sctx, "-C", s.root, "grep", "-nIE", "--no-color", "--untracked",
 			"-e", in.Query, "--", path, ":(exclude,glob)**/node_modules/**")
 	default:
 		// Last resort (no rg, not a git repo): can't read .gitignore, so exclude a
@@ -1713,7 +1714,7 @@ func (s *Session) ripgrep(ctx context.Context, input json.RawMessage) toolResult
 func hasExec(name string) bool { _, err := exec.LookPath(name); return err == nil }
 
 func inGitRepo(ctx context.Context, root string) bool {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--is-inside-work-tree").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "--is-inside-work-tree").Output()
 	return err == nil && strings.TrimSpace(string(out)) == "true"
 }
 
@@ -1736,7 +1737,7 @@ func (s *Session) gitDiff(ctx context.Context, input json.RawMessage) toolResult
 		}
 		args = append(args, "--", in.Path)
 	}
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	out, err := gitsafe.CommandContext(ctx, args...).Output()
 	if err != nil {
 		return errResult("git diff failed: " + err.Error())
 	}

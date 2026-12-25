@@ -11,6 +11,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // githubTool is a TYPED surface over the `gh` CLI: PRs, issues, and CI status in
@@ -90,7 +91,7 @@ func (s *Session) prCreatePreflight(ctx context.Context, base string) string {
 	run := func(args ...string) (string, error) {
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(cctx, "git", args...)
+		cmd := gitsafe.CommandContext(cctx, args...)
 		cmd.Dir = s.root
 		out, err := cmd.CombinedOutput()
 		return strings.TrimSpace(string(out)), err

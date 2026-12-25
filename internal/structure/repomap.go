@@ -16,10 +16,10 @@ package structure
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strings"
 
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/repofiles"
 	"github.com/memcode-ai/memcode/internal/store"
 )
@@ -249,7 +249,7 @@ func gitDirtyFiles(ctx context.Context, root string) []string {
 }
 
 func gitIn(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd := gitsafe.CommandContext(ctx, args...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	return string(out), err

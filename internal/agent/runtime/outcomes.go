@@ -21,13 +21,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/events"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/lessons"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
@@ -483,7 +483,7 @@ func (s *Session) sessionDigest(t outcomeSession) string {
 // committed and uncommitted human changes alike.
 func (s *Session) gitDiffFiles(ctx context.Context, baseline string, files []string) string {
 	args := append([]string{"-C", s.root, "diff", baseline, "--"}, files...)
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	out, err := gitsafe.CommandContext(ctx, args...).Output()
 	if err != nil {
 		return ""
 	}

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/lsp"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/sandbox"
@@ -303,7 +304,7 @@ func Render(rs []Result) string {
 // State marker that openProject's freshen writes) to the current HEAD. ok=false when
 // there's nothing to compare (non-git, or never scanned).
 func indexFresh(ctx context.Context, st store.Store, root string) (fresh, ok bool) {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return false, false
 	}

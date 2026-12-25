@@ -14,13 +14,13 @@ import (
 	"fmt"
 	"hash/fnv"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/memcode-ai/memcode/internal/gitlog"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/objectives"
 	"github.com/memcode-ai/memcode/internal/stack"
@@ -424,7 +424,7 @@ func eventText(p json.RawMessage) string {
 }
 
 func gitHead(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -432,7 +432,7 @@ func gitHead(ctx context.Context, root string) string {
 }
 
 func gitBranch(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--abbrev-ref", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "--abbrev-ref", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -442,7 +442,7 @@ func gitBranch(ctx context.Context, root string) string {
 // gitPorcelain returns `git status --porcelain` — the uncommitted working tree.
 // Empty means a clean tree (everything committed).
 func gitPorcelain(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "status", "--porcelain").Output()
 	if err != nil {
 		return ""
 	}

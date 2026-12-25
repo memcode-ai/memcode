@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"time"
 
@@ -14,6 +13,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/config"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/store"
@@ -99,11 +99,11 @@ func runVariant(ctx context.Context, repoRoot, model string, runner *llm.Runner,
 		return runtime.Result{}, 0, err
 	}
 	defer func() {
-		_ = exec.Command("git", "-C", repoRoot, "worktree", "remove", "--force", wt).Run()
+		_ = gitsafe.Command("-C", repoRoot, "worktree", "remove", "--force", wt).Run()
 		_ = os.RemoveAll(wt)
 	}()
 
-	if out, err := exec.CommandContext(ctx, "git", "-C", repoRoot, "worktree", "add", "--detach", wt, "HEAD").CombinedOutput(); err != nil {
+	if out, err := gitsafe.CommandContext(ctx, "-C", repoRoot, "worktree", "add", "--detach", wt, "HEAD").CombinedOutput(); err != nil {
 		return runtime.Result{}, 0, fmt.Errorf("worktree add: %v: %s", err, out)
 	}
 

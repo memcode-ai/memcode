@@ -10,6 +10,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/doctor"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/provider"
 )
 
@@ -19,7 +20,7 @@ func gitBranch(root string) string {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "(unknown)"
 	}
-	out, err := exec.Command("git", "-C", root, "symbolic-ref", "--short", "HEAD").Output()
+	out, err := gitsafe.Command("-C", root, "symbolic-ref", "--short", "HEAD").Output()
 	if err != nil {
 		return "(detached HEAD)"
 	}

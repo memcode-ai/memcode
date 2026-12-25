@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // Commit is one entry from git history.
@@ -127,7 +129,7 @@ func workTreeRoot(ctx context.Context, dir string) (string, bool) {
 	if _, err := exec.LookPath("git"); err != nil {
 		return "", false
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "--show-toplevel").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", dir, "rev-parse", "--show-toplevel").Output()
 	if err != nil {
 		return "", false
 	}
@@ -159,7 +161,7 @@ func logRecords(ctx context.Context, root string, args ...string) []Commit {
 		return nil
 	}
 	full := append([]string{"-C", root, "log", "-z", "--date=short", "--format=" + format}, args...)
-	out, err := exec.CommandContext(ctx, "git", full...).Output()
+	out, err := gitsafe.CommandContext(ctx, full...).Output()
 	if err != nil {
 		return nil
 	}

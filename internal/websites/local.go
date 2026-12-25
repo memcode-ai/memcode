@@ -20,11 +20,11 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/statedir"
 )
 
@@ -44,7 +44,7 @@ func (l LocalSite) NeedsPush() bool {
 	if !l.Pushed() {
 		return true
 	}
-	if out, err := exec.Command("git", "-C", l.Source, "status", "--porcelain").Output(); err != nil || len(strings.TrimSpace(string(out))) > 0 {
+	if out, err := gitsafe.Command("-C", l.Source, "status", "--porcelain").Output(); err != nil || len(strings.TrimSpace(string(out))) > 0 {
 		return true
 	}
 	head, err := gitHead(l.Source)
@@ -205,7 +205,7 @@ func (c *Client) commitManaged(dir, message string) error {
 		return err
 	}
 	// Nothing staged → nothing to commit; not an error.
-	if exec.Command("git", "-C", dir, "diff", "--cached", "--quiet").Run() == nil {
+	if gitsafe.Command("-C", dir, "diff", "--cached", "--quiet").Run() == nil {
 		return nil
 	}
 	return c.runGit(dir, "-c", "user.name=memcode", "-c", "user.email=websites@memcode.ai",
@@ -340,7 +340,7 @@ func (c *Client) checkNotBehind(ctx context.Context, dir, siteID string) error {
 	if err != nil {
 		return fmt.Errorf("checking memcode.ai for changes: %w", err)
 	}
-	if !ok || exec.Command("git", "-C", dir, "merge-base", "--is-ancestor", remote, "HEAD").Run() == nil {
+	if !ok || gitsafe.Command("-C", dir, "merge-base", "--is-ancestor", remote, "HEAD").Run() == nil {
 		return nil
 	}
 	return ErrBehind
@@ -369,7 +369,7 @@ func (c *Client) CatchUp(ctx context.Context, l LocalSite) (bool, error) {
 }
 
 func gitRev(dir, rev string) (string, error) {
-	out, err := exec.Command("git", "-C", dir, "rev-parse", rev).Output()
+	out, err := gitsafe.Command("-C", dir, "rev-parse", rev).Output()
 	return strings.TrimSpace(string(out)), err
 }
 
@@ -415,10 +415,10 @@ func (c *Client) Checkpoint(dir, since, message string) (string, error) {
 		if since == "" {
 			return "", nil
 		}
-		out, _ := exec.Command("git", "-C", dir, "diff", "--shortstat", since, "HEAD").Output()
+		out, _ := gitsafe.Command("-C", dir, "diff", "--shortstat", since, "HEAD").Output()
 		return strings.TrimSpace(string(out)), nil
 	}
-	out, _ := exec.Command("git", "-C", dir, "diff", "--shortstat", "HEAD").Output()
+	out, _ := gitsafe.Command("-C", dir, "diff", "--shortstat", "HEAD").Output()
 	return strings.TrimSpace(string(out)), nil
 }
 
@@ -427,7 +427,7 @@ func ChangedFiles(dir, since string) []string {
 	if since == "" {
 		return nil
 	}
-	out, err := exec.Command("git", "-C", dir, "diff", "--name-only", since, "HEAD").Output()
+	out, err := gitsafe.Command("-C", dir, "diff", "--name-only", since, "HEAD").Output()
 	if err != nil {
 		return nil
 	}

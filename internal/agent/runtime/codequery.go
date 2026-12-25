@@ -12,6 +12,7 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/agent/secrets"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // code_query is a DETERMINISTIC codebase oracle: it answers "where does X live /
@@ -107,7 +108,7 @@ func CodeQuery(ctx context.Context, root, query, scope string) (string, bool) {
 		cmd = exec.CommandContext(sctx, "rg", "--line-number", "--no-heading", "--color", "never",
 			"-i", "--glob", "!**/node_modules/**", "-e", alt, sc)
 	case inGitRepo(sctx, root):
-		cmd = exec.CommandContext(sctx, "git", "-C", root, "grep", "-nI", "--no-color", "--untracked",
+		cmd = gitsafe.CommandContext(sctx, "-C", root, "grep", "-nI", "--no-color", "--untracked",
 			"-i", "-E", "-e", alt, "--", sc, ":(exclude,glob)**/node_modules/**")
 	default:
 		cmd = exec.CommandContext(sctx, "grep", "-rnIE", "-i", alt, sc)

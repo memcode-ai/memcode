@@ -39,6 +39,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/browser"
 	"github.com/memcode-ai/memcode/internal/checkpoint"
 	"github.com/memcode-ai/memcode/internal/events"
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/hooks"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/lsp"
@@ -1535,7 +1536,7 @@ func (s *Session) hashSet(paths []string) map[string]string {
 }
 
 func gitHead(ctx context.Context, root string) string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "HEAD").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "rev-parse", "HEAD").Output()
 	if err != nil {
 		return ""
 	}
@@ -1548,7 +1549,7 @@ func gitHead(ctx context.Context, root string) string {
 func gitDiffLines(ctx context.Context, root string, files []string) int {
 	total := 0
 	for _, f := range files {
-		out, err := exec.CommandContext(ctx, "git", "-C", root, "diff", "--numstat", "--", f).Output()
+		out, err := gitsafe.CommandContext(ctx, "-C", root, "diff", "--numstat", "--", f).Output()
 		if err == nil && len(strings.TrimSpace(string(out))) > 0 {
 			fields := strings.Fields(string(out))
 			if len(fields) >= 2 {
@@ -1605,7 +1606,7 @@ func (s *Session) GitStat(ctx context.Context) GitStat {
 // untrackedFiles returns the repo's untracked paths from a single porcelain scan (the
 // "??" entries). One git call, not one per file.
 func untrackedFiles(ctx context.Context, root string) []string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "status", "--porcelain").Output()
 	if err != nil {
 		return nil
 	}
@@ -1626,7 +1627,7 @@ func numstat(ctx context.Context, root string, staged bool) (files, added, remov
 	if staged {
 		args = append(args, "--cached")
 	}
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	out, err := gitsafe.CommandContext(ctx, args...).Output()
 	if err != nil {
 		return 0, 0, 0
 	}
@@ -1651,7 +1652,7 @@ func gitDiffStat(ctx context.Context, root string, files []string) string {
 		return ""
 	}
 	args := append([]string{"-C", root, "diff", "--stat", "--"}, files...)
-	out, err := exec.CommandContext(ctx, "git", args...).Output()
+	out, err := gitsafe.CommandContext(ctx, args...).Output()
 	if err != nil {
 		return ""
 	}
@@ -1701,7 +1702,7 @@ func looksLikeVerify(cmd string) bool {
 // changedFiles returns paths with uncommitted modifications OR new untracked
 // files (so agent-created files are attributed too).
 func changedFiles(ctx context.Context, root string) []string {
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "status", "--porcelain").Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "status", "--porcelain").Output()
 	if err != nil {
 		return nil
 	}

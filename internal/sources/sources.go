@@ -13,12 +13,12 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 	"github.com/memcode-ai/memcode/internal/repofiles"
 	"github.com/memcode-ai/memcode/internal/store"
 )
@@ -185,7 +185,7 @@ func gitLastDate(ctx context.Context, root, path string) string {
 	if path == "" {
 		path = "."
 	}
-	out, err := exec.CommandContext(ctx, "git", "-C", root, "log", "-1", "--format=%ad", "--date=short", "--", path).Output()
+	out, err := gitsafe.CommandContext(ctx, "-C", root, "log", "-1", "--format=%ad", "--date=short", "--", path).Output()
 	if err != nil {
 		return ""
 	}

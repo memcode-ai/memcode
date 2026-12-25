@@ -7,10 +7,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/memcode-ai/memcode/internal/gitsafe"
 )
 
 // Zip writes a shareable copy of the site at dir to out: the project's own
@@ -92,7 +93,7 @@ func excludedPath(rel string) bool {
 
 func shareableFiles(dir string) ([]string, error) {
 	var files []string
-	cmd := exec.Command("git", "-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+	cmd := gitsafe.Command("-C", dir, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
 	if raw, err := cmd.Output(); err == nil {
 		for _, p := range bytes.Split(raw, []byte{0}) {
 			if rel := string(p); rel != "" && !excludedPath(rel) {
