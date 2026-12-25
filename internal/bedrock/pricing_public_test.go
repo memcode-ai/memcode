@@ -71,16 +71,16 @@ func queryItems(rows []bulkRow, region string) []string {
 
 var fmRows = []bulkRow{
 	// New-style usagetypes (Claude 4.7+): standard + global + 1h writes.
-	{"A1", "Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_input_tokens_standard-Units", od, "1M tokens", "4.4000000000"},
-	{"A2", "Claude Opus 5.5", "Output tokens", "USE1-MP:USE1_output_tokens_standard-Units", od, "1M tokens", "22.0000000000"},
-	{"A3", "Claude Opus 5.5", "Prompt cache read input tokens", "USE1-MP:USE1_cache_read_tokens_standard-Units", od, "1M tokens", "0.2200000000"},
-	{"A4", "Claude Opus 5.5", "Prompt cache write input tokens", "USE1-MP:USE1_cache_write_tokens_standard-Units", od, "1M tokens", "5.5000000000"},
-	{"A5", "Claude Opus 5.5", "Prompt cache write input tokens", "USE1-MP:USE1_cache_write_tokens_1h_standard-Units", od, "1M tokens", "8.8000000000"},
-	{"A6", "Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_input_tokens_global_standard-Units", od, "1M tokens", "4.0000000000"},
-	{"A7", "Claude Opus 5.5", "Output tokens", "USE1-MP:USE1_output_tokens_global_standard-Units", od, "1M tokens", "20.0000000000"},
-	{"A8", "Claude Opus 5.5", "Prompt cache write input tokens", "USE1-MP:USE1_cache_write_tokens_1h_global_standard-Units", od, "1M tokens", "8.0000000000"},
+	{"A1", "Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_input_tokens_standard-Units", od, "1M tokens", "4.4000000000"},
+	{"A2", "Claude Opus 5.6", "Output tokens", "USE1-MP:USE1_output_tokens_standard-Units", od, "1M tokens", "22.0000000000"},
+	{"A3", "Claude Opus 5.6", "Prompt cache read input tokens", "USE1-MP:USE1_cache_read_tokens_standard-Units", od, "1M tokens", "0.2200000000"},
+	{"A4", "Claude Opus 5.6", "Prompt cache write input tokens", "USE1-MP:USE1_cache_write_tokens_standard-Units", od, "1M tokens", "5.5000000000"},
+	{"A5", "Claude Opus 5.6", "Prompt cache write input tokens", "USE1-MP:USE1_cache_write_tokens_1h_standard-Units", od, "1M tokens", "8.8000000000"},
+	{"A6", "Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_input_tokens_global_standard-Units", od, "1M tokens", "4.0000000000"},
+	{"A7", "Claude Opus 5.6", "Output tokens", "USE1-MP:USE1_output_tokens_global_standard-Units", od, "1M tokens", "20.0000000000"},
+	{"A8", "Claude Opus 5.6", "Prompt cache write input tokens", "USE1-MP:USE1_cache_write_tokens_1h_global_standard-Units", od, "1M tokens", "8.0000000000"},
 	// Long-context tier: a separate rate the flat card can't express.
-	{"A9", "Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_input_tokens_long_ctx_standard-Units", od, "1M tokens", "8.8000000000"},
+	{"A9", "Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_input_tokens_long_ctx_standard-Units", od, "1M tokens", "8.8000000000"},
 	// Old-style usagetypes (Claude 4.6): the 1h write is "CacheWrite1h…".
 	{"B1", "Claude Sonnet 4.6", "Input tokens", "USE1-MP:USE1_InputTokenCount-Units", od, "1M tokens", "3.3000000000"},
 	{"B2", "Claude Sonnet 4.6", "Output tokens", "USE1-MP:USE1_OutputTokenCount-Units", od, "1M tokens", "16.5000000000"},
@@ -97,7 +97,7 @@ var fmRows = []bulkRow{
 	{"D2", "Claude Instant", "Input tokens", "USE1-MP:USE1_InputTokenCount-Units", od, "1M tokens", "3.26"},
 	{"D3", "Claude Instant", "Output tokens", "USE1-MP:USE1_OutputTokenCount-Units", od, "1M tokens", "2.4"},
 	// Ultrafast is its own tier.
-	{"E1", "Claude Opus 5.5", "Input tokens ultrafast", "USE1-MP:USE1_input_tokens_ultrafast-Units", od, "1M tokens", "30"},
+	{"E1", "Claude Opus 5.6", "Input tokens ultrafast", "USE1-MP:USE1_input_tokens_ultrafast-Units", od, "1M tokens", "30"},
 }
 
 var brRows = []bulkRow{
@@ -170,15 +170,15 @@ func TestFetchPublicPrices(t *testing.T) {
 		b.Versions["AmazonBedrock"] != "20261211204013" || b.Versions["AmazonBedrockFoundationModels"] != "20261215191321" {
 		t.Fatalf("provenance = %q %q %v", b.Source, b.SourceLabel(), b.Versions)
 	}
-	std, ok := b.RatesFor(Model{Name: "Claude Opus 5.5"}, rcGeo)
+	std, ok := b.RatesFor(Model{Name: "Claude Opus 5.6"}, rcGeo)
 	if !ok || !approx(std.Input, 4.4) || !approx(std.Output, 22) || !approx(std.CacheRead, 0.22) || !approx(std.CacheWrite, 5.5) || !approx(std.CacheWrite1h, 8.8) {
-		t.Fatalf("Opus 5.5 geo = %+v %v (long-context / ultrafast rates must not leak in)", std, ok)
+		t.Fatalf("Opus 5.6 geo = %+v %v (long-context / ultrafast rates must not leak in)", std, ok)
 	}
 	if !strings.HasPrefix(std.Source, PriceSourcePublic+" ") {
 		t.Fatalf("card source = %q", std.Source)
 	}
-	if g, ok := b.RatesFor(Model{Name: "Claude Opus 5.5"}, rcGlobal); !ok || !approx(g.Input, 4) || !approx(g.Output, 20) || !approx(g.CacheWrite1h, 8) {
-		t.Fatalf("Opus 5.5 global = %+v %v", g, ok)
+	if g, ok := b.RatesFor(Model{Name: "Claude Opus 5.6"}, rcGlobal); !ok || !approx(g.Input, 4) || !approx(g.Output, 20) || !approx(g.CacheWrite1h, 8) {
+		t.Fatalf("Opus 5.6 global = %+v %v", g, ok)
 	}
 	if s, ok := b.RatesFor(Model{Name: "Claude Sonnet 4.6"}, rcRegion); !ok || !approx(s.CacheWrite, 4.125) || !approx(s.CacheWrite1h, 6.6) || !approx(s.Input, 3.3) {
 		t.Fatalf("Sonnet 4.6 = %+v %v (old-style CacheWrite1h… must be the 1h rate, not the 5m one)", s, ok)

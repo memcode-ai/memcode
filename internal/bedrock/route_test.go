@@ -12,14 +12,14 @@ func tgt(id string, kind TargetKind, ep Endpoint, scope string) Target {
 }
 
 var (
-	opusGlobal = tgt("global.anthropic.claude-opus-5-5", KindSystem, EndpointRuntime, "global")
-	opusUS     = tgt("us.anthropic.claude-opus-5-5", KindSystem, EndpointRuntime, "us")
-	opusRegion = tgt("anthropic.claude-opus-5-5", KindFoundation, EndpointRuntime, "region")
+	opusGlobal = tgt("global.anthropic.claude-opus-5-6", KindSystem, EndpointRuntime, "global")
+	opusUS     = tgt("us.anthropic.claude-opus-5-6", KindSystem, EndpointRuntime, "us")
+	opusRegion = tgt("anthropic.claude-opus-5-6", KindFoundation, EndpointRuntime, "region")
 	opusApp    = tgt("arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/abc", KindApplication, EndpointRuntime, "application")
 )
 
 func opusModel(targets ...Target) Model {
-	return Model{ID: "claude-opus-5-5", BaseID: "anthropic.claude-opus-5-5", CatalogID: "claude-opus-5-5", Name: "Claude Opus 5.5", Provider: "Anthropic", Targets: targets}
+	return Model{ID: "claude-opus-5-6", BaseID: "anthropic.claude-opus-5-6", CatalogID: "claude-opus-5-6", Name: "Claude Opus 5.6", Provider: "Anthropic", Targets: targets}
 }
 
 func TestTargetRoutingClass(t *testing.T) {
@@ -106,12 +106,12 @@ func TestChooseRestrictionsNeverWiden(t *testing.T) {
 func TestChoosePin(t *testing.T) {
 	m := opusModel(opusGlobal, opusUS, opusRegion, opusApp)
 	conn := Connection{Name: "x", Region: region1, Routing: RoutingInRegion,
-		Targets: map[string]string{"claude-opus-5-5": opusApp.InvocationID}}
+		Targets: map[string]string{"claude-opus-5-6": opusApp.InvocationID}}
 	rc, err := Choose(m, conn)
 	if err != nil || rc.Target.InvocationID != opusApp.InvocationID {
 		t.Fatalf("pin = %v %v, want the pinned application profile", rc.Target.InvocationID, err)
 	}
-	conn.Targets["claude-opus-5-5"] = "eu.anthropic.claude-opus-5-5"
+	conn.Targets["claude-opus-5-6"] = "eu.anthropic.claude-opus-5-6"
 	if _, err := Choose(m, conn); err == nil || !strings.Contains(err.Error(), "not found in discovery") {
 		t.Fatalf("unknown pin must error, got %v", err)
 	}
@@ -176,15 +176,15 @@ func TestChooseRouteFidelityFromRegistry(t *testing.T) {
 	}
 
 	// A model on no supported endpoint has no route.
-	if _, err := Choose(Model{BaseID: "anthropic.claude-opus-5-5", Name: "x"}, conn); err == nil {
+	if _, err := Choose(Model{BaseID: "anthropic.claude-opus-5-6", Name: "x"}, conn); err == nil {
 		t.Fatal("no targets must error")
 	}
 }
 
 func TestRegistryAndEffective(t *testing.T) {
-	c, ok := Lookup("anthropic.claude-opus-5-5")
+	c, ok := Lookup("anthropic.claude-opus-5-6")
 	if !ok || !AgentReady(c) || c.Cache1h != Yes {
-		t.Fatalf("Claude Opus 5.5 registry = %+v %v", c, ok)
+		t.Fatalf("Claude Opus 5.6 registry = %+v %v", c, ok)
 	}
 	if c, _ := Lookup("meta.llama3-8b-instruct-v1:0"); c.Tools != No || AgentReady(c) {
 		t.Fatal("Llama 3.0 must be marked no-tools")
@@ -377,9 +377,9 @@ func TestLimitsFor(t *testing.T) {
 		t.Fatalf("gpt-oss limits = %+v", l)
 	}
 
-	opus := Model{ID: "claude-opus-5-5", BaseID: "anthropic.claude-opus-5-5", CatalogID: "claude-opus-5-5"}
+	opus := Model{ID: "claude-opus-5-6", BaseID: "anthropic.claude-opus-5-6", CatalogID: "claude-opus-5-6"}
 	c, _ = Lookup(opus.BaseID)
-	if l = LimitsFor(opus, c, conn); l.Source != LimitCatalog || l.Window != catalog.ContextWindow("claude-opus-5-5") || l.MaxOutput != catalog.MaxOutputTokens("claude-opus-5-5") {
+	if l = LimitsFor(opus, c, conn); l.Source != LimitCatalog || l.Window != catalog.ContextWindow("claude-opus-5-6") || l.MaxOutput != catalog.MaxOutputTokens("claude-opus-5-6") {
 		t.Fatalf("catalog-mapped opus limits = %+v", l)
 	}
 	// Registry (Bedrock-specific) limits win over the catalog entry.
@@ -388,7 +388,7 @@ func TestLimitsFor(t *testing.T) {
 	}
 
 	// Overrides win, per field; keyed by canonical id (base id also accepted).
-	conn.Limits = map[string]Limit{"claude-opus-5-5": {Window: 300000}, "acme.chat-v1:0": {Window: 65536, MaxOutput: 100000}}
+	conn.Limits = map[string]Limit{"claude-opus-5-6": {Window: 300000}, "acme.chat-v1:0": {Window: 65536, MaxOutput: 100000}}
 	if l = LimitsFor(opus, c, conn); l.Window != 300000 || l.Source != LimitOverride || l.MaxOutputSource != LimitCatalog {
 		t.Fatalf("override = %+v", l)
 	}

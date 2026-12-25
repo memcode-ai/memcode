@@ -8,9 +8,9 @@ func TestDisplayName(t *testing.T) {
 	for in, want := range map[string]string{
 		"gemini-4-carbon":                   "Gemini 4 Carbon",
 		"gemini-pro":                        "Gemini 4 Carbon",
-		"claude-opus-5-5":                   "Opus 5.5",
+		"claude-opus-5-6":                   "Opus 5.6",
 		"grok-4.7":                          "Grok 4.7",
-		"accounts/fireworks/models/glm-5p3": "GLM-5.3",
+		"accounts/fireworks/models/glm-5p4": "GLM-5.4",
 		"org/some-unknown-model":            "some-unknown-model",
 	} {
 		if got := DisplayName(in); got != want {

@@ -45,16 +45,16 @@ func TestModelPricingRealIDs(t *testing.T) {
 		{"accounts/fireworks/models/glm-5p1", 1.40, 4.40},
 		{"accounts/fireworks/models/kimi-k3p1-pro", 2.00, 10.00}, // its own Fireworks card, NOT the kimi family rule
 		{"accounts/fireworks/models/kimi-k3", 2.00, 10.00},       // alias -> K3.1 Pro
-		{"accounts/fireworks/models/qwen3p8-max", 2.00, 6.00},
+		{"accounts/fireworks/models/qwen3p8-max", 1.50, 4.50},
 		{"accounts/fireworks/models/qwen3p8-2p4t-a95b", 2.00, 6.00}, // legacy path
 		// Decommissioned 2026-09-25 and aliased onto V4.1 Flash, so they price as Flash.
-		{"accounts/fireworks/models/deepseek-v4-pro-0813", 0.30, 1.20},
-		{"deepseek-v4-pro", 0.30, 1.20},
-		{"accounts/fireworks/models/deepseek-v4p1-flash", 0.30, 1.20}, // alias -> the 1017 build
-		{"accounts/fireworks/models/deepseek-v4p1-flash-1017", 0.30, 1.20},
+		{"accounts/fireworks/models/deepseek-v4-pro-0813", 0.15, 0.60},
+		{"deepseek-v4-pro", 0.15, 0.60},
+		{"accounts/fireworks/models/deepseek-v4p1-flash", 0.15, 0.60}, // alias -> the 1214 build
+		{"accounts/fireworks/models/deepseek-v4p1-flash-1017", 0.15, 0.60},
 		// Superseded but still deployed on Fireworks: without its own rate row this
 		// falls to the $1.40/$4.40 Fireworks floor and bills 6x.
-		{"accounts/fireworks/models/deepseek-v4-flash-0731", 0.30, 1.20},
+		{"accounts/fireworks/models/deepseek-v4-flash-0731", 0.15, 0.60},
 		{"accounts/fireworks/models/glm-5p3", 1.40, 4.40},
 		{"accounts/fireworks/models/glm-5p3-flash", 0.15, 0.50},
 		{"claude-opus-5-5", 4, 20},              // Opus 5.5 is cheaper than Opus 5
@@ -94,10 +94,10 @@ func TestModelPricingByLabel(t *testing.T) {
 		in    float64
 	}{
 		{"astra", 8}, {"sol", 2}, {"terra", 1}, {"luna", 0.1}, {"opus", 4}, {"grok-4.6", 2},
-		{"glm-5p2", 1.40}, {"kimi-k3", 2.00}, {"kimi-k3p1-pro", 2.00}, {"qwen3p8-max", 2.00},
+		{"glm-5p2", 1.40}, {"kimi-k3", 2.00}, {"kimi-k3p1-pro", 2.00}, {"qwen3p8-max", 1.50},
 		{"fable", 8}, {"sonnet", 2}, {"haiku", 0.1}, {"gemini-pro", 4}, {"gemini-flash", 1.5},
 		// deepseek-v4-pro is an alias onto V4.1 Flash as of the 2026-09-25 decommission.
-		{"deepseek-v4-pro", 0.30}, {"deepseek-v4-flash", 0.30},
+		{"deepseek-v4-pro", 0.15}, {"deepseek-v4-flash", 0.15},
 		{"gemini-flash-lite", 0.3},
 	}
 	for _, c := range cases {
@@ -110,8 +110,8 @@ func TestModelPricingByLabel(t *testing.T) {
 	if got := ContextWindow("glm-5p2"); got != 1_048_576 {
 		t.Errorf("ContextWindow(label glm-5p2) = %d, want 1048576", got)
 	}
-	if got := ContextWindow("qwen3p8-max"); got != 262_144 {
-		t.Errorf("ContextWindow(label qwen3p8-max) = %d, want 262144", got)
+	if got := ContextWindow("qwen3p8-max"); got != 1_048_576 {
+		t.Errorf("ContextWindow(label qwen3p8-max) = %d, want 1048576", got)
 	}
 }
 
@@ -123,7 +123,7 @@ func TestContextWindowFireworks(t *testing.T) {
 		{"accounts/fireworks/models/glm-5p2", 1_048_576},       // alias -> GLM 5.3 // was defaulting to 200K
 		{"accounts/fireworks/models/kimi-k3p1-pro", 1_048_576}, // k3 ≠ the kimi-k2 262K case
 		{"accounts/fireworks/models/kimi-k3", 1_048_576},       // alias -> K3.1 Pro
-		{"accounts/fireworks/models/qwen3p8-max", 262_144},
+		{"accounts/fireworks/models/qwen3p8-max", 1_048_576},
 		{"accounts/fireworks/models/qwen3p8-2p4t-a95b", 262_144}, // legacy path, still deployed
 		{"accounts/fireworks/models/glm-5p3", 1_048_576},
 		{"accounts/fireworks/models/glm-5p3-flash", 1_048_576},
@@ -165,13 +165,13 @@ func TestModelPricingCacheRates(t *testing.T) {
 		{"accounts/fireworks/models/glm-5p2", 0.26, 1.75}, // alias -> GLM 5.3 cache rate
 		{"accounts/fireworks/models/kimi-k3", 0.20, 2.5},  // alias -> K3.1 Pro
 		// Qwen 3.8 Max publishes $0.25 cached, NOT the 0.1x default this used to inherit.
-		{"accounts/fireworks/models/qwen3p8-max", 0.25, 2.5},
+		{"accounts/fireworks/models/qwen3p8-max", 0.075, 1.875},
 		{"accounts/fireworks/models/qwen3p8-2p4t-a95b", 0.25, 2.5}, // legacy path prices the same
 		{"accounts/fireworks/models/glm-5p3", 0.26, 1.75},
 		{"accounts/fireworks/models/glm-5p3-flash", 0.03, 0.1875},
-		{"accounts/fireworks/models/deepseek-v4p1-flash-1017", 0.006, 0.375},
-		{"accounts/fireworks/models/deepseek-v4-pro-0813", 0.006, 0.375}, // alias -> V4.1 Flash
-		{"accounts/fireworks/models/deepseek-v4-flash-0731", 0.006, 0.375},
+		{"accounts/fireworks/models/deepseek-v4p1-flash-1017", 0.003, 0.1875},
+		{"accounts/fireworks/models/deepseek-v4-pro-0813", 0.003, 0.1875}, // alias -> V4.1 Flash
+		{"accounts/fireworks/models/deepseek-v4-flash-0731", 0.003, 0.1875},
 		{"gpt-image-2", 0.8, 10},
 	}
 	for _, c := range cases {
@@ -364,26 +364,32 @@ func TestPromoPricingWindows(t *testing.T) {
 // always win over an alias.
 func TestRetiredModelAliases(t *testing.T) {
 	for _, c := range []struct{ alias, wantID string }{
-		{"deepseek-v4-pro", "accounts/fireworks/models/deepseek-v4p1-flash-1017"},
-		{"accounts/fireworks/models/deepseek-v4-pro-0813", "accounts/fireworks/models/deepseek-v4p1-flash-1017"},
-		{"accounts/fireworks/models/deepseek-v4-flash-0731", "accounts/fireworks/models/deepseek-v4p1-flash-1017"},
-		{"accounts/fireworks/models/deepseek-v4-flash-vision-exp", "accounts/fireworks/models/deepseek-v4p1-flash-1017"},
-		{"accounts/fireworks/models/deepseek-v4p1-flash", "accounts/fireworks/models/deepseek-v4p1-flash-1017"},
+		{"deepseek-v4-pro", "accounts/fireworks/models/deepseek-v4p1-flash-1214"},
+		{"accounts/fireworks/models/deepseek-v4-pro-0813", "accounts/fireworks/models/deepseek-v4p1-flash-1214"},
+		{"accounts/fireworks/models/deepseek-v4-flash-0731", "accounts/fireworks/models/deepseek-v4p1-flash-1214"},
+		{"accounts/fireworks/models/deepseek-v4-flash-vision-exp", "accounts/fireworks/models/deepseek-v4p1-flash-1214"},
+		{"accounts/fireworks/models/deepseek-v4p1-flash", "accounts/fireworks/models/deepseek-v4p1-flash-1214"},
 		{"kimi-k3", "accounts/fireworks/models/kimi-k3p1-pro"},
 		{"accounts/fireworks/models/kimi-k3", "accounts/fireworks/models/kimi-k3p1-pro"},
 		{"claude-fable-5-1", "claude-fable-5-2"},
-		{"claude-sonnet-5", "claude-sonnet-5-5"},
+		{"claude-sonnet-5", "claude-sonnet-5-6"},
+		{"claude-sonnet-5-5", "claude-sonnet-5-6"},
+		{"claude-opus-5-5", "claude-opus-5-6"},
 		{"claude-haiku-4-5-20251001", "claude-haiku-5-5"},
 		{"claude-haiku-4-5", "claude-haiku-5-5"},
 		{"gemini-3.1-pro-preview", "gemini-4-carbon"},
-		{"gemini-3.6-flash", "gemini-4-hydrogen"},
+		{"gemini-3.6-flash", "gemini-helium"},
+		{"gemini-4-hydrogen", "gemini-helium"},
 		{"gpt-6-sol", "gpt-6.2-sol"},
 		{"gpt-5.6-sol", "gpt-6.2-sol"},
 		{"gpt-5.6-terra", "gpt-6.1-terra"},
 		{"gpt-5.6-luna", "gpt-6-luna"},
-		{"gpt-6-astra", "gpt-6.2-astra"},
-		{"glm-5p2", "accounts/fireworks/models/glm-5p3"},
-		{"accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/glm-5p3"},
+		{"gpt-6-astra", "gpt-6.3-astra"},
+		{"gpt-6.2-astra", "gpt-6.3-astra"},
+		{"glm-5p2", "accounts/fireworks/models/glm-5p4"},
+		{"glm-5p3", "accounts/fireworks/models/glm-5p4"},
+		{"qwen3p8-max", "accounts/fireworks/models/qwen4-max"},
+		{"accounts/fireworks/models/glm-5p2", "accounts/fireworks/models/glm-5p4"},
 	} {
 		m, ok := LookupModel(c.alias)
 		if !ok || m.ID != c.wantID {
@@ -391,8 +397,8 @@ func TestRetiredModelAliases(t *testing.T) {
 		}
 	}
 	// A live label resolves to itself, never to an alias entry.
-	if m, ok := LookupModel("glm-5p3"); !ok || m.ID != "accounts/fireworks/models/glm-5p3" {
-		t.Errorf("live label glm-5p3 = (%q, %v)", m.ID, ok)
+	if m, ok := LookupModel("glm-5p4"); !ok || m.ID != "accounts/fireworks/models/glm-5p4" {
+		t.Errorf("live label glm-5p4 = (%q, %v)", m.ID, ok)
 	}
 	// No alias may name a model that is still live — mustLoadModelCatalog panics
 	// on that, so this just pins the invariant for readers.
@@ -422,10 +428,12 @@ func TestHaiku55LongPromptCost(t *testing.T) {
 
 // The two thinking-shape flags are catalog facts the adapters read.
 func TestThinkingFlags(t *testing.T) {
-	if !DropsUnboundThinking("claude-fable-5-2") || !DropsUnboundThinking("fable") {
-		t.Error("Fable 5.2 enforces the history check on every account and must drop unbound blocks")
+	for _, m := range []string{"claude-fable-5-2", "fable", "claude-opus-5-6", "claude-sonnet-5-6"} {
+		if !DropsUnboundThinking(m) {
+			t.Errorf("%s enforces the history check and must drop unbound blocks", m)
+		}
 	}
-	for _, m := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"} {
+	for _, m := range []string{"claude-haiku-5-5"} {
 		if DropsUnboundThinking(m) {
 			t.Errorf("%s must keep reading its thinking blocks (no drop_block)", m)
 		}

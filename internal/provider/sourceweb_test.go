@@ -12,7 +12,7 @@ import (
 // subscription serves them with its native web tools and Codex as a streamed
 // turn on its own credential. With no binding there is nothing to serve them.
 func TestSourceWebFollowsTheBinding(t *testing.T) {
-	claude := sourceFor(t, "anthropic", "claude-sub", "claude-opus-5-5", "https://api.anthropic.com", nil)
+	claude := sourceFor(t, "anthropic", "claude-sub", "claude-opus-5-6", "https://api.anthropic.com", nil)
 	codex := sourceFor(t, "openai", "codex", "terra", "https://chatgpt.com/backend-api/codex", map[string]string{"ChatGPT-Account-Id": "acct"})
 	l := lazyWith(nil, []credSource{claude, codex})
 

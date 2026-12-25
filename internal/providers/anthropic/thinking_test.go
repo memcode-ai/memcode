@@ -22,7 +22,7 @@ func TestThinkingWireShape(t *testing.T) {
 		{"opus48 medium", "claude-opus-5", wire.EffortMedium, true, "medium"},
 		{"opus48 high", "claude-opus-5[1m]", wire.EffortHigh, true, "high"},
 		{"sonnet5 low", "claude-sonnet-5", wire.EffortLow, true, "low"},
-		{"opus48 off", "claude-opus-5", wire.EffortOff, false, ""},
+		{"opus48 off", "claude-opus-4-8", wire.EffortOff, false, ""},
 		{"haiku stays off", "claude-haiku-4-5", wire.EffortHigh, false, ""},
 		{"unknown model off", "some-other-model", wire.EffortHigh, false, ""},
 	}
@@ -95,7 +95,7 @@ func TestThinkingBlockRoundTrips(t *testing.T) {
 // TestThinkingCurrentModelRules pins the 2026-11 thinking shapes: Fable 5.2
 // always carries block_binding drop_block (it 400s on an edited history on
 // every account, and the volatile system block edits it every turn), Haiku 5.5
-// takes an explicit disabled at EffortOff, and Sonnet 5.5 is never sent
+// takes an explicit disabled at EffortOff, and Sonnet 5.6 is never sent
 // disabled (it 400s on it).
 func TestThinkingCurrentModelRules(t *testing.T) {
 	cases := []struct {
@@ -107,13 +107,13 @@ func TestThinkingCurrentModelRules(t *testing.T) {
 	}{
 		{"fable52 off", "claude-fable-5-2", wire.EffortOff, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, ""},
 		{"fable52 high", "claude-fable-5-2", wire.EffortHigh, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, "high"},
-		{"opus55 high keeps blocks", "claude-opus-5-5", wire.EffortHigh, `{"display":"summarized","type":"adaptive"}`, "high"},
-		{"opus55 xhigh", "claude-opus-5-5", wire.EffortXhigh, `{"display":"summarized","type":"adaptive"}`, "xhigh"},
-		{"opus55 max", "claude-opus-5-5", wire.EffortMax, `{"display":"summarized","type":"adaptive"}`, "max"},
-		{"opus55 default sends no effort", "claude-opus-5-5", wire.EffortDefault, `{"display":"summarized","type":"adaptive"}`, ""},
+		{"opus56 high", "claude-opus-5-6", wire.EffortHigh, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, "high"},
+		{"opus56 xhigh", "claude-opus-5-6", wire.EffortXhigh, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, "xhigh"},
+		{"opus56 max", "claude-opus-5-6", wire.EffortMax, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, "max"},
+		{"opus56 default sends no effort", "claude-opus-5-6", wire.EffortDefault, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, ""},
 		{"haiku55 off", "claude-haiku-5-5", wire.EffortOff, `{"type":"disabled"}`, ""},
 		{"haiku55 low", "claude-haiku-5-5", wire.EffortLow, `{"display":"summarized","type":"adaptive"}`, "low"},
-		{"sonnet55 off omitted", "claude-sonnet-5-5", wire.EffortOff, "", ""},
+		{"sonnet56 off is never disabled", "claude-sonnet-5-6", wire.EffortOff, `{"display":"summarized","type":"adaptive","block_binding":{"prefix_mismatch_behavior":"drop_block"}}`, ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

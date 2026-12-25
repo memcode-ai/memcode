@@ -39,23 +39,23 @@ func approx(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
 func TestPriceBook(t *testing.T) {
 	b := &PriceBook{Region: region1, FetchedAt: time.Now(), Cards: map[string]wire.RateCard{}}
 	items := []string{
-		// Standard (in-region / geo) Claude Opus 5.5, $/1K units.
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount-Units", od, "1K tokens", "0.005"),
-		priceJSON("Claude Opus 5.5", "Output tokens", "USE1-MP:USE1_OutputTokenCount-Units", od, "1K tokens", "0.025"),
-		priceJSON("Claude Opus 5.5", "Prompt cache read input tokens", "USE1-MP:USE1_CacheReadInputTokenCount-Units", od, "1K tokens", "0.0005"),
-		priceJSON("Claude Opus 5.5", "Prompt cache write input tokens", "USE1-MP:USE1_CacheWriteInputTokenCount-Units", od, "1K tokens", "0.00625"),
-		priceJSON("Claude Opus 5.5", "Prompt cache write input tokens", "USE1-MP:USE1_CacheWriteInputTokenCount_1h-Units", od, "1K tokens", "0.01"),
+		// Standard (in-region / geo) Claude Opus 5.6, $/1K units.
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount-Units", od, "1K tokens", "0.005"),
+		priceJSON("Claude Opus 5.6", "Output tokens", "USE1-MP:USE1_OutputTokenCount-Units", od, "1K tokens", "0.025"),
+		priceJSON("Claude Opus 5.6", "Prompt cache read input tokens", "USE1-MP:USE1_CacheReadInputTokenCount-Units", od, "1K tokens", "0.0005"),
+		priceJSON("Claude Opus 5.6", "Prompt cache write input tokens", "USE1-MP:USE1_CacheWriteInputTokenCount-Units", od, "1K tokens", "0.00625"),
+		priceJSON("Claude Opus 5.6", "Prompt cache write input tokens", "USE1-MP:USE1_CacheWriteInputTokenCount_1h-Units", od, "1K tokens", "0.01"),
 		// Global cross-region card (cheaper), $/1M units.
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount_Global-Units", od, "1M tokens", "4.5"),
-		priceJSON("Claude Opus 5.5", "Output tokens", "USE1-MP:USE1_OutputTokenCount_Global-Units", od, "1M tokens", "22.5"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount_Global-Units", od, "1M tokens", "4.5"),
+		priceJSON("Claude Opus 5.6", "Output tokens", "USE1-MP:USE1_OutputTokenCount_Global-Units", od, "1M tokens", "22.5"),
 		// Excluded tiers must never price an interactive call.
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount_Batch-Units", od, "1M tokens", "0.01"),
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount_Flex-Units", od, "1M tokens", "0.02"),
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount_Priority-Units", od, "1M tokens", "0.03"),
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount_latency-optimized-Units", od, "1M tokens", "0.04"),
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-custom-model-InputTokens", od, "1M tokens", "0.05"),
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-provisioned-ModelUnits", od, "1M tokens", "0.06"),
-		priceJSON("Claude Opus 5.5", "Input tokens", "USE1-MP:USE1_InputTokenCount-Units", "Batch Inference", "1M tokens", "0.07"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount_Batch-Units", od, "1M tokens", "0.01"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount_Flex-Units", od, "1M tokens", "0.02"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount_Priority-Units", od, "1M tokens", "0.03"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount_latency-optimized-Units", od, "1M tokens", "0.04"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-custom-model-InputTokens", od, "1M tokens", "0.05"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-provisioned-ModelUnits", od, "1M tokens", "0.06"),
+		priceJSON("Claude Opus 5.6", "Input tokens", "USE1-MP:USE1_InputTokenCount-Units", "Batch Inference", "1M tokens", "0.07"),
 		// Nova Pro: standard, plus a latency-optimized MODEL NAME that must
 		// stay its own card.
 		priceJSON("Nova Pro", "Input tokens", "USE1-NovaPro-input-tokens", od, "1K tokens", "0.0008"),

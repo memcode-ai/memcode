@@ -27,16 +27,16 @@ func bookWith(quotas ...sqtypes.ServiceQuota) *AccessBook {
 
 func TestQuotaNameParsing(t *testing.T) {
 	b := bookWith(
-		quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "L-G1", 0),
-		quota("Cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "L-C1", 200000),
-		quota("Cross-region model inference requests per minute for Anthropic Claude Opus 5.5", "L-C2", 50),
-		quota("On-demand model inference tokens per minute for Anthropic Claude Opus 5.5", "L-O1", 400000),
+		quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "L-G1", 0),
+		quota("Cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "L-C1", 200000),
+		quota("Cross-region model inference requests per minute for Anthropic Claude Opus 5.6", "L-C2", 50),
+		quota("On-demand model inference tokens per minute for Anthropic Claude Opus 5.6", "L-O1", 400000),
 		quota("Cross-region model inference tokens per minute for Moonshot AI Kimi K3.1", "L-K1", 0),
 		quota("[bedrock-mantle endpoint] Input tokens per minute for GLM 5.3", "L-M1", 0),
 		quota("On-demand model inference tokens per minute for Amazon Nova Pro", "L-N1", 1000),
 		quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5", "L-G2", 9999), // similar name, other model
-		quota("Model units per provisioned model for Anthropic Claude Opus 5.5", "L-P1", 0),                      // not per minute
-		quota("Global cross-region model inference tokens per day for Anthropic Claude Opus 5.5", "L-D1", 0),     // not per minute
+		quota("Model units per provisioned model for Anthropic Claude Opus 5.6", "L-P1", 0),                      // not per minute
+		quota("Global cross-region model inference tokens per day for Anthropic Claude Opus 5.6", "L-D1", 0),     // not per minute
 	)
 	if len(b.Quotas) != 8 || b.QuotasAt.IsZero() {
 		t.Fatalf("RefreshQuotas kept %d quotas (want only per-minute ones)", len(b.Quotas))
@@ -139,8 +139,8 @@ func TestAccessCheck(t *testing.T) {
 		}
 	})
 	t.Run("real-world: clean metadata, zero applied quota", func(t *testing.T) {
-		b := bookWith(quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "L-1", 0),
-			quota("Cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "L-2", 100000))
+		b := bookWith(quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "L-1", 0),
+			quota("Cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "L-2", 100000))
 		a := b.Check(context.Background(), &fakeMeta{out: allClean}, opus, rcGlobal)
 		if a.State != StateZeroQuota {
 			t.Fatalf("global route with 0 global quota = %s, want zero-quota", a.State)
@@ -209,8 +209,8 @@ func TestAccessCheck(t *testing.T) {
 	t.Run("zero quota is per exact target", func(t *testing.T) {
 		b := bookWith()
 		b.Quotas = []Quota{
-			{Name: "Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", Value: 0},
-			{Name: "Cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", Value: 200000},
+			{Name: "Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", Value: 0},
+			{Name: "Cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", Value: 200000},
 		}
 		if a := b.Check(context.Background(), &fakeMeta{out: allClean}, opus, rcGlobal); a.State != StateZeroQuota {
 			t.Fatalf("global = %s, want zero-quota", a.State)
@@ -252,7 +252,7 @@ func TestSelectableOnlyEligibleModels(t *testing.T) {
 	clean := availability(btypes.AgreementStatusAvailable, btypes.AuthorizationStatusAuthorized)
 	agree := availability(btypes.AgreementStatusNotAvailable, btypes.AuthorizationStatusAuthorized)
 	restricted := availability(btypes.AgreementStatusAvailable, btypes.AuthorizationStatusNotAuthorized)
-	zero := bookWith(quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "L-1", 0))
+	zero := bookWith(quota("Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "L-1", 0))
 	cases := []struct {
 		name string
 		book *AccessBook

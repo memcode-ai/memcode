@@ -148,7 +148,7 @@ func TestInferenceDiagnosticsAreOptInAndSecretFree(t *testing.T) {
 
 func TestRequestModelBedrockPath(t *testing.T) {
 	for path, want := range map[string]string{
-		"/model/global.anthropic.claude-opus-5-5/invoke-with-response-stream":                              "global.anthropic.claude-opus-5-5",
+		"/model/global.anthropic.claude-opus-5-6/invoke-with-response-stream":                              "global.anthropic.claude-opus-5-6",
 		"/model/amazon.nova-pro-v1:0/converse-stream":                                                      "amazon.nova-pro-v1:0",
 		"/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A1%3Aapplication-inference-profile%2Fabc/converse-stream": "arn:aws:bedrock:us-east-1:1:application-inference-profile/abc",
 	} {

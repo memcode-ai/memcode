@@ -35,7 +35,7 @@ func classOf(t *testing.T, err error, c ErrContext) *Error {
 }
 
 func TestClassify(t *testing.T) {
-	ctx := ErrContext{Model: "Claude Opus 5.5", Region: region1, Method: AuthSSO, Profile: "dev", Route: "bedrock-runtime/messages"}
+	ctx := ErrContext{Model: "Claude Opus 5.6", Region: region1, Method: AuthSSO, Profile: "dev", Route: "bedrock-runtime/messages"}
 	cases := []struct {
 		name      string
 		status    int
@@ -47,14 +47,14 @@ func TestClassify(t *testing.T) {
 		{"expired", 403, "ExpiredTokenException", "The security token included in the request is expired", false, ErrCredentialsExpired, "aws sso login --profile dev"},
 		{"invalid signature", 403, "InvalidSignatureException", "The request signature we calculated does not match the signature you provided.", false, ErrCredentialsInvalid, "aws sso login"},
 		{"unrecognized client", 403, "UnrecognizedClientException", "The security token included in the request is invalid.", false, ErrCredentialsInvalid, ""},
-		{"iam", 403, "AccessDeniedException", "User: arn:aws:sts::111111111111:assumed-role/dev/me is not authorized to perform: bedrock:InvokeModel on resource: arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-5 because no identity-based policy allows the bedrock:InvokeModel action", false, ErrIAM, "bedrock:InvokeModel"},
+		{"iam", 403, "AccessDeniedException", "User: arn:aws:sts::111111111111:assumed-role/dev/me is not authorized to perform: bedrock:InvokeModel on resource: arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-5-6 because no identity-based policy allows the bedrock:InvokeModel action", false, ErrIAM, "bedrock:InvokeModel"},
 		{"marketplace", 403, "AccessDeniedException", "Model access is denied due to IAM user or service role is not authorized to perform the required AWS Marketplace actions (aws-marketplace:ViewSubscriptions, aws-marketplace:Subscribe) to enable access to this model.", false, ErrAgreement, "never accepts agreements"},
 		{"use case form", 404, "ResourceNotFoundException", "Model use case details have not been submitted for this account. Fill out the Anthropic use case details form before using the model.", false, ErrUseCaseForm, "use-case form"},
 		{"account restricted", 403, "AccessDeniedException", "Your account is not authorized to invoke this API operation.", false, ErrAccountRestricted, "account-level"},
 		{"identity verification", 403, "AccessDeniedException", "Access to this model requires additional identity verification of your account.", false, ErrIdentityVerify, "verification"},
 		{"throttling zero quota", 429, "ThrottlingException", "Too many tokens, please wait before trying again.", true, ErrZeroQuota, "Service Quotas"},
 		{"throttling", 429, "ThrottlingException", "Too many tokens, please wait before trying again.", false, ErrRateLimit, "rate limited"},
-		{"on-demand unsupported", 400, "ValidationException", "Invocation of model ID anthropic.claude-opus-5-5 with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile that contains this model.", false, ErrRouting, "inference profile"},
+		{"on-demand unsupported", 400, "ValidationException", "Invocation of model ID anthropic.claude-opus-5-6 with on-demand throughput isn’t supported. Retry your request with the ID or ARN of an inference profile that contains this model.", false, ErrRouting, "inference profile"},
 		{"mantle capacity", 503, "", "Exceeded on-demand capacity. Ensure your workload does not double faster than once per 30 minutes.", false, ErrCapacity, "/bedrock pin"},
 		{"service unavailable", 503, "ServiceUnavailableException", "The server had an error while processing your request.", false, ErrCapacity, "transient"},
 		{"bare access denied", 403, "AccessDeniedException", "You don't have access to the model with the specified model ID.", false, ErrAccessDenied, "request id"},

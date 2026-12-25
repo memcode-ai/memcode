@@ -40,7 +40,7 @@ func TestActiveFromEnvironment(t *testing.T) {
 
 func TestActiveEnvReplacesPersistedForProcess(t *testing.T) {
 	isolate(t)
-	pins := map[string]string{"claude-opus-5-5": "us.anthropic.claude-opus-5-5"}
+	pins := map[string]string{"claude-opus-5-6": "us.anthropic.claude-opus-5-6"}
 	if err := Upsert(Connection{Name: "dev", Profile: "dev", Region: "us-east-1", Routing: RoutingGeo, Targets: pins}); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestActiveEnvReplacesPersistedForProcess(t *testing.T) {
 			dev = c
 		}
 	}
-	if !dev.FromEnv || dev.Region != "eu-central-1" || dev.Routing != RoutingGeo || dev.Targets["claude-opus-5-5"] == "" {
+	if !dev.FromEnv || dev.Region != "eu-central-1" || dev.Routing != RoutingGeo || dev.Targets["claude-opus-5-6"] == "" {
 		t.Fatalf("env dev should replace persisted dev (keeping routing/pins): %+v", dev)
 	}
 	after, _ := os.ReadFile(connectionsPath())

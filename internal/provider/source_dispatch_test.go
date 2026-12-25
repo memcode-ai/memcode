@@ -104,8 +104,8 @@ func TestSourceDispatchMatrix(t *testing.T) {
 
 	anth.mu.Lock()
 	// claude-opus-5 is a retired alias, so the source serves its replacement.
-	if len(anth.models) != 1 || anth.models[0] != "claude-opus-5-5" {
-		t.Errorf("anthropic source saw models %v, want [claude-opus-5-5]", anth.models)
+	if len(anth.models) != 1 || anth.models[0] != "claude-opus-5-6" {
+		t.Errorf("anthropic source saw models %v, want [claude-opus-5-6]", anth.models)
 	}
 	for _, h := range anth.headers {
 		if h.Get("X-Source-Probe") != "A" {

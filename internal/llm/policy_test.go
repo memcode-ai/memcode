@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/catalog"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/wire"
 	"google.golang.org/genai"
@@ -115,7 +116,7 @@ func TestHelperCallsServeThePinnedModel(t *testing.T) {
 		{"claude sub, gemini pin", "gemini-pro", sub},
 		{"no sub, claude pin", "opus", prodInfo(nil)},
 		{"openai pin", "sol", prodInfo(nil)},
-		{"fireworks pin", "glm-5p3", prodInfo(nil)},
+		{"fireworks pin", "glm-5p4", prodInfo(nil)},
 		{"unknown vendor", "not-a-catalog-model", prodInfo(nil)},
 	} {
 		for _, purpose := range []string{"classify", "shrinkwrap"} {
@@ -165,8 +166,8 @@ func TestCapabilityGapsRefuseInsteadOfSwitchingModels(t *testing.T) {
 		req  wire.Request
 		want string
 	}{
-		{"image on a vision-less pin", "glm-5p2", image(), "images"},
-		{"pdf on a pin without native PDF", "glm-5p2", doc(), "PDFs"},
+		{"image on a vision-less pin", blindPin(t), image(), "images"},
+		{"pdf on a pin without native PDF", blindPin(t), doc(), "PDFs"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -496,3 +497,12 @@ func TestDropEmptyAssistant(t *testing.T) {
 
 // Tests run the same-model retries without waiting.
 func init() { sameModelRetryDelays = []time.Duration{0, 0} }
+
+// blindPin registers a model that takes no images and no PDFs. Every shipped
+// chat model accepts images now, so the refusal rules need a stand-in.
+func blindPin(t *testing.T) string {
+	t.Helper()
+	catalog.RegisterDynamic("test-blind", []catalog.CatalogModel{{ID: "test-blind-model", Vendor: "fireworks", Window: 1_000_000}})
+	t.Cleanup(func() { catalog.RegisterDynamic("test-blind", nil) })
+	return "test-blind-model"
+}

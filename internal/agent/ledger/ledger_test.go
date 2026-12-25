@@ -166,7 +166,7 @@ func TestSummarizePersistedCache(t *testing.T) {
 	evs := []store.Event{
 		{
 			Kind:    "agent_session_started",
-			Payload: json.RawMessage(`{"session_id":"s1","model":"claude-sonnet-5-5"}`),
+			Payload: json.RawMessage(`{"session_id":"s1","model":"claude-sonnet-5-6"}`),
 		},
 		{
 			// Legacy event without by_backend: attributed to anthropic via session_started model.

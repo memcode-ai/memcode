@@ -120,9 +120,9 @@ func TestModelPickerRowsNonASCIIAlignment(t *testing.T) {
 func TestModelPickerSortAndPricingColumns(t *testing.T) {
 	entries := []modelEntry{
 		{label: "unknown-local", name: "Unknown Local", window: 128_000},
-		{label: "opus", name: "Opus 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "opus", name: "Opus 5.6", desc: "Marketing blurb", window: 1_000_000},
 		{label: "astra", name: "GPT-6.2 Astra", desc: "Marketing blurb", window: 1_050_000},
-		{label: "sonnet", name: "Sonnet 5.5", desc: "Marketing blurb", window: 1_000_000},
+		{label: "sonnet", name: "Sonnet 5.6", desc: "Marketing blurb", window: 1_000_000},
 		{label: "luna", name: "GPT-6 Luna", desc: "Marketing blurb", window: 1_050_000},
 		{label: "haiku", name: "Haiku 5.5", desc: "Marketing blurb", window: 1_000_000},
 		{label: "terra", name: "GPT-6.1 Terra", desc: "Marketing blurb", window: 1_050_000},
@@ -146,7 +146,7 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 	}
 
 	rows := modelPickerRows(sorted, "sonnet")
-	if !strings.Contains(rows[1], "Sonnet 5.5 ✔") {
+	if !strings.Contains(rows[1], "Sonnet 5.6 ✔") {
 		t.Errorf("current selection indicator missing on sonnet row: %q", rows[1])
 	}
 	for _, r := range rows[:6] {
@@ -162,7 +162,7 @@ func TestModelPickerSortAndPricingColumns(t *testing.T) {
 // Context [byok]).
 func TestSelectorRowsShowModelsNotSources(t *testing.T) {
 	entries := []modelEntry{
-		{label: "opus", name: "Opus 5.5", window: 1_000_000},
+		{label: "opus", name: "Opus 5.6", window: 1_000_000},
 		{label: "terra", name: "GPT-6.1 Terra", window: 1_050_000},
 	}
 	hdr := modelPickerHeader(entries)
@@ -175,7 +175,7 @@ func TestSelectorRowsShowModelsNotSources(t *testing.T) {
 		}
 	}
 	rows := modelPickerRows(entries, "opus")
-	if !strings.Contains(rows[0], "Opus 5.5 ✔") {
+	if !strings.Contains(rows[0], "Opus 5.6 ✔") {
 		t.Errorf("current model must carry the ✔: %q", rows[0])
 	}
 	for _, r := range rows {

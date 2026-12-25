@@ -81,7 +81,7 @@
       ]
     },
     {
-      "id": "gemini-4-hydrogen",
+      "id": "gemini-helium",
       "label": "gemini-flash",
       "vendor": "gemini",
       "window": 1000000,
@@ -96,21 +96,22 @@
       "price_in": 1.5,
       "price_out": 7.5,
       "price_cache_read": 0.075,
-      "_note": "Gemini 4 Hydrogen (Google, gemini-4-hydrogen), the fast Gemini 4 model for agentic work and everyday tasks, and the one Google recommends for new projects. Replaces Gemini 3.8 Flash as the Gemini vendor's everyday model; the label stays gemini-flash and the 3.8 and 3.6 Flash ids are aliased, so existing pins move with no user action. VERIFIED LIVE on Vertex (location global) 2026-11-18: generateContent, function calling, Google Search grounding (the websearch side channel), thinking. Takes thinkingLevel only, like Carbon (thinking_levels). LIMITS: 1M in, 64K out. PRICING verified aistudio.google.com/docs/pricing 2026-11-18: $1.50/$7.50, cache $0.075 (0.05x), flat across the window, no promo end date. That is 2x 3.8 Flash's introductory $0.75/$3.75 and equal to the $1.50/$7.50 3.8 Flash moves to on 2027-01-01.",
+      "_note": "Gemini Helium (Google, gemini-helium), GA 2026-12-18, succeeds Gemini 4 Hydrogen at the same price: $1.50/$7.50, cache $0.075. Verified live on Vertex 2026-12-25: thinkingLevel MINIMAL, LOW and XHIGH are accepted, MAX 400s. The label stays gemini-flash. gemini-4-helium is listed by AI Studio but 404s on Vertex.",
       "pinnable": true,
       "group": "Gemini",
       "desc": "Fast agentic coding",
-      "name": "Gemini 4 Hydrogen",
+      "name": "Gemini Helium",
       "pdf": true,
       "www": {
         "chat": true,
         "order": 22,
-        "description": "Google's fast Gemini 4 model for agentic work and everyday coding, with a 1M context window, vision, PDF, and thinking."
+        "description": "Google's fast Gemini model for agentic work and everyday coding, with a 1M context window, vision, PDF, and thinking."
       },
       "max_output": 65536,
       "thinking_levels": true,
       "aliases": [
-        "gemini-3.6-flash"
+        "gemini-3.6-flash",
+        "gemini-4-hydrogen"
       ]
     },
     {
@@ -235,7 +236,7 @@
       "max_output": 65536
     },
     {
-      "id": "claude-opus-5-5",
+      "id": "claude-opus-5-6",
       "label": "opus",
       "vendor": "anthropic",
       "window": 1000000,
@@ -252,7 +253,7 @@
       "pinnable": true,
       "group": "Claude",
       "desc": "Best for complex tasks",
-      "name": "Opus 5.5",
+      "name": "Opus 5.6",
       "pdf": true,
       "www": {
         "chat": true,
@@ -264,9 +265,11 @@
       "price_cache_read": 0.2,
       "no_forced_tool_choice": true,
       "aliases": [
-        "claude-opus-5"
+        "claude-opus-5",
+        "claude-opus-5-5"
       ],
-      "_note": "Claude Opus 5.5 (Anthropic, claude-opus-5-5). Supersedes Opus 5, which platform.claude.com now lists as legacy; the old id is aliased so pins migrate. 1M window, 128K out, always-on adaptive thinking (thinking cannot be disabled; default effort is medium, one below Opus 5, but memcode always sends effort explicitly). PRICING verified platform.claude.com/docs/en/about-claude/pricing 2026-09-27: $4/$20 per 1M. CACHE READ is 0.05x = $0.20, not the 0.1x default, hence the explicit price_cache_read (without it cache reads bill 2x cost). Forced tool_choice (any/tool) 400s on this model, verified live 2026-09-27: see no_forced_tool_choice."
+      "_note": "Claude Opus 5.6 (Anthropic, claude-opus-5-6), GA 2026-12-21; supersedes Opus 5.5, whose id is aliased so pins migrate. Same price as 5.5 (platform.claude.com pricing, 2026-12-25). Verified live 2026-12-25: effort works, forced tool_choice (any/tool) 400s. Editing system, tools or history under a replayed thinking block 400s, so drop_unbound_thinking.",
+      "drop_unbound_thinking": true
     },
     {
       "id": "claude-fable-5-2",
@@ -304,7 +307,7 @@
       ]
     },
     {
-      "id": "claude-sonnet-5-5",
+      "id": "claude-sonnet-5-6",
       "label": "sonnet",
       "vendor": "anthropic",
       "window": 1000000,
@@ -321,21 +324,23 @@
       "pinnable": true,
       "group": "Claude",
       "desc": "Efficient for routine tasks",
-      "name": "Sonnet 5.5",
+      "name": "Sonnet 5.6",
       "pdf": true,
       "www": {
         "chat": true,
         "order": 35,
         "description": "Latest Claude Sonnet with adaptive thinking, 1M context, and best speed-to-intelligence ratio."
       },
-      "_note": "Claude Sonnet 5.5 (Anthropic, claude-sonnet-5-5). Supersedes Sonnet 5 (still served), whose id is aliased so pins and the default_model seed move to 5.5. 1M window, 128K out, adaptive thinking on by default. PRICING verified platform.claude.com/docs/en/about-claude/pricing 2026-11-18: $2/$10, the same as Sonnet 5, but cache reads are 0.05x = $0.10 where Sonnet 5 read at 0.1x, hence price_cache_read. Verified live 2026-11-18: forced tool_choice 400s (no_forced_tool_choice), thinking {type:disabled} 400s (the adapter never sends it), web_search_20250305 and web_fetch_20250910 both work for the side channels.",
+      "_note": "Claude Sonnet 5.6 (Anthropic, claude-sonnet-5-6), GA 2026-12-21; supersedes Sonnet 5.5, whose id is aliased so pins migrate. Same price as 5.5 (platform.claude.com pricing, 2026-12-25). Verified live 2026-12-25: effort works, forced tool_choice (any/tool) 400s. Editing system, tools or history under a replayed thinking block 400s, so drop_unbound_thinking.",
       "price_in": 2.0,
       "price_out": 10.0,
       "price_cache_read": 0.1,
       "no_forced_tool_choice": true,
       "aliases": [
-        "claude-sonnet-5"
-      ]
+        "claude-sonnet-5",
+        "claude-sonnet-5-5"
+      ],
+      "drop_unbound_thinking": true
     },
     {
       "id": "claude-haiku-5-5",
@@ -383,7 +388,7 @@
       "_note": "Claude Haiku 5.5 (Anthropic, claude-haiku-5-5). Supersedes Haiku 4.5 (still served at $1/$5), whose ids are aliased so pins and the anthropic subscription utility model move to 5.5. gpt-oss-120b is aliased here too: Fireworks stopped serving it (404 'Model not found, inaccessible, and/or not deployed' while still listing it, verified 2026-11-27), and CLIs up to v0.50.0 send every helper call to it, so the alias keeps their helpers working until they upgrade. 1M window, 128K out, adaptive thinking on by default: budget_tokens 400s, {type:disabled} is accepted and is what EffortOff sends, so plumbing calls stay unthinking like 4.5. Forced tool_choice WORKS, verified live 2026-11-18, so no no_forced_tool_choice flag. PRICING verified platform.claude.com/docs/en/about-claude/pricing 2026-11-18: $0.10/$0.50, cache read $0.01, for prompts up to 100K tokens; a prompt over 100K (cache reads and writes count toward it) bills every rate at 5x ($0.50/$2.50/$0.05), which is the price_tiers entry. The newer tokenizer counts the same text as about 30% more tokens than 4.5."
     },
     {
-      "id": "gpt-6.2-astra",
+      "id": "gpt-6.3-astra",
       "label": "astra",
       "vendor": "openai",
       "window": 1050000,
@@ -409,8 +414,8 @@
         "xhigh",
         "max"
       ],
-      "_note": "Pinned as astra, replacing GPT-6 Astra (aliased). GPT-6.2 Astra (OpenAI, 2026-11-17). Frontier tier, successor to GPT-6 Astra at a lower price. Responses API, 1.05M context, 128K max output. PRICING verified developers.openai.com/api/docs/pricing 2026-11-18: $8/$40, cached $0.40 (0.05x, hence price_cache_read); over 272K prompt tokens 2x input and cache, 1.5x output (price_tiers). Reasoning floor is low: 'none' 400s (verified 2026-11-18). ENABLED 2026-11-18 on Tim's call while the memcode OpenAI project still reported 'does not have access to model' for the GPT-6.2/6.1 ids and the org answered every model with 'You have no credits remaining', so this entry has NOT been verified serving through memcode.",
-      "name": "GPT-6.2 Astra",
+      "_note": "GPT-6.3 Astra (OpenAI), released 2026-12-11; same price and tiers as 6.2 Astra. Enabled ahead of access: on 2026-12-25 memcode's OpenAI project got 403 for this model, and the account had no credits.",
+      "name": "GPT-6.3 Astra",
       "desc": "Strongest reasoning",
       "group": "OpenAI",
       "pdf": true,
@@ -419,10 +424,11 @@
       "www": {
         "chat": true,
         "order": 105,
-        "description": "OpenAI frontier GPT-6.2 Astra. Top-tier intelligence for coding, computer use and professional work, with a 1.05M context window."
+        "description": "OpenAI frontier GPT-6.3 Astra. Top-tier intelligence for coding, computer use and professional work, with a 1.05M context window."
       },
       "aliases": [
-        "gpt-6-astra"
+        "gpt-6-astra",
+        "gpt-6.2-astra"
       ]
     },
     {
@@ -554,11 +560,11 @@
       ]
     },
     {
-      "id": "accounts/fireworks/models/glm-5p3",
-      "label": "glm-5p3",
+      "id": "accounts/fireworks/models/glm-5p4",
+      "label": "glm-5p4",
       "vendor": "fireworks",
       "window": 1048576,
-      "vision": false,
+      "vision": true,
       "reasoning": true,
       "min_reasoning_effort": "high",
       "efforts": [
@@ -568,20 +574,22 @@
       "price_in": 1.4,
       "price_out": 4.4,
       "price_cache_read": 0.26,
-      "_note": "GLM-5.3 (Z.ai, Fireworks 2026-08-28). Supersedes GLM-5.2 as the pinnable GLM and as the Fireworks intra-lane fallback target. 743B params, 1M context, 131,072 max output, function calling, no vision; gains over 5.2 are post-training only. Official Standard-tier rate verified on the Fireworks model page 2026-09-11: $1.40 in / $0.26 cached / $4.40 out. Same headline price as 5.2, but the cached rate is nearly double, so it is declared explicitly. Fireworks decommissions GLM 5.2 from serverless on 2026-09-25 and names 5.3 as its replacement, so 5.2's label and id are aliased here.",
+      "_note": "GLM-5.4 (Z.ai on Fireworks), 2026-12-16. Adds vision; same price as 5.3. Verified live 2026-12-25; window and image input from /inference/v1/models.",
       "pinnable": true,
       "group": "GLM",
       "desc": "Open-weight coding flagship",
-      "name": "GLM-5.3",
+      "name": "GLM-5.4",
       "www": {
         "chat": true,
         "order": 30,
-        "description": "Open-weight coding flagship (Z.ai) with a 1M context window, tuned for long-horizon agentic coding."
+        "description": "Open-weight coding flagship (Z.ai) with a 1M context window and vision, tuned for long-horizon agentic coding."
       },
       "max_output": 131072,
       "aliases": [
         "glm-5p2",
-        "accounts/fireworks/models/glm-5p2"
+        "accounts/fireworks/models/glm-5p2",
+        "glm-5p3",
+        "accounts/fireworks/models/glm-5p3"
       ]
     },
     {
@@ -612,29 +620,37 @@
       "max_output": 131072
     },
     {
-      "id": "accounts/fireworks/models/qwen3p8-max",
-      "label": "qwen3p8-max",
+      "id": "accounts/fireworks/models/qwen4-max",
+      "label": "qwen4-max",
       "vendor": "fireworks",
-      "window": 262144,
+      "window": 1048576,
       "vision": true,
       "reasoning": true,
       "efforts": [
-        "high"
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ],
-      "price_in": 2.0,
-      "price_out": 6.0,
-      "price_cache_read": 0.25,
-      "_note": "Qwen3.8 Max (Alibaba, Fireworks). Repointed 2026-09-11 from accounts/fireworks/models/qwen3p8-2p4t-a95b to accounts/fireworks/models/qwen3p8-max. The label and the rate card here were already Qwen 3.8 Max, but qwen3p8-max is the id Fireworks lists and prices under that name, and it reports image input where the old path did not. Official rate verified 2026-09-11: $2.00 in, $0.25 cached, $6.00 out. The cached rate was 0.20, which underbilled cache reads by 20%.",
+      "price_in": 1.5,
+      "price_out": 4.5,
+      "price_cache_read": 0.075,
+      "_note": "Qwen4 Max (Alibaba on Fireworks), 2026-11-23: $1.50/$4.50, cache $0.075. Verified live 2026-12-25: reasoning_effort low through max all accepted; window and image input from /inference/v1/models.",
       "pinnable": true,
       "group": "Qwen",
       "desc": "Alibaba frontier coding",
-      "name": "Qwen3.8 Max",
+      "name": "Qwen4 Max",
       "www": {
         "chat": true,
         "order": 17,
-        "description": "Alibaba's Qwen3.8 Max on Fireworks: built for long-horizon coding and autonomous repo work."
+        "description": "Alibaba's Qwen4 Max on Fireworks: built for long-horizon coding and autonomous repo work, with a 1M context window."
       },
-      "max_output": 32000
+      "max_output": 32000,
+      "aliases": [
+        "qwen3p8-max",
+        "accounts/fireworks/models/qwen3p8-max"
+      ]
     },
     {
       "id": "accounts/fireworks/models/kimi-k3p1-pro",
@@ -668,7 +684,7 @@
       ]
     },
     {
-      "id": "accounts/fireworks/models/deepseek-v4p1-flash-1017",
+      "id": "accounts/fireworks/models/deepseek-v4p1-flash-1214",
       "label": "deepseek-v4-flash",
       "vendor": "fireworks",
       "window": 1048576,
@@ -679,7 +695,7 @@
         "high",
         "max"
       ],
-      "_note": "DeepSeek V4.1 Flash, the 2026-10-17 build (Fireworks serverless). Repointed 2026-11-18 from accounts/fireworks/models/deepseek-v4p1-flash (the 2026-09-10 build, aliased) to the newer snapshot; VERIFIED LIVE that day, and the Fireworks models API reports 1,048,576 context, image input and tools for it. PRICING verified docs.fireworks.ai/serverless/pricing 2026-11-18: $0.30 in / $0.006 cached / $1.20 out for both builds. The catalog had $0.22/$0.007/$0.66, which undercharged every call. The older V4 Flash 0731, V4 Pro 0813 and V4 Flash Vision Exp ids, decommissioned 2026-09-25, stay aliased here.",
+      "_note": "DeepSeek V4.1 Flash, the 2026-12-14 build: $0.15/$0.60, cache $0.003 (docs.fireworks.ai pricing, 2026-12-25). Verified live 2026-12-25.",
       "pinnable": true,
       "group": "DeepSeek",
       "desc": "Fast reasoning",
@@ -690,28 +706,33 @@
         "description": "DeepSeek's V4.1 Flash on Fireworks: fast, low-cost reasoning and coding with vision and a 1M context window."
       },
       "max_output": 32000,
-      "price_in": 0.3,
-      "price_out": 1.2,
-      "price_cache_read": 0.006,
+      "price_in": 0.15,
+      "price_out": 0.6,
+      "price_cache_read": 0.003,
       "aliases": [
         "accounts/fireworks/models/deepseek-v4p1-flash",
         "deepseek-v4-pro",
         "accounts/fireworks/models/deepseek-v4-pro-0813",
         "accounts/fireworks/models/deepseek-v4-flash-0731",
-        "accounts/fireworks/models/deepseek-v4-flash-vision-exp"
+        "accounts/fireworks/models/deepseek-v4-flash-vision-exp",
+        "accounts/fireworks/models/deepseek-v4p1-flash-1017"
       ]
     },
     {
-      "id": "accounts/fireworks/models/minimax-m3",
-      "label": "minimax-m3",
+      "id": "accounts/fireworks/models/minimax-m4",
+      "label": "minimax-m4",
       "vendor": "fireworks",
-      "window": 500000,
+      "window": 1048576,
       "vision": true,
       "reasoning": true,
-      "_note": "RETIRED from roles 2026-06-13 \u2014 recurring tool-call-text leak (opencode #30684 + cross-harness) + weak instruction-following. Kept for reference; not assigned to any role. PRICING verified 2026-08-15 fireworks.ai model page: $0.30/$1.20, cached $0.059 (was billing the glm-family fallback $1.40/$4.40).",
-      "price_in": 0.3,
-      "price_out": 1.2,
-      "price_cache_read": 0.06
+      "_note": "MiniMax M4 on Fireworks, 2026-12-16: $0.80/$3.10, cache $0.05. Verified live 2026-12-25.",
+      "price_in": 0.8,
+      "price_out": 3.1,
+      "price_cache_read": 0.05,
+      "aliases": [
+        "minimax-m3",
+        "accounts/fireworks/models/minimax-m3"
+      ]
     },
     {
       "id": "gemini-embedding-2",
@@ -734,15 +755,16 @@
       "price_out": 0
     },
     {
-      "id": "gpt-image-2",
-      "label": "gpt-image-2",
+      "id": "gpt-image-2.6-sunburst",
+      "label": "gpt-image-2.6-sunburst",
       "vendor": "openai",
-      "name": "GPT Image 2",
+      "name": "GPT Image 2.6",
       "price_in": 8.0,
       "price_out": 30.0,
-      "_note": "gpt-image-2 $8/M in, $30/M out per developers.openai.com pricing (verified 2026-07-27 \u2014 LiteLLM had $5/$10, vendor page wins). gpt-image-1 shuts down 2026-10-23 (developers.openai.com deprecations) and its id is aliased here.",
+      "_note": "GPT Image 2.6 Sunburst, OpenAI's named replacement for gpt-image-2 (shutdown 2027-02-10). Same image token price.",
       "aliases": [
-        "gpt-image-1"
+        "gpt-image-1",
+        "gpt-image-2"
       ]
     }
   ],
@@ -1027,6 +1049,22 @@
       "price_out": 50,
       "price_cache_read": 1.0,
       "_note": "Fable 5 / Mythos 5 (legacy, still callable and possibly still pinned): $10/$50, cache read 0.1x. Without this row a legacy id matches no pricing family and falls to the $3/$15 defaults \u2014 a 5x UNDERCHARGE on output for the most expensive model in the catalog."
+    },
+    {
+      "match": [
+        "opus-5-6"
+      ],
+      "price_in": 4.0,
+      "price_out": 20.0,
+      "price_cache_read": 0.2
+    },
+    {
+      "match": [
+        "sonnet-5-6"
+      ],
+      "price_in": 2.0,
+      "price_out": 10.0,
+      "price_cache_read": 0.1
     },
     {
       "match": [

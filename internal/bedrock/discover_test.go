@@ -23,7 +23,7 @@ const (
 func realisticControl() *fakeControl {
 	return &fakeControl{
 		models: []btypes.FoundationModelSummary{
-			fm("anthropic.claude-opus-5-5", "Anthropic", "Claude Opus 5.5", textImgIn, textOut, true, viaProf),
+			fm("anthropic.claude-opus-5-6", "Anthropic", "Claude Opus 5.6", textImgIn, textOut, true, viaProf),
 			fm("anthropic.claude-opus-5", "Anthropic", "Claude Opus 5", textImgIn, textOut, true, viaProf),
 			fm("amazon.nova-pro-v1:0", "Amazon", "Nova Pro", textImgIn, textOut, true, onDemand, viaProf),
 			fm("amazon.nova-pro-v1:0:24k", "Amazon", "Nova Pro", textImgIn, textOut, true, provOnly),
@@ -34,18 +34,18 @@ func realisticControl() *fakeControl {
 			fm("acme.profile-only-v1:0", "Acme", "Profile Only", textIn, textOut, true, viaProf), // no profile lists it
 		},
 		system: []btypes.InferenceProfileSummary{
-			profile("global.anthropic.claude-opus-5-5", "Global Claude Opus 5.5", sysT, act,
-				fmArn("us-east-1", "anthropic.claude-opus-5-5"), fmArn("eu-west-1", "anthropic.claude-opus-5-5"), fmArn("ap-northeast-1", "anthropic.claude-opus-5-5")),
-			profile("us.anthropic.claude-opus-5-5", "US Claude Opus 5.5", sysT, act,
-				fmArn("us-east-1", "anthropic.claude-opus-5-5"), fmArn("us-west-2", "anthropic.claude-opus-5-5")),
+			profile("global.anthropic.claude-opus-5-6", "Global Claude Opus 5.6", sysT, act,
+				fmArn("us-east-1", "anthropic.claude-opus-5-6"), fmArn("eu-west-1", "anthropic.claude-opus-5-6"), fmArn("ap-northeast-1", "anthropic.claude-opus-5-6")),
+			profile("us.anthropic.claude-opus-5-6", "US Claude Opus 5.6", sysT, act,
+				fmArn("us-east-1", "anthropic.claude-opus-5-6"), fmArn("us-west-2", "anthropic.claude-opus-5-6")),
 			profile("us.anthropic.claude-opus-5", "US Claude Opus 5", sysT, act, fmArn("us-east-1", "anthropic.claude-opus-5")),
 			profile("us.amazon.nova-pro-v1:0", "US Nova Pro", sysT, act, fmArn("us-east-1", "amazon.nova-pro-v1:0"), fmArn("us-west-2", "amazon.nova-pro-v1:0")),
 			// A profile spanning two DIFFERENT foundation models is not one model.
-			profile("us.mixed-router", "Mixed", sysT, act, fmArn("us-east-1", "anthropic.claude-opus-5-5"), fmArn("us-east-1", "amazon.nova-pro-v1:0")),
-			profile("eu.anthropic.claude-opus-5-5", "EU Opus (inactive)", sysT, btypes.InferenceProfileStatus("INACTIVE"), fmArn("eu-west-1", "anthropic.claude-opus-5-5")),
+			profile("us.mixed-router", "Mixed", sysT, act, fmArn("us-east-1", "anthropic.claude-opus-5-6"), fmArn("us-east-1", "amazon.nova-pro-v1:0")),
+			profile("eu.anthropic.claude-opus-5-6", "EU Opus (inactive)", sysT, btypes.InferenceProfileStatus("INACTIVE"), fmArn("eu-west-1", "anthropic.claude-opus-5-6")),
 		},
 		app: []btypes.InferenceProfileSummary{
-			profile("abc123", "team-opus", appT, act, fmArn("us-east-1", "anthropic.claude-opus-5-5")),
+			profile("abc123", "team-opus", appT, act, fmArn("us-east-1", "anthropic.claude-opus-5-6")),
 		},
 		pageSize: 2,
 	}
@@ -92,15 +92,15 @@ func TestDiscoverRealisticAccount(t *testing.T) {
 	}
 
 	// Catalog mapping is exact.
-	opus, ok := byBase["anthropic.claude-opus-5-5"]
-	if !ok || opus.ID != "claude-opus-5-5" || opus.CatalogID != "claude-opus-5-5" {
-		t.Fatalf("opus 5.5 = %+v", opus)
+	opus, ok := byBase["anthropic.claude-opus-5-6"]
+	if !ok || opus.ID != "claude-opus-5-6" || opus.CatalogID != "claude-opus-5-6" {
+		t.Fatalf("opus 5.6 = %+v", opus)
 	}
 	old, ok := byBase["anthropic.claude-opus-5"]
 	if !ok {
 		t.Fatal("anthropic.claude-opus-5 missing")
 	}
-	// models.json lists "claude-opus-5" as an ALIAS of claude-opus-5-5; a
+	// models.json lists "claude-opus-5" as an ALIAS of claude-opus-5-6; a
 	// different Bedrock version must still never map onto it.
 	if old.CatalogID != "" || old.ID != "anthropic.claude-opus-5" {
 		t.Fatalf("anthropic.claude-opus-5 mapped onto %q/%q", old.ID, old.CatalogID)
@@ -108,7 +108,7 @@ func TestDiscoverRealisticAccount(t *testing.T) {
 
 	// Profiles fold onto their foundation model, ranked global, geo, region, app.
 	got := ids(opus.Targets)
-	want := []string{"global.anthropic.claude-opus-5-5", "us.anthropic.claude-opus-5-5",
+	want := []string{"global.anthropic.claude-opus-5-6", "us.anthropic.claude-opus-5-6",
 		"arn:aws:bedrock:us-east-1:111111111111:application-inference-profile/abc123"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("opus targets = %v, want %v (mixed and inactive profiles excluded, no in-region target without ON_DEMAND)", got, want)
@@ -148,8 +148,8 @@ func TestDiscoverRealisticAccount(t *testing.T) {
 	}
 
 	// Catalog.Find by canonical, base and catalog id.
-	for _, q := range []string{"claude-opus-5-5", "anthropic.claude-opus-5-5"} {
-		if m, ok := cat.Find(q); !ok || m.BaseID != "anthropic.claude-opus-5-5" {
+	for _, q := range []string{"claude-opus-5-6", "anthropic.claude-opus-5-6"} {
+		if m, ok := cat.Find(q); !ok || m.BaseID != "anthropic.claude-opus-5-6" {
 			t.Errorf("Find(%q) = %v %v", q, m.BaseID, ok)
 		}
 	}
@@ -227,7 +227,7 @@ func TestDiscoverPartialFailures(t *testing.T) {
 	if _, ok := cat.Find("amazon.nova-pro-v1:0"); !ok {
 		t.Fatal("on-demand nova should still be discovered")
 	}
-	if _, ok := cat.Find("claude-opus-5-5"); ok {
+	if _, ok := cat.Find("claude-opus-5-6"); ok {
 		t.Fatal("profile-only opus has no target without profiles")
 	}
 
@@ -249,7 +249,7 @@ func TestDynamicModelsFromDiscovery(t *testing.T) {
 	for _, d := range m.DynamicModels() {
 		dyn[d.ID] = d
 	}
-	if _, ok := dyn["claude-opus-5-5"]; ok {
+	if _, ok := dyn["claude-opus-5-6"]; ok {
 		t.Fatal("catalog-known model must not be registered dynamically")
 	}
 	glm, ok := dyn["zai.glm-5-3"]

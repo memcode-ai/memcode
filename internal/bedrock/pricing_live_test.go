@@ -78,7 +78,7 @@ func TestLivePublicVsQueryPrices(t *testing.T) {
 		}
 	}
 	t.Logf("%d cards identical, %d mismatched", same, mismatch)
-	for _, k := range []string{"claude opus 5.5", "claude opus 5.5|global", "claude sonnet 5.5|global", "claude sonnet 4.6", "nova pro", "nova 2.0 pro|global"} {
+	for _, k := range []string{"claude opus 5.6", "claude opus 5.6|global", "claude sonnet 5.6|global", "claude sonnet 4.6", "nova pro", "nova 2.0 pro|global"} {
 		t.Logf("%-26s public %+v", k, pub.Cards[k])
 	}
 }

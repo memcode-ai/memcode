@@ -129,10 +129,10 @@ func seedCatalog(t *testing.T, acct string) {
 	s := brSession(acct)
 	cat := &bedrock.Catalog{Version: 1, Account: acct, Region: brRegion, Principal: s.CredentialID(), FetchedAt: time.Now().UTC(),
 		Models: []bedrock.Model{
-			{ID: "claude-opus-5-5", BaseID: "anthropic.claude-opus-5-5", CatalogID: "claude-opus-5-5", Name: "Claude Opus 5.5", Provider: "Anthropic",
+			{ID: "claude-opus-5-6", BaseID: "anthropic.claude-opus-5-6", CatalogID: "claude-opus-5-6", Name: "Claude Opus 5.6", Provider: "Anthropic",
 				Inputs: []string{"TEXT", "IMAGE"}, Streaming: true, Targets: []bedrock.Target{
-					brTarget("global.anthropic.claude-opus-5-5", bedrock.KindSystem, "global"),
-					brTarget("us.anthropic.claude-opus-5-5", bedrock.KindSystem, "us"),
+					brTarget("global.anthropic.claude-opus-5-6", bedrock.KindSystem, "global"),
+					brTarget("us.anthropic.claude-opus-5-6", bedrock.KindSystem, "us"),
 				}},
 			{ID: "acme.chat-v1:0", BaseID: "acme.chat-v1:0", Name: "Acme Chat", Provider: "Acme", Streaming: true, OnDemand: true,
 				Targets: []bedrock.Target{brTarget("acme.chat-v1:0", bedrock.KindFoundation, "region")}},
@@ -186,7 +186,7 @@ func TestBedrockSourceBinding(t *testing.T) {
 	f := &fakeAWS{account: brAcctA}
 	brEnv(t, f)
 	seedCatalog(t, brAcctA)
-	seedVerified(t, brAcctA, "claude-opus-5-5")
+	seedVerified(t, brAcctA, "claude-opus-5-6")
 	cs, mgr := openSource(t, "x")
 	if mgr.Catalog() == nil || len(mgr.Catalog().Models) != 3 {
 		t.Fatalf("seeded catalog not loaded: %+v", mgr.Catalog())
@@ -211,7 +211,7 @@ func TestBedrockSourceBinding(t *testing.T) {
 	}
 	want := wire.ExecutionBinding{ContextID: b.ContextID, Model: "opus", Provider: "anthropic", Source: "bedrock:x",
 		Account: brAcctA, Credential: "aws:" + brAcctA + ":" + brARN(brAcctA),
-		WireModel: "global.anthropic.claude-opus-5-5", Destination: "https://bedrock-runtime.us-east-1.amazonaws.com",
+		WireModel: "global.anthropic.claude-opus-5-6", Destination: "https://bedrock-runtime.us-east-1.amazonaws.com",
 		Capabilities: b.Capabilities}
 	if b != want {
 		t.Fatalf("binding = %+v\nwant      %+v", b, want)
@@ -253,7 +253,7 @@ func TestBedrockBareSourceAmbiguous(t *testing.T) {
 	f := &fakeAWS{account: brAcctA}
 	brEnv(t, f)
 	seedCatalog(t, brAcctA)
-	seedVerified(t, brAcctA, "claude-opus-5-5")
+	seedVerified(t, brAcctA, "claude-opus-5-6")
 	csX, _ := openSource(t, "x")
 	csY, _ := openSource(t, "y")
 	l := lazyWith(nil, []credSource{csX, csY})
@@ -277,8 +277,8 @@ func TestBedrockAccountSwitchRefusesBinding(t *testing.T) {
 	brEnv(t, f)
 	seedCatalog(t, brAcctA)
 	seedCatalog(t, brAcctB) // B discovers the same targets: only the identity differs
-	seedVerified(t, brAcctA, "claude-opus-5-5")
-	seedVerified(t, brAcctB, "claude-opus-5-5")
+	seedVerified(t, brAcctA, "claude-opus-5-6")
+	seedVerified(t, brAcctB, "claude-opus-5-6")
 	cs, mgr := openSource(t, "x")
 	l := lazyWith(nil, []credSource{cs})
 
@@ -291,7 +291,7 @@ func TestBedrockAccountSwitchRefusesBinding(t *testing.T) {
 	if err != nil {
 		t.Fatalf("routeBound before switch: %v", err)
 	}
-	if rr.Pin != "global.anthropic.claude-opus-5-5" {
+	if rr.Pin != "global.anthropic.claude-opus-5-6" {
 		t.Fatalf("routeBound Pin = %s", rr.Pin)
 	}
 	if err := c.guard(rr); err != nil {
@@ -334,12 +334,12 @@ func TestBedrockAccountSwitchRefusesBinding(t *testing.T) {
 func TestBedrockPreflightZeroQuota(t *testing.T) {
 	f := &fakeAWS{account: brAcctA,
 		quotas: []map[string]any{
-			{"QuotaName": "Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "QuotaCode": "L-G1", "Value": 0},
-			{"QuotaName": "Cross-region model inference tokens per minute for Anthropic Claude Opus 5.5", "QuotaCode": "L-C1", "Value": 200000},
+			{"QuotaName": "Global cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "QuotaCode": "L-G1", "Value": 0},
+			{"QuotaName": "Cross-region model inference tokens per minute for Anthropic Claude Opus 5.6", "QuotaCode": "L-C1", "Value": 200000},
 		},
 		// Metadata is all clean — the real-world case: inference still 403s.
 		avail: map[string]any{"agreementAvailability": map[string]any{"status": "AVAILABLE"}, "authorizationStatus": "AUTHORIZED",
-			"entitlementAvailability": "AVAILABLE", "regionAvailability": "AVAILABLE", "modelId": "anthropic.claude-opus-5-5"},
+			"entitlementAvailability": "AVAILABLE", "regionAvailability": "AVAILABLE", "modelId": "anthropic.claude-opus-5-6"},
 	}
 	brEnv(t, f)
 	seedCatalog(t, brAcctA)
@@ -353,7 +353,7 @@ func TestBedrockPreflightZeroQuota(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "quota") || !strings.Contains(err.Error(), "is 0") {
 		t.Fatalf("zero global quota must refuse the binding, got %v", err)
 	}
-	if a := mgr.Access("claude-opus-5-5"); a.State != bedrock.StateZeroQuota || a.Agreement != "AVAILABLE" {
+	if a := mgr.Access("claude-opus-5-6"); a.State != bedrock.StateZeroQuota || a.Agreement != "AVAILABLE" {
 		t.Fatalf("access = %+v", a)
 	}
 	if u := f.unexpectedCalls(); len(u) != 0 {
@@ -370,10 +370,10 @@ func TestBedrockPreflightZeroQuota(t *testing.T) {
 	}
 	l2 := lazyWith(nil, []credSource{bedrockSource(geo)})
 	b, err := l2.NewExecutionBinding("opus", "bedrock:x")
-	if err != nil || b.WireModel != "us.anthropic.claude-opus-5-5" {
+	if err != nil || b.WireModel != "us.anthropic.claude-opus-5-6" {
 		t.Fatalf("geo binding = %+v %v", b, err)
 	}
-	if a := geo.Access("claude-opus-5-5"); a.State != bedrock.StateUnverified {
+	if a := geo.Access("claude-opus-5-6"); a.State != bedrock.StateUnverified {
 		t.Fatalf("clean metadata must stay unverified, got %s", a.State)
 	}
 }

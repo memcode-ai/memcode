@@ -16,7 +16,7 @@ func TestResolveEffort(t *testing.T) {
 		{"glm-5p3", "medium", "high"},       //
 		{"glm-5p3", "xhigh", "max"},         // tie between high and max goes up
 		{"kimi-k3p1-pro", "medium", "high"}, // tie between low and high goes up
-		{"qwen3p8-max", "low", "high"},      // one level: everything maps to it
+		{"qwen4-max", "low", "low"},         // every level is native
 		{"opus", "", ""},                    // off passes through
 		{"opus", "default", "default"},      // provider default passes through
 		{"no-such-model", "max", "max"},     // no declared levels: pass through

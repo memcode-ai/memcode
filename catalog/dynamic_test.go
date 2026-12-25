@@ -7,7 +7,7 @@ func TestRegisterDynamicNeverShadowsShipped(t *testing.T) {
 	t.Cleanup(func() { UnregisterDynamic(owner) })
 
 	RegisterDynamic(owner, []CatalogModel{
-		{ID: "claude-opus-5-5", Vendor: "bedrock", Name: "fake opus"},                       // shipped id
+		{ID: "claude-opus-5-6", Vendor: "bedrock", Name: "fake opus"},                       // shipped id
 		{ID: "opus", Vendor: "bedrock", Name: "fake label"},                                 // shipped label
 		{ID: "claude-opus-5", Vendor: "bedrock", Name: "fake alias"},                        // shipped alias
 		{ID: "gpt-oss-120b", Vendor: "bedrock", Name: "fake gpt-oss"},                       // alias of claude-haiku-5-5
@@ -17,7 +17,7 @@ func TestRegisterDynamicNeverShadowsShipped(t *testing.T) {
 		{ID: "moonshot.kimi-k3-1", Vendor: "bedrock", Name: "Kimi K3.1", Group: "Moonshot"}, // fine
 	})
 
-	for _, name := range []string{"claude-opus-5-5", "opus", "claude-opus-5", "gpt-oss-120b", "sonnet"} {
+	for _, name := range []string{"claude-opus-5-6", "opus", "claude-opus-5", "gpt-oss-120b", "sonnet"} {
 		m, ok := LookupModel(name)
 		if !ok || m.Dynamic {
 			t.Errorf("%s resolved to dynamic entry %+v (shipped must win)", name, m)
@@ -43,8 +43,8 @@ func TestRegisterDynamicNeverShadowsShipped(t *testing.T) {
 	if n := countID(CatalogModels(), "moonshot.kimi-k3-1"); n != 1 {
 		t.Fatalf("CatalogModels lists kimi %d times", n)
 	}
-	if n := countID(CatalogModels(), "claude-opus-5-5"); n != 1 {
-		t.Fatalf("CatalogModels lists claude-opus-5-5 %d times", n)
+	if n := countID(CatalogModels(), "claude-opus-5-6"); n != 1 {
+		t.Fatalf("CatalogModels lists claude-opus-5-6 %d times", n)
 	}
 
 	UnregisterDynamic(owner)
@@ -88,8 +88,8 @@ func TestRegisterDynamicOwners(t *testing.T) {
 
 func TestLookupBedrockExact(t *testing.T) {
 	for in, want := range map[string]string{
-		"anthropic.claude-opus-5-5":   "claude-opus-5-5",
-		"anthropic.claude-sonnet-5-5": "claude-sonnet-5-5",
+		"anthropic.claude-opus-5-6":   "claude-opus-5-6",
+		"anthropic.claude-sonnet-5-6": "claude-sonnet-5-6",
 		"anthropic.claude-haiku-5-5":  "claude-haiku-5-5",
 		"openai.gpt-6.2-sol":          "gpt-6.2-sol",
 	} {
@@ -98,10 +98,10 @@ func TestLookupBedrockExact(t *testing.T) {
 		}
 	}
 	for _, in := range []string{
-		"anthropic.claude-opus-5",        // an alias of claude-opus-5-5, but a different model
-		"anthropic.claude-opus-5-5-v1:0", // a revision suffix is not the catalog id
-		"us.anthropic.claude-opus-5-5",   // a profile id, not a foundation model id
-		"claude-opus-5-5",                // no vendor prefix
+		"anthropic.claude-opus-5",        // an alias of claude-opus-5-6, but a different model
+		"anthropic.claude-opus-5-6-v1:0", // a revision suffix is not the catalog id
+		"us.anthropic.claude-opus-5-6",   // a profile id, not a foundation model id
+		"claude-opus-5-6",                // no vendor prefix
 		"anthropic.opus",                 // a label
 		"openai.gpt-oss-120b-1:0",        // gpt-oss-120b is a haiku ALIAS, never a Bedrock mapping
 		"openai.gpt-oss-120b",

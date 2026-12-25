@@ -101,7 +101,7 @@ agents:                                  # durable agents; identity + state in ~
     browser: existing_chrome   # drive the user's own signed-in Chrome
     model: claude-haiku-5-5    # omit model to let routing pick per task
   coder:
-    model: claude-sonnet-5-5
+    model: claude-sonnet-5-6
     reasoning: medium
 schedules:
   - name: standup

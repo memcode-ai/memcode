@@ -133,7 +133,7 @@ func TestValidationRefusesBadValues(t *testing.T) {
 		raw    any
 	}{
 		{"unknown model", PlanReview, "model", "model-nobody-added"},
-		{"unpinnable model", PlanReview, "model", "minimax-m3"},
+		{"unpinnable model", PlanReview, "model", "minimax-m4"},
 		{"empty model", PlanReview, "model", ""},
 		{"bad enum", PlanReview, "mode", "sometimes"},
 		{"bad strategy", StartupModel, "strategy", "vibes"},

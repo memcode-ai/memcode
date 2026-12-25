@@ -27,8 +27,8 @@ func TestContextWindow(t *testing.T) {
 
 func TestCostUSD(t *testing.T) {
 	// 1M output tokens on opus ($20/Mtok) = $20; sonnet ($10) = $10; haiku ($0.50) = $0.50.
-	// (Opus 5.5 $4/$20, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50 per the published cards, 2026-11-18.)
-	if got := catalog.CostUSD("claude-opus-5-5", 0, 1_000_000, 0, 0); got != 20 {
+	// (Opus 5.6 $4/$20, Sonnet 5.6 $2/$10, Haiku 5.5 $0.10/$0.50 per the published cards, 2026-11-18.)
+	if got := catalog.CostUSD("claude-opus-5-6", 0, 1_000_000, 0, 0); got != 20 {
 		t.Errorf("opus 1M output = $%.2f, want $20", got)
 	}
 	// Sonnet 5 is $2/$10. The launch announcement called that introductory
@@ -41,9 +41,9 @@ func TestCostUSD(t *testing.T) {
 	if got := catalog.CostUSD("claude-haiku-5-5", 0, 1_000_000, 0, 0); got != 0.5 {
 		t.Errorf("haiku 1M output = $%.2f, want $0.50", got)
 	}
-	// Sonnet 5.5 reads cache at 0.05x, not the 0.1x default: $2 input -> $0.10.
-	if got := catalog.CostUSD("claude-sonnet-5-5", 0, 0, 1_000_000, 0); got < 0.099 || got > 0.101 {
-		t.Errorf("sonnet-5-5 1M cache-read = $%.4f, want $0.10", got)
+	// Sonnet 5.6 reads cache at 0.05x, not the 0.1x default: $2 input -> $0.10.
+	if got := catalog.CostUSD("claude-sonnet-5-6", 0, 0, 1_000_000, 0); got < 0.099 || got > 0.101 {
+		t.Errorf("sonnet-5-6 1M cache-read = $%.4f, want $0.10", got)
 	}
 	// Fable 5.2 reads cache at 0.025x, not 0.1x: $8 input -> $0.20.
 	if got := catalog.CostUSD("claude-fable-5-2", 0, 0, 1_000_000, 0); got < 0.199 || got > 0.201 {

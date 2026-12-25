@@ -152,15 +152,15 @@ func TestBannerSurvivesVaxisStartup(t *testing.T) {
 }
 
 // TestBannerModelMatchesFooter locks that the startup banner's ready line uses the same
-// human catalog DisplayName as the footer (e.g. "gemini 4 hydrogen" for label "gemini-flash"),
+// human catalog DisplayName as the footer (e.g. "gemini helium" for label "gemini-flash"),
 // instead of leaking the raw label via ShortModel.
 func TestBannerModelMatchesFooter(t *testing.T) {
 	theme.Set("aurora")
 	sess := newTestSession(t)
 	sess.SetPin("gemini-flash", 0)
 	banner := bannerString(context.Background(), sess, theme.Active().Palette)
-	if !strings.Contains(banner, "gemini 4 hydrogen") {
-		t.Fatalf("banner ready line missing display name %q:\n%s", "gemini 4 hydrogen", banner)
+	if !strings.Contains(banner, "gemini helium") {
+		t.Fatalf("banner ready line missing display name %q:\n%s", "gemini helium", banner)
 	}
 	if strings.Contains(banner, "gemini-flash") {
 		t.Fatalf("banner ready line leaked raw label %q:\n%s", "gemini-flash", banner)

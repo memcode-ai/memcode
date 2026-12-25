@@ -14,7 +14,7 @@ import (
 // the model's HIGH tier, hard turns (EffortHigh) at MAX, tool-less utility calls and non-reasoning
 // models get nothing (so GLM no longer silently defaults to Max on every turn).
 func TestReasoningEffortMapping(t *testing.T) {
-	glm := "accounts/fireworks/models/glm-5p3"
+	glm := "accounts/fireworks/models/glm-5p4"
 	kimi := "accounts/fireworks/models/kimi-k3p1-pro"
 	for _, c := range []struct {
 		name  string

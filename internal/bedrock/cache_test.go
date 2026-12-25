@@ -139,10 +139,10 @@ func TestManagerRefreshFailureKeepsCatalog(t *testing.T) {
 	if disk, _ := LoadCatalog(s); disk == nil || len(disk.Models) != 1 {
 		t.Fatal("failed refresh destroyed the saved catalog")
 	}
-	if !m.Serves("amazon.nova-pro-v1:0") || m.Serves("claude-opus-5-5") {
+	if !m.Serves("amazon.nova-pro-v1:0") || m.Serves("claude-opus-5-6") {
 		t.Fatal("Serves")
 	}
-	if _, err := m.Resolve(context.Background(), "claude-opus-5-5"); !errors.Is(err, ErrNotDiscovered) {
+	if _, err := m.Resolve(context.Background(), "claude-opus-5-6"); !errors.Is(err, ErrNotDiscovered) {
 		t.Fatalf("Resolve unknown = %v", err)
 	}
 	// Price refresh failure keeps the (absent) book and reports the error.

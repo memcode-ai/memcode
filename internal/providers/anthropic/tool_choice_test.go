@@ -7,7 +7,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/wire"
 )
 
-// Fable 5.1/5.2, Opus 5.5 and Sonnet 5.5 answer a forced tool_choice with a 400, which used to
+// Fable 5.1/5.2, Opus 5.6 and Sonnet 5.6 answer a forced tool_choice with a 400, which used to
 // silently fail every judge, reflection and review verdict pinned to them.
 func TestForcedToolChoiceFallsBackToAutoWhereRejected(t *testing.T) {
 	verdict := wire.ToolDef{Name: "record_verdict", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"ok": map[string]any{"type": "boolean"}}}}
@@ -20,7 +20,7 @@ func TestForcedToolChoiceFallsBackToAutoWhereRejected(t *testing.T) {
 		}
 	}
 
-	for _, model := range []string{"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5", "claude-sonnet-5"} {
+	for _, model := range []string{"claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-opus-5", "claude-sonnet-5-6", "claude-sonnet-5"} {
 		p := wireToParams(buildWire(req(model), 4096, false, ""))
 		if p.ToolChoice.OfAuto == nil || p.ToolChoice.OfTool != nil {
 			t.Errorf("%s: tool_choice = %+v, want auto", model, p.ToolChoice)

@@ -5,17 +5,17 @@ import (
 	"testing"
 )
 
-func TestAvailablePinsCatalogFallbackIncludesQwen38Max(t *testing.T) {
+func TestAvailablePinsCatalogFallbackIncludesQwen4Max(t *testing.T) {
 	t.Setenv(EnvAPIToken, "")
 	pins := AvailablePins(context.Background())
 	for _, p := range pins {
-		if p.Label != "qwen3p8-max" {
+		if p.Label != "qwen4-max" {
 			continue
 		}
-		if p.Name != "Qwen3.8 Max" || p.Group != "Qwen" || p.Window != 262_144 {
-			t.Fatalf("qwen3p8-max pin metadata = %+v", p)
+		if p.Name != "Qwen4 Max" || p.Group != "Qwen" || p.Window != 1_048_576 {
+			t.Fatalf("qwen4-max pin metadata = %+v", p)
 		}
 		return
 	}
-	t.Fatalf("qwen3p8-max missing from catalog-backed /model pins: %+v", pins)
+	t.Fatalf("qwen4-max missing from catalog-backed /model pins: %+v", pins)
 }

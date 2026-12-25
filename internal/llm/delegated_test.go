@@ -48,7 +48,7 @@ func TestBoundForkKeepsNormalFailureSemantics(t *testing.T) {
 	p := &scriptedProv{}
 	req := userReq("look")
 	req.Messages[0].Blocks = append(req.Messages[0].Blocks, wire.ImageBlock("image/png", []byte{1}))
-	worker := forkBound(t, pinnedRunner(p, prodInfo(nil), "opus"), "glm-5p2", "review")
+	worker := forkBound(t, pinnedRunner(p, prodInfo(nil), "opus"), blindPin(t), "review")
 	_, err := worker.Complete(context.Background(), Agent, req)
 	if err == nil {
 		t.Fatal("a vision-less delegated pin must refuse an image turn")

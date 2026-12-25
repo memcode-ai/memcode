@@ -10,8 +10,8 @@ package catalog
 // (Sonnet) and per-vendor tier fallbacks; the default inference tiers use the
 // GPT-6 ids below.
 const (
-	ModelOpus   = "claude-opus-5-5"   // anthropic frontier tier
-	ModelSonnet = "claude-sonnet-5-5" // advisor default (second-opinion, cross-vendor); anthropic balanced tier
+	ModelOpus   = "claude-opus-5-6"   // anthropic frontier tier
+	ModelSonnet = "claude-sonnet-5-6" // advisor default (second-opinion, cross-vendor); anthropic balanced tier
 	ModelHaiku  = "claude-haiku-5-5"  // anthropic cheap tier
 )
 
@@ -28,7 +28,7 @@ const (
 // Gemini model IDs (Google, via the native genai SDK).
 const (
 	ModelGeminiPro       = "gemini-4-carbon"       // frontier — escalation target
-	ModelGeminiFlash     = "gemini-4-hydrogen"     // the Gemini vendor's everyday model
+	ModelGeminiFlash     = "gemini-helium"         // the Gemini vendor's everyday model
 	ModelGeminiFlashLite = "gemini-3.5-flash-lite" // fast/cheap — classifier
 )
 

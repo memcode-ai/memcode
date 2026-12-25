@@ -16,7 +16,7 @@ import (
 // counted, $0 billed, never a catalog default dressed up as a bill.
 func TestLedgerUnpricedRecordsZero(t *testing.T) {
 	l := newLedger()
-	r := wire.Response{Model: "claude-opus-5-5", Backend: "bedrock:dev", InputTokens: 10_000, OutputTokens: 2_000, Unpriced: true}
+	r := wire.Response{Model: "claude-opus-5-6", Backend: "bedrock:dev", InputTokens: 10_000, OutputTokens: 2_000, Unpriced: true}
 	if usd := l.record("opus", MainLoop, r, time.Second); usd != 0 {
 		t.Fatalf("unpriced call billed $%v", usd)
 	}
@@ -32,8 +32,8 @@ func TestLedgerUnpricedRecordsZero(t *testing.T) {
 		t.Fatalf("backend = %+v", b)
 	}
 	// The same call priced at the catalog card would NOT be zero.
-	if catalog.CostUSD("claude-opus-5-5", 10_000, 2_000, 0, 0) == 0 {
-		t.Skip("catalog has no price for claude-opus-5-5; the zero above proves nothing")
+	if catalog.CostUSD("claude-opus-5-6", 10_000, 2_000, 0, 0) == 0 {
+		t.Skip("catalog has no price for claude-opus-5-6; the zero above proves nothing")
 	}
 }
 
@@ -42,14 +42,14 @@ func TestLedgerUnpricedRecordsZero(t *testing.T) {
 func TestLedgerRatesOverrideCatalog(t *testing.T) {
 	l := newLedger()
 	card := wire.RateCard{Input: 4.5, Output: 22.5, CacheRead: 0.45, CacheWrite: 5.625, CacheWrite1h: 9, Source: "aws-price-list 2026-12-16"}
-	r := wire.Response{Model: "claude-opus-5-5", Backend: "bedrock:dev", InputTokens: 1_000_000, OutputTokens: 100_000,
+	r := wire.Response{Model: "claude-opus-5-6", Backend: "bedrock:dev", InputTokens: 1_000_000, OutputTokens: 100_000,
 		CacheReadTokens: 2_000_000, CacheWriteTokens: 400_000, CacheWrite1hTokens: 100_000, Rates: &card}
 	want := 4.5 + 2.25 + 0.9 + 0.3*5.625 + 0.1*9
 	usd := l.record("opus", MainLoop, r, time.Second)
 	if math.Abs(usd-want) > 1e-9 {
 		t.Fatalf("usd = %v, want %v (Rates must override the catalog card)", usd, want)
 	}
-	if catalogUSD := catalog.CostUSD("claude-opus-5-5", 1_000_000, 100_000, 2_000_000, 400_000); math.Abs(catalogUSD-usd) < 1e-9 {
+	if catalogUSD := catalog.CostUSD("claude-opus-5-6", 1_000_000, 100_000, 2_000_000, 400_000); math.Abs(catalogUSD-usd) < 1e-9 {
 		t.Log("catalog and AWS cards coincide; override not distinguishable")
 	}
 	tot := l.Total()
