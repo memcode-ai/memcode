@@ -29,9 +29,12 @@ import (
 //     home-directory paths;
 //   - capability grants (Policy.AllowWrite).
 //
-// Protected inside those: .git/hooks and .git/config (a hook or a config
-// alias is code that runs later, outside any sandbox) and the root's shell
-// startup files.
+// Protected inside those: each git dir's hooks, config, config.worktree and
+// commondir (its own, its worktrees' and its submodules'), the "gitdir:" file
+// of a linked checkout, and the root's shell startup files. A hook or a config
+// value is code that runs later, outside any sandbox. The git dirs and the
+// directories above them can't be renamed or removed either (PinnedDirs), or a
+// protected file could be swapped out from under its path.
 
 // probeTimeout bounds each toolchain/git query.
 const probeTimeout = 2 * time.Second
@@ -149,15 +152,74 @@ func within(p, root string) bool {
 	return p == root || strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/")
 }
 
-// ProtectedPaths are write-denied even inside the writable roots: each repo's
-// hooks dir and config (in its common dir and in a worktree's own .git dir),
-// and the root's shell startup files.
+// ProtectedPaths are write-denied even inside the writable roots: see the list
+// at the top of this file.
 func ProtectedPaths(p Policy) (dirs, files []string) {
 	if p.Mode != Workspace || p.Root == "" {
 		return nil, nil
 	}
 	root := canon(p.Root)
+	for _, g := range gitDirs(p.Root) {
+		names := []string{"config", "config.worktree", "commondir"}
+		if linkedGitDir(g) {
+			names = names[1:] // a linked worktree has no config of its own
+		} else {
+			dirs = append(dirs, filepath.Join(g, "hooks"))
+		}
+		for _, name := range names {
+			files = append(files, filepath.Join(g, name))
+		}
+	}
 	for _, r := range reposUnder(p.Root) {
+		dotGit := filepath.Join(r, ".git")
+		if st, err := os.Lstat(dotGit); err == nil && !st.IsDir() {
+			files = append(files, canon(dotGit))
+		}
+	}
+	for _, rc := range []string{".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin"} {
+		files = append(files, filepath.Join(root, rc))
+	}
+	return liftGranted(dedupe(dirs), p.AllowWrite), liftGranted(dedupe(files), p.AllowWrite)
+}
+
+// gitDirs is every git directory reachable from the repos under root: each
+// repo's own and common dir, plus the worktree and submodule dirs inside them.
+func gitDirs(root string) []string {
+	var out []string
+	var add func(g string)
+	add = func(g string) {
+		out = append(out, g)
+		if ents, err := os.ReadDir(filepath.Join(g, "worktrees")); err == nil {
+			for _, e := range ents {
+				if e.IsDir() {
+					out = append(out, filepath.Join(g, "worktrees", e.Name()))
+				}
+			}
+		}
+		// Submodule names may contain slashes: walk down to each git dir.
+		var walk func(dir string, depth int)
+		walk = func(dir string, depth int) {
+			ents, err := os.ReadDir(dir)
+			if err != nil || depth > 6 {
+				return
+			}
+			for _, e := range ents {
+				if !e.IsDir() {
+					continue
+				}
+				sub := filepath.Join(dir, e.Name())
+				if _, err := os.Stat(filepath.Join(sub, "HEAD")); err == nil {
+					add(sub)
+				} else if _, err := os.Stat(filepath.Join(sub, "config")); err == nil {
+					add(sub)
+				} else {
+					walk(sub, depth+1)
+				}
+			}
+		}
+		walk(filepath.Join(g, "modules"), 0)
+	}
+	for _, r := range reposUnder(root) {
 		for _, g := range []string{gitCommonDir(r), canon(filepath.Join(r, ".git"))} {
 			if g == "" {
 				continue
@@ -165,14 +227,70 @@ func ProtectedPaths(p Policy) (dirs, files []string) {
 			if st, err := os.Stat(g); err != nil || !st.IsDir() {
 				continue // a worktree's .git is a FILE: its hooks/config are the common dir's
 			}
-			dirs = append(dirs, filepath.Join(g, "hooks"))
-			files = append(files, filepath.Join(g, "config"))
+			add(g)
 		}
 	}
-	for _, rc := range []string{".bashrc", ".bash_profile", ".bash_login", ".profile", ".zshrc", ".zshenv", ".zprofile", ".zlogin"} {
-		files = append(files, filepath.Join(root, rc))
+	return dedupe(out)
+}
+
+// linkedGitDir reports a linked worktree's private git dir
+// (<common>/worktrees/<name>).
+func linkedGitDir(g string) bool { return filepath.Base(filepath.Dir(g)) == "worktrees" }
+
+// disposablePointer reports a protected file that git itself deletes along with
+// a linked checkout other than the root: that worktree's pointer files. They
+// are protected against writes, but don't pin their directories, so
+// `git worktree remove` keeps working.
+func disposablePointer(root, f string) bool {
+	root = canon(root)
+	own := "" // the root's git dir when the root is itself a linked worktree
+	if data, err := os.ReadFile(filepath.Join(root, ".git")); err == nil {
+		if d, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:"); ok {
+			if d = strings.TrimSpace(d); !filepath.IsAbs(d) {
+				d = filepath.Join(root, d)
+			}
+			own = canon(d)
+		}
 	}
-	return liftGranted(dedupe(dirs), p.AllowWrite), liftGranted(dedupe(files), p.AllowWrite)
+	dir := filepath.Dir(f)
+	switch filepath.Base(f) {
+	case "commondir", "config.worktree":
+		return linkedGitDir(dir) && dir != own
+	case ".git":
+		return dir != root
+	}
+	return false
+}
+
+// PinnedDirs are the directories that must stay where they are for
+// ProtectedPaths to mean anything: every directory, inside a writable root,
+// above a protected git path. Their contents stay writable. Parents come
+// before children.
+func PinnedDirs(p Policy) []string {
+	dirs, files := ProtectedPaths(p)
+	if len(dirs)+len(files) == 0 {
+		return nil
+	}
+	roots := WritableRoots(p)
+	var out []string
+	for _, path := range append(dirs, files...) {
+		if disposablePointer(p.Root, path) {
+			continue
+		}
+		for d := filepath.Dir(path); d != filepath.Dir(d); d = filepath.Dir(d) {
+			inside := false
+			for _, r := range roots {
+				inside = inside || within(d, r)
+			}
+			if !inside {
+				break
+			}
+			out = append(out, d)
+		}
+	}
+	out = dedupe(out)
+	sort.Strings(out)
+	return out
 }
 
 // liftGranted drops a protected path that a grant names EXACTLY (or names a
@@ -196,10 +314,16 @@ func liftGranted(paths, grants []string) []string {
 }
 
 // Protected reports whether path is write-protected inside p's writable set
-// (a repo's hooks/config, a startup file) and not lifted by a grant.
+// (a repo's hooks/config, a startup file, a git dir that may not be moved) and
+// not lifted by a grant.
 func Protected(p Policy, path string) bool {
 	c := canon(path)
 	dirs, files := ProtectedPaths(p)
+	for _, d := range PinnedDirs(p) {
+		if c == d && filepath.Base(d) == ".git" {
+			return true
+		}
+	}
 	for _, d := range dirs {
 		if within(c, d) {
 			return true
@@ -285,7 +409,7 @@ func gitCommonDir(repo string) string {
 	}
 	commonMu.Unlock()
 	d := ""
-	if out, ok := query(repo, "git", "rev-parse", "--path-format=absolute", "--git-common-dir"); ok {
+	if out, ok := query(repo, "git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "rev-parse", "--path-format=absolute", "--git-common-dir"); ok {
 		d = canon(strings.TrimSpace(out))
 	}
 	commonMu.Lock()

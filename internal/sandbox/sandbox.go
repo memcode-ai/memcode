@@ -229,7 +229,19 @@ func seatbeltProfile(p Policy) string {
 			profile += fmt.Sprintf("\n(deny file-write* (subpath %q))", d)
 		}
 		for _, f := range files {
-			profile += fmt.Sprintf("\n(deny file-write* (literal %q))", f)
+			// Data and create only for the small pointer files that git itself
+			// deletes along with a worktree (`git worktree remove`): once gone they
+			// can't be written again.
+			ops := "file-write*"
+			if disposablePointer(p.Root, f) {
+				ops = "file-write-data file-write-create"
+			}
+			profile += fmt.Sprintf("\n(deny %s (literal %q))", ops, f)
+		}
+		// Renaming or removing a directory above a protected path would let it be
+		// replaced; this denies that and nothing else about the directory.
+		for _, d := range PinnedDirs(p) {
+			profile += fmt.Sprintf("\n(deny file-write-unlink (literal %q))", d)
 		}
 	}
 	profile += credSeatbelt(p)
@@ -276,8 +288,15 @@ func bwrapLine(bwrap, command string, p Policy) string {
 	}
 	args = append(args, p.Shield.bwrap(p.Mode)...)
 	dirs, files := ProtectedPaths(p)
+	// A mount point can't be renamed or removed: bind each pinned directory onto
+	// itself (parents first), then lay the read-only binds on top. A protected
+	// file that doesn't exist yet can't be covered this way.
+	for _, d := range PinnedDirs(p) {
+		bindIfExists(d)
+	}
 	for _, d := range append(dirs, files...) {
-		if _, err := os.Stat(d); err == nil {
+		if _, err := os.Stat(d); err == nil && !disposablePointer(p.Root, d) {
+			// (A mounted pointer file would make `git worktree remove` fail.)
 			args = append(args, "--ro-bind", shq(d), shq(d))
 		}
 	}
