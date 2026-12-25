@@ -199,6 +199,19 @@ func (sh *Shield) seatbelt(mode Mode) string {
 	return b.String()
 }
 
+// hidesUnder reports whether the shield restricts anything below dir.
+func (sh *Shield) hidesUnder(dir string) bool {
+	if sh == nil {
+		return false
+	}
+	for _, p := range append(append([]string{sh.StateHome}, sh.NoAccess...), sh.NoAccessFile...) {
+		if p != "" && p != dir && within(p, dir) {
+			return true
+		}
+	}
+	return false
+}
+
 // bwrap renders the shield as bubblewrap mount arguments, applied after the
 // mode's own binds (later mounts cover earlier ones).
 func (sh *Shield) bwrap(mode Mode) []string {

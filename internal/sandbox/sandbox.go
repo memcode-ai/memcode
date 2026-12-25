@@ -286,13 +286,24 @@ func bwrapLine(bwrap, command string, p Policy) string {
 			}
 		}
 	}
-	args = append(args, p.Shield.bwrap(p.Mode)...)
 	dirs, files := ProtectedPaths(p)
 	// A mount point can't be renamed or removed: bind each pinned directory onto
 	// itself (parents first), then lay the read-only binds on top. A protected
 	// file that doesn't exist yet can't be covered this way.
-	for _, d := range PinnedDirs(p) {
+	//
+	// A bind takes the HOST's view of its source, so it undoes every mount made
+	// below it. Pins therefore go BEFORE the shield. The shield then re-binds the
+	// working tree, which undoes the pins inside it, so those are repeated after
+	// it, except any that would in turn uncover something the shield hid.
+	pins := PinnedDirs(p)
+	for _, d := range pins {
 		bindIfExists(d)
+	}
+	args = append(args, p.Shield.bwrap(p.Mode)...)
+	for _, d := range pins {
+		if p.Root != "" && within(d, canon(p.Root)) && !p.Shield.hidesUnder(d) {
+			bindIfExists(d)
+		}
 	}
 	for _, d := range append(dirs, files...) {
 		if _, err := os.Stat(d); err == nil && !disposablePointer(p.Root, d) {
