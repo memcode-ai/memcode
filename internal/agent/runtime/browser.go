@@ -81,6 +81,9 @@ func (s *Session) browserNavigateTool(ctx context.Context, input json.RawMessage
 	if url == "" {
 		return errResult("browser_navigate needs a `url`.")
 	}
+	if err := browser.CheckURL(url); err != nil {
+		return errResult(err.Error())
+	}
 	if tr, ok := s.browserGate(ctx, "Browser navigate", url); !ok {
 		return *tr
 	}

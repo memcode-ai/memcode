@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	goruntime "runtime"
 	"strings"
@@ -354,8 +355,29 @@ func (s *Session) ClearConsole() {
 
 // ─── Navigation ──────────────────────────────────────────────────────────────
 
+// CheckURL allows the pages an agent may open: http(s), data and about:blank.
+// Everything else, file: and the browser's own pages above all, would let a
+// page load read this machine past the file tools' checks.
+func CheckURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err == nil {
+		switch strings.ToLower(u.Scheme) {
+		case "http", "https", "data":
+			return nil
+		case "about":
+			if u.Opaque == "blank" {
+				return nil
+			}
+		}
+	}
+	return fmt.Errorf("the browser only opens http://, https://, data: and about:blank URLs, not %q (serve local pages over http, or read files with the file tools)", raw)
+}
+
 // Navigate loads a URL in the current tab and waits for the body to be ready.
 func (s *Session) Navigate(ctx context.Context, url string) error {
+	if err := CheckURL(url); err != nil {
+		return err
+	}
 	return s.run(ctx,
 		chromedp.Navigate(url),
 		chromedp.WaitReady(chromedp.CSS("body")),
