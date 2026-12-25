@@ -126,6 +126,9 @@ type workflowRun struct {
 		Conclusion string `json:"conclusion"`
 		HTMLURL    string `json:"html_url"`
 		HeadBranch string `json:"head_branch"`
+		HeadRepo   struct {
+			FullName string `json:"full_name"`
+		} `json:"head_repository"`
 	} `json:"workflow_run"`
 	Repository struct {
 		FullName string `json:"full_name"`
@@ -151,6 +154,11 @@ func taskFromEvent(event string, body []byte) (string, bool) {
 	}
 	if isMemcodeActor(p.Sender.Login) || strings.HasPrefix(p.WorkflowRun.HeadBranch, "memcode/") {
 		return "", false // don't act on our own bot or fix branches — avoids loops
+	}
+	// The task runs as trusted. A fork's code, branch name and logs come from
+	// someone without access to this repository, so only its own runs qualify.
+	if p.Repository.FullName == "" || !strings.EqualFold(p.WorkflowRun.HeadRepo.FullName, p.Repository.FullName) {
+		return "", false
 	}
 	task := fmt.Sprintf(
 		"GitHub CI failed: workflow %q failed on %s (branch %s). Investigate the failure and propose a fix.",

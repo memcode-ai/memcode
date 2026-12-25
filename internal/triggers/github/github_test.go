@@ -68,6 +68,7 @@ func mkRun(action, conclusion, branch, sender string) string {
 	p.WorkflowRun.HeadBranch = branch
 	p.WorkflowRun.HTMLURL = "https://github.com/o/r/actions/runs/1"
 	p.Repository.FullName = "o/r"
+	p.WorkflowRun.HeadRepo.FullName = "o/r"
 	p.Sender.Login = sender
 	b, _ := json.Marshal(p)
 	return string(b)
