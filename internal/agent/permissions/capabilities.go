@@ -109,6 +109,7 @@ func capsCommand(command string, depth int, caps map[Capability]bool) {
 		caps[CapUnknown] = true
 		return
 	}
+	data := taintedData(f)
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.BinaryCmd:
@@ -120,7 +121,7 @@ func capsCommand(command string, depth int, caps map[Capability]bool) {
 				return true
 			}
 			capsArgv(wordsToArgv(x.Args), depth, caps)
-			if netExfilShape(x) {
+			if netExfilShape(x, data) {
 				caps[CapNetwork] = true
 			}
 		}

