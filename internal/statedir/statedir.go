@@ -14,6 +14,8 @@
 package statedir
 
 import (
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -78,12 +80,22 @@ var (
 	secured  sync.Map // Home() -> struct{}: made private (0700) in this process
 )
 
-// grantsCapability names old state files that let something run or be sent
-// somewhere without asking: approved command rules, hooks, MCP servers, and
-// config (custom endpoints and the key each one is sent). They are moved only
-// out of a git repo, where git says the repo itself did not supply them; from
-// a folder git can't vouch for (a downloaded archive) they stay inert.
-var grantsCapability = map[string]bool{"permissions": true, "hooks.json": true, "mcp.json": true, "config.json": true}
+// inert names the old in-project state that Migrate may import: history and
+// notes. Everything else stays where it is. Approvals, hooks, MCP servers,
+// endpoints, policy, skills and scripts decide what runs or where data goes, and
+// nothing in a project can prove memcode wrote them rather than the project's
+// author (an archive or an install step can add untracked files), so they are
+// never imported. This is a list of what is allowed, so an unknown name stays put.
+var inert = map[string]bool{
+	"state.db": true, "state.db-wal": true, "state.db-shm": true, "state.db-journal": true,
+	"sessions": true, "history": true, "checkpoints": true, "usage.jsonl": true,
+	"artifacts": true, "diagnostics": true, "observe": true,
+	"memory.md": true, "lessons": true, "prefs": true, "website.json": true, "brief.json": true,
+	"worktrees": true,
+}
+
+// notImported names the old files a user may want to carry over by hand.
+var notImported = []string{"permissions", "hooks.json", "mcp.json", "config.json", "policy.json", "skills", "scripts"}
 
 // realPath resolves symlinks on the longest existing prefix of p and re-appends
 // the rest, so a project has one key whether or not its folder exists yet
@@ -134,33 +146,56 @@ func Migrate(root string) { _ = For(root) }
 
 func migrate(root, dst string) {
 	legacy := filepath.Join(root, LegacyName)
+	if !ownDir(root, legacy) {
+		return // nothing in the project (the normal case), or not memcode's to move
+	}
 	entries, err := os.ReadDir(legacy)
 	if err != nil {
-		return // nothing in the project — the normal case
+		return
+	}
+	tracked, whole := trackedUnder(root, LegacyName)
+	if whole {
+		return // the repo supplies the directory itself (a submodule or a link)
+	}
+	if _, err := os.Lstat(filepath.Join(legacy, ".git")); err == nil {
+		return // a checkout of its own
 	}
 	if err := os.MkdirAll(dst, 0o700); err != nil {
 		return
 	}
-	tracked, inGit := trackedUnder(root, LegacyName)
+	var held []string
 	for _, e := range entries {
 		name := e.Name()
-		if name == "tasks" || name == ".gitignore" || tracked[name] || (!inGit && grantsCapability[name]) {
+		// Names are compared without case: on a case-insensitive disk the repo's
+		// "State.db" is the file memcode would later open as "state.db".
+		if name == "tasks" || name == ".gitignore" || tracked[strings.ToLower(name)] {
 			// tasks/ belongs with the code; anything the repo itself tracks is the
-			// repo's content, not memcode state: never move it (that would show up
-			// as deletions, and would turn repo-supplied files into trusted state).
+			// repo's content, not memcode state.
 			continue
 		}
 		from, to := filepath.Join(legacy, name), filepath.Join(dst, name)
 		if _, err := os.Lstat(to); err == nil {
 			continue // already present globally; never overwrite
 		}
+		if !inert[name] {
+			for _, n := range notImported {
+				if strings.EqualFold(n, name) {
+					held = append(held, name)
+				}
+			}
+			continue
+		}
 		if name == "worktrees" {
 			// Task worktrees are registered with git by path: move them with a plain
-			// rename only (never copy), then tell git where they went.
-			if os.Rename(from, to) == nil {
+			// rename only (never copy), then tell git where they went. A directory git
+			// doesn't know about is not one of ours.
+			if e.IsDir() && registeredWorktrees(root, from) && os.Rename(from, to) == nil {
 				repairWorktrees(root, to)
 			}
 			continue
+		}
+		if hasLink(from) {
+			continue // a link would point trusted state at project-chosen files
 		}
 		if err := os.Rename(from, to); err != nil {
 			// Different volume: copy, then remove the original only once copied.
@@ -168,6 +203,9 @@ func migrate(root, dst string) {
 				_ = os.RemoveAll(from)
 			}
 		}
+	}
+	if len(held) > 0 {
+		fmt.Fprintf(os.Stderr, "memcode: not using %s in %s: files that can run commands or redirect data are never imported from a project.\n  If you wrote them, review them and move them to %s\n", strings.Join(held, ", "), legacy, dst)
 	}
 	// Leave the project as we found it: if only the self-ignore (or nothing)
 	// remains, the directory is gone; tasks/ keeps it alive.
@@ -181,6 +219,63 @@ func migrate(root, dst string) {
 		}
 	}
 	_ = os.RemoveAll(legacy)
+}
+
+// ownDir reports whether legacy is a real directory spelled exactly the way
+// memcode created it: not a link, and not another spelling that a
+// case-insensitive disk would treat as the same name.
+func ownDir(root, legacy string) bool {
+	info, err := os.Lstat(legacy)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.Name() == LegacyName {
+			return true
+		}
+	}
+	return false
+}
+
+// hasLink reports whether path is, or contains, anything but plain files and
+// directories.
+func hasLink(path string) bool {
+	found := false
+	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && !d.Type().IsRegular() {
+			found = true
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	return found || err != nil
+}
+
+// registeredWorktrees reports whether git lists a worktree inside dir.
+func registeredWorktrees(root, dir string) bool {
+	out, err := gitCommand(root, "worktree", "list", "--porcelain", "-z").Output()
+	if err != nil {
+		return false
+	}
+	prefix := realPath(dir) + string(filepath.Separator)
+	for _, field := range strings.Split(string(out), "\x00") {
+		if p, ok := strings.CutPrefix(field, "worktree "); ok && strings.HasPrefix(realPath(p), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// gitCommand runs git in root without letting the repo's config start programs.
+func gitCommand(root string, args ...string) *exec.Cmd {
+	return exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", root}, args...)...)
 }
 
 func copyTree(from, to string) error {
@@ -205,31 +300,39 @@ func repairWorktrees(root, dir string) {
 	if err != nil {
 		return
 	}
-	args := []string{"-C", root, "worktree", "repair"}
+	args := []string{"worktree", "repair"}
 	for _, e := range entries {
 		if e.IsDir() {
 			args = append(args, filepath.Join(dir, e.Name()))
 		}
 	}
-	if len(args) > 4 {
-		_ = exec.Command("git", args...).Run()
+	if len(args) > 2 {
+		_ = gitCommand(root, args...).Run()
 	}
 }
 
-// trackedUnder returns the top-level names under root/dir that git tracks, and
-// whether git could answer at all (false: not a git repo, or git missing).
-func trackedUnder(root, dir string) (map[string]bool, bool) {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "--", dir).Output()
-	names := map[string]bool{}
+// trackedUnder returns the lower-cased top-level names under root/dir that git
+// tracks, whatever case the repo spells them in, and whether git tracks dir
+// itself (as a link or a submodule).
+func trackedUnder(root, dir string) (names map[string]bool, whole bool) {
+	names = map[string]bool{}
+	out, err := gitCommand(root, "ls-files", "-z", "--", ":(icase)"+dir).Output()
 	if err != nil {
-		return names, false
+		return names, false // not a git repo: only inert state moves anyway
 	}
 	for _, p := range strings.Split(string(out), "\x00") {
-		rel := strings.TrimPrefix(filepath.ToSlash(p), dir+"/")
-		if rel == "" || rel == p {
+		if p == "" {
 			continue
 		}
-		names[strings.SplitN(rel, "/", 2)[0]] = true
+		top, rest, nested := strings.Cut(filepath.ToSlash(p), "/")
+		if !strings.EqualFold(top, dir) {
+			continue
+		}
+		if !nested {
+			return names, true
+		}
+		first, _, _ := strings.Cut(rest, "/")
+		names[strings.ToLower(first)] = true
 	}
-	return names, true
+	return names, false
 }
