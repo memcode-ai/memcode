@@ -36,7 +36,7 @@ A channel is enabled when its secret is present.
 | Telegram    | `TELEGRAM_BOT_TOKEN`                                        | Bot API long-poll |
 | Discord     | `DISCORD_BOT_TOKEN`                                         | gateway websocket |
 | Slack       | `SLACK_APP_TOKEN`, `SLACK_BOT_TOKEN`                        | Socket Mode       |
-| Email       | `EMAIL_ADDRESS`, `EMAIL_PASSWORD`, `EMAIL_IMAP_HOST`, `EMAIL_SMTP_HOST` | IMAP poll + SMTP |
+| Email       | `EMAIL_ADDRESS`, `EMAIL_PASSWORD`, `EMAIL_IMAP_HOST`, `EMAIL_SMTP_HOST` | IMAP poll + SMTP. Senders are accepted only on your provider's SPF/DKIM verdict; if it is written under another name, set `auth_serv_id` under `channels.email` in gateway.yaml |
 | Signal      | `SIGNAL_NUMBER` (+ optional `SIGNAL_CLI_URL`)               | signal-cli daemon (SSE + JSON-RPC) |
 | Matrix      | `MATRIX_HOMESERVER`, `MATRIX_ACCESS_TOKEN`                  | client-server /sync (no E2EE v1) |
 | Mattermost  | `MATTERMOST_URL`, `MATTERMOST_TOKEN`                        | websocket + REST v4 |

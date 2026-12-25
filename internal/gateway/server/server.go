@@ -775,7 +775,9 @@ func channelsFrom(settings gwconfig.Settings, gw *state.Store, mediaDir string, 
 				fmt.Fprintf(out, "gateway: email.poll %q is not a duration; using default\n", p)
 			}
 		}
-		chs = append(chs, email.New(addr, pass, imapHost, smtpHost, poll, mediaDir, gw))
+		ch := email.New(addr, pass, imapHost, smtpHost, poll, mediaDir, gw)
+		ch.SetAuthServID(settings.Get("email").AuthServID)
+		chs = append(chs, ch)
 	}
 	if number := strings.TrimSpace(os.Getenv(gwconfig.EnvSignalNumber)); number != "" {
 		attDir := defaultSignalAttachments()

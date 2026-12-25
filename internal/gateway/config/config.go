@@ -328,6 +328,10 @@ type Channel struct {
 	// Poll (email) is the mailbox poll cadence as a Go duration ("15s", "1m").
 	// Empty uses the adapter default.
 	Poll string `yaml:"poll,omitempty"`
+	// AuthServID (email) is the authserv-id your mailbox provider writes in
+	// Authentication-Results. Empty derives it from the IMAP host; set it when
+	// mail from allowed senders is refused and the log names your provider.
+	AuthServID string `yaml:"auth_serv_id,omitempty"`
 	// WebhookURL (sms) is the EXACT public URL Twilio posts to — the signature
 	// input, which a proxied server can't reliably reconstruct. Without it the
 	// SMS webhook rejects everything (fail closed).

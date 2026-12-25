@@ -259,27 +259,28 @@ func TestSenderAuthenticated(t *testing.T) {
 		}
 		return p
 	}
+	gate := New("bot@example.com", "pw", "imap.example.com", "smtp.example.com", 0, "", nil)
 	// No Authentication-Results at all → refused.
-	if senderAuthenticated(parse("From: tim@example.com\r\n\r\nx")) {
+	if gate.senderAuthenticated(parse("From: tim@example.com\r\n\r\nx")) {
 		t.Error("mail without Authentication-Results must not authenticate")
 	}
 	// Aligned SPF pass (with an RFC 5322 comment in the way) → allowed.
 	ok := "Authentication-Results: mx.example.com;\r\n" +
 		"\tspf=pass (mx.example.com: domain of tim@example.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=tim@example.com\r\n" +
 		"From: tim@example.com\r\n\r\nx"
-	if !senderAuthenticated(parse(ok)) {
+	if !gate.senderAuthenticated(parse(ok)) {
 		t.Error("aligned spf=pass must authenticate")
 	}
 	// Aligned DKIM pass on a subdomain (relaxed alignment) → allowed.
 	dkim := "Authentication-Results: mx.example.com; dkim=pass header.d=example.com\r\n" +
 		"From: tim@mail.example.com\r\n\r\nx"
-	if !senderAuthenticated(parse(dkim)) {
+	if !gate.senderAuthenticated(parse(dkim)) {
 		t.Error("relaxed-aligned dkim=pass must authenticate")
 	}
 	// Passing verdict for a DIFFERENT domain → refused (spoofed From).
 	misaligned := "Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=attacker.net; dkim=pass header.d=attacker.net\r\n" +
 		"From: tim@example.com\r\n\r\nx"
-	if senderAuthenticated(parse(misaligned)) {
+	if gate.senderAuthenticated(parse(misaligned)) {
 		t.Error("a pass for another domain must not authenticate the From")
 	}
 	// spf=fail with a sender-forged Authentication-Results BELOW the provider's → refused:
@@ -287,7 +288,7 @@ func TestSenderAuthenticated(t *testing.T) {
 	forged := "Authentication-Results: mx.example.com; spf=fail smtp.mailfrom=tim@example.com\r\n" +
 		"Authentication-Results: mx.example.com; spf=pass smtp.mailfrom=tim@example.com\r\n" +
 		"From: tim@example.com\r\n\r\nx"
-	if senderAuthenticated(parse(forged)) {
+	if gate.senderAuthenticated(parse(forged)) {
 		t.Error("a forged header below the provider's verdict must not authenticate")
 	}
 }

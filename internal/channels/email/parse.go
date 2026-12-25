@@ -46,6 +46,10 @@ func parseMessage(raw []byte) (parsedMessage, bool) {
 	if err != nil {
 		return parsedMessage{}, false
 	}
+	// Two From headers leave it open which one the provider's verdict vouched for.
+	if len(m.Header["From"]) != 1 {
+		return parsedMessage{}, false
+	}
 	var p parsedMessage
 	if addr, err := mail.ParseAddress(m.Header.Get("From")); err == nil {
 		p.from = strings.ToLower(addr.Address)

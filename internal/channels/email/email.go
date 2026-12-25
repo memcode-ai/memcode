@@ -18,7 +18,8 @@
 // IDENTITY: the principal is the RFC From address, which on its own is spoofable — so before
 // a sender can match the allow-list, the mailbox provider's own verdict must vouch for it:
 // the TOPMOST Authentication-Results header (the one the provider prepends on receipt, RFC
-// 8601) must carry an SPF or DKIM pass aligned with the From domain (see authres.go). The
+// 8601), bearing the provider's authserv-id, must carry an SPF or DKIM pass aligned with the
+// From domain (see authres.go). The
 // gate FAILS CLOSED: mail without that verdict is logged and skipped durably, never run. A
 // provider that adds no Authentication-Results header cannot authorize anyone on this channel.
 package email
@@ -50,6 +51,7 @@ type Channel struct {
 	password string // app password
 	imapHost string // host[:port]; port defaults to 993
 	smtpHost string // host[:port]; port defaults to 587
+	auth     authServ
 	poll     time.Duration
 	mediaDir string // media spool; "" disables attachment downloads
 	store    CursorStore
@@ -104,6 +106,7 @@ func New(address, password, imapHost, smtpHost string, poll time.Duration, media
 		store:    store,
 		threads:  map[string]threadInfo{},
 	}
+	c.auth.imapHost = c.imapHost
 	c.dial = c.dialIMAP
 	c.send = c.smtpSend
 	return c
@@ -199,10 +202,14 @@ func (c *Channel) pollOnce(ctx context.Context, sink channels.Sink) error {
 			}
 			continue
 		}
-		if !senderAuthenticated(msg) {
+		if !c.senderAuthenticated(msg) {
 			// FAIL CLOSED: without the provider's SPF/DKIM verdict the From address
 			// could be anyone — refuse the message durably (see authres.go).
-			log.Printf("email: refusing message from %q (uid %d): the provider's Authentication-Results does not show an SPF/DKIM pass aligned with the From domain", msg.from, uid)
+			seen := "none"
+			if len(msg.authResults) > 0 {
+				seen = authServID(stripComments(msg.authResults[0]))
+			}
+			log.Printf("email: refusing message from %q (uid %d): no SPF/DKIM pass aligned with the From domain in an Authentication-Results written by your mailbox provider (topmost authserv-id %q; if that is your provider, set channels.email.auth_serv_id to it)", msg.from, uid, seen)
 			if err := c.saveCursor(ctx, uidValidity, uid); err != nil {
 				return err
 			}
