@@ -7,8 +7,8 @@ package provider
 import (
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/doctrine"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func TestDoctrineComposeHook(t *testing.T) {

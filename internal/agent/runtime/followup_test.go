@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func TestExplicitQueueStaysQueuedWhileOrdinaryInputSteers(t *testing.T) {

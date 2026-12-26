@@ -7,9 +7,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func use(id, name, input string) wire.Block {

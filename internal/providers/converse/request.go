@@ -13,8 +13,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/document"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // request is the encoded, operation-neutral body shared by Converse and

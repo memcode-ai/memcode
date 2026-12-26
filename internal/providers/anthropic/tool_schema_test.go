@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // The SDK migration dumped memcode's FULL tool schema into ToolInputSchemaParam.Properties,

@@ -11,12 +11,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/plans"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // TestRecallPlanFromSessionLog: a plan tagged in a PRIOR session's log is recoverable even when the

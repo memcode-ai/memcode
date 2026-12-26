@@ -25,10 +25,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/doctor"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // errNoVerdict — the model answered but no usable verdict could be decoded (wrong/missing

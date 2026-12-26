@@ -5,8 +5,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/statedir"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func TestRoundTripPreservesReasoningAndTool(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/statedir"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Wire trace: env-gated end-to-end capture of every model call, the layer the human

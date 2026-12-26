@@ -4,9 +4,9 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // routeInference is the ONLY dispatch path: a request is served by its

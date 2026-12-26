@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // countProvider returns canned text and counts how many model calls happen.

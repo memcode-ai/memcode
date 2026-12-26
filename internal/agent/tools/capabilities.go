@@ -1,6 +1,6 @@
 package tools
 
-import "github.com/memcode-ai/memcode/internal/wire"
+import "github.com/memcode-ai/memcode/engine/wire"
 
 // Deferred capabilities: typed tools that are NOT in the default tool list.
 // Each one's schema costs every request, so a tool whose need can be inferred

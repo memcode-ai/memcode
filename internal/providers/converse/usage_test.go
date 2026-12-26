@@ -9,7 +9,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime"
 	"github.com/aws/aws-sdk-go-v2/service/bedrockruntime/types"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 type cvUsage struct{ in, out, cr, cw, cw1h int }

@@ -5,9 +5,9 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/events"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // userBlocks converts an input bundle into provider blocks, honoring the secrets

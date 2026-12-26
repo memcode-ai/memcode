@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/edit"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/jobs"
@@ -25,7 +26,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/textutil"
-	"github.com/memcode-ai/memcode/internal/wire"
 
 	"sync"
 

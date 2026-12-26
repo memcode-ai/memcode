@@ -32,13 +32,13 @@ import (
 	"github.com/aws/smithy-go/auth/bearer"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/providers/anthropic"
 	compat "github.com/memcode-ai/memcode/internal/providers/compat"
 	"github.com/memcode-ai/memcode/internal/providers/converse"
 	"github.com/memcode-ai/memcode/internal/providers/openai"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // bedrockManagers holds the live manager per connection name so the

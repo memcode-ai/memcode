@@ -54,7 +54,7 @@ originate from `models.json` at the repo root.
 
 `memcode --output stream-json` (and the protocol mode the builder and other
 drivers use) speaks a line-delimited JSON envelope over stdin/stdout,
-version "1" (implementation: `internal/wire/streamjson.go`):
+version "1" (implementation: `engine/wire/streamjson.go`):
 
 Envelope: `{"v":"1","type":<kind>,"data":{…}}`. Kinds: `initialize` /
 `initialized` (handshake; carries pin + capabilities), `user_turn`,

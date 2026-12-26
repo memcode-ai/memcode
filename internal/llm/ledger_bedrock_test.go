@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/provider"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // A Bedrock call with no AWS Price List card is reported unpriced: tokens

@@ -6,7 +6,7 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/room"
 	"github.com/memcode-ai/memcode/internal/todos"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // driver implements runtime.UIObserver — the structured tap the TUI also uses. Only

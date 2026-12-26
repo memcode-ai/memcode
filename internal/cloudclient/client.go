@@ -23,7 +23,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // Client talks to one memcode gateway deployment.

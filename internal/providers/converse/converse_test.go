@@ -18,8 +18,8 @@ import (
 	"github.com/aws/smithy-go"
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // ---- fakes ----

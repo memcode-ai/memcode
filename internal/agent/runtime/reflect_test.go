@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // reflectProvider: research ends; the FIRST reflection says research_more (a

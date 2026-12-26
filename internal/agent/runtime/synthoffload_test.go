@@ -9,9 +9,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // TestOffloadResearchForSynthesis: before plan synthesis, stale research tool-output is offloaded to

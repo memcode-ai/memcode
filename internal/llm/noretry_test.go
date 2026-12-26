@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/provider"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // User-action failures are terminal at once (no 10s+30s retry stall); transient

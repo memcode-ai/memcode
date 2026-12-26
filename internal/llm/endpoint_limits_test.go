@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/provider"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // endpointRunner points a Runner at a fake strict endpoint with the given

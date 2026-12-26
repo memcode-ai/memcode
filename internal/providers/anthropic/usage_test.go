@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // sseEvents renders (event, data) pairs as an SSE body.

@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/edit"
 	"github.com/memcode-ai/memcode/internal/agent/gitporcelain"
 	"github.com/memcode-ai/memcode/internal/agent/input"
@@ -56,7 +57,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/textutil"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 const (

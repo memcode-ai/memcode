@@ -15,8 +15,8 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/provider"
-	"github.com/memcode-ai/memcode/internal/wire"
 	"google.golang.org/genai"
 )
 

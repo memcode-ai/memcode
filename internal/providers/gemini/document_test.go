@@ -5,7 +5,7 @@ package gemini
 import (
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 var pdfBytes = []byte("%PDF-1.4 fake")

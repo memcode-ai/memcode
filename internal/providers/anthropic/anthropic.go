@@ -21,8 +21,8 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // EnvAnthropicKey is the environment variable holding the Anthropic API key.

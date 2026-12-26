@@ -6,8 +6,8 @@ import (
 	"testing"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/provider"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // A dynamic (source-discovered) model registered without limits resolves to

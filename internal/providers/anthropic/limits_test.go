@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // A Claude subscription 429 with the unified rate-limit headers classifies as a

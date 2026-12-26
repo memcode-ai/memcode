@@ -45,7 +45,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // hostRecorder instruments the transport: every request's host is recorded,

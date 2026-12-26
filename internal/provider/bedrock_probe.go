@@ -7,8 +7,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // BedrockProbe is the result of an explicit, user-requested inference test.

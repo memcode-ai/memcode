@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // A fork on an operation-scoped binding serves that binding for EVERY call,

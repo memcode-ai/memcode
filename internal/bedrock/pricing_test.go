@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // priceJSON renders one Price List item in the shape GetProducts returns

@@ -26,8 +26,8 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // EnvOpenAIKey is the environment variable holding the OpenAI API key.

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/jobs"
 	"github.com/memcode-ai/memcode/internal/agent/ledger"
@@ -22,7 +23,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/runtimes"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // UIObserver lets a front-end (the TUI) observe the interactive session's

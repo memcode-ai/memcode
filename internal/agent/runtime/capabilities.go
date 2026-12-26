@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Deferred capabilities (see tools.Capabilities): typed tools left out of the

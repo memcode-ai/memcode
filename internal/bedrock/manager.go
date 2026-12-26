@@ -13,7 +13,7 @@ import (
 	sq "github.com/aws/aws-sdk-go-v2/service/servicequotas"
 
 	"github.com/memcode-ai/memcode/catalog"
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // Expiration policies. Each kind of state ages on its own clock, so a refresh

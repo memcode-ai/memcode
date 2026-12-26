@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 var limitNow = time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)

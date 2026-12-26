@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
 )

@@ -8,11 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/plans"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // recallPlanTool retrieves a previously presented plan so the user can pick one up in natural

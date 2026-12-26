@@ -7,7 +7,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // WebSearchModel proxies /v1/websearch on exactly the bound model, sending

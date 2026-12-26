@@ -15,8 +15,8 @@ import (
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // LaneRequestError is a non-retryable 4xx from an OpenAI-compatible lane: the

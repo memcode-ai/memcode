@@ -27,14 +27,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/agent/compaction"
+	"github.com/memcode-ai/memcode/engine/compaction"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/providers/anthropic"
 	"github.com/memcode-ai/memcode/internal/providers/compat"
 	"github.com/memcode-ai/memcode/internal/providers/gemini"
 	"github.com/memcode-ai/memcode/internal/providers/openai"
 	"github.com/memcode-ai/memcode/internal/skills"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // sizeRow is one measured component.

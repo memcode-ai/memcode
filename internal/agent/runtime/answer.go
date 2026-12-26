@@ -3,8 +3,8 @@ package runtime
 import (
 	"context"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/events"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Answer runs a read-only investigation to completion and returns the model's

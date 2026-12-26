@@ -3,7 +3,7 @@ package runtime
 import (
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // TestSetPinStripsThinkingBlocksFromLiveChat: a mid-session /model switch (SetPin)

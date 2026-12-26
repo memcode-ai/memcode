@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 func reasonCall(t *testing.T, s *Session, in string) toolResult {

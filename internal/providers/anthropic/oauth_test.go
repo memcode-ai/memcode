@@ -3,7 +3,7 @@ package anthropic
 import (
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // The compatibility mode must be gated on the credential: a subscription OAuth

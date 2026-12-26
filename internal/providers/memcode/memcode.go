@@ -17,8 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/compat"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Config configures the memcode-dialect transport.

@@ -3,7 +3,7 @@ package llm
 import (
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // Thinking blocks foreign to the serving vendor must never reach it, blocks

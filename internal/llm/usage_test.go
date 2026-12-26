@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // usageFailProv fails the first `fails` calls with an infrastructure error that

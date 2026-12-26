@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // fakeVendor is a minimal chat-completions host recording what reached it.

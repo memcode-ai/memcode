@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // TestToolCallSignatureSurvivesTheHostedRoundTrip is the production half of the

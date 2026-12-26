@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/jobs"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/gitsafe"
@@ -19,7 +20,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/websites"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Local-first websites in an interactive CLI session, the way git works:

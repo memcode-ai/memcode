@@ -25,13 +25,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/agent/compaction"
+	"github.com/memcode-ai/memcode/engine/compaction"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // fixtureProv scripts a session turn by turn. Each user task maps to a list of

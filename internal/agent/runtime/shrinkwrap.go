@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/statedir"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Instruction size tiers (bytes). Below shrinkwrap: load MEMCODE.md verbatim — cheap,

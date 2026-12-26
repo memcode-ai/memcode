@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	"github.com/memcode-ai/memcode/catalog"
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // grokResponsesServer fakes xAI's /v1/responses SSE stream (grok speaks the

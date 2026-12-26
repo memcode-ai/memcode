@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // "random" must resolve to a CONCRETE built-in voice (chaos mode), never to "random"

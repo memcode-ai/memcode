@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // This file is the PLAN-MODE counterpart to followup.go: while a plan is being drafted or

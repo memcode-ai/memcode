@@ -10,8 +10,8 @@ import (
 	"testing"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // sampleOpenAISSE is a Responses API SSE stream: a text delta, a function-call

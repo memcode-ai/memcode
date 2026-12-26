@@ -14,9 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/introspect"
 	"github.com/memcode-ai/memcode/internal/statedir"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // introspect builds the intelligence Engine over this Session's current state. The

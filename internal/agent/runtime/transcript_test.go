@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
@@ -20,7 +21,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func persistFor(t *testing.T, root, id string, msgs []wire.Message) {

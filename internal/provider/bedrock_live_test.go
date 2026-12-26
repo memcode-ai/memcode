@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func liveBedrock(t *testing.T) *Lazy {

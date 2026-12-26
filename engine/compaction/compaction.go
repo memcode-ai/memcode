@@ -15,8 +15,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/textutil"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // charsPerToken is the baseline prose heuristic (~4 chars/token). Dense code,

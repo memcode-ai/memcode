@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // Fable 5.1/5.2, Opus 5.6 and Sonnet 5.6 answer a forced tool_choice with a 400, which used to

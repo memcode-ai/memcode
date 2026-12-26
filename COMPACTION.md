@@ -117,7 +117,7 @@ Environment variable overrides (validated and clamped to safe non-decreasing bou
 
 ## Where it lives (built)
 
-- `internal/agent/compaction/` — PURE core: `EstimateTokens`, `EstimateRequestTokens`,
+- `engine/compaction/` — PURE core: `EstimateTokens`, `EstimateRequestTokens`,
   `Plan` (user-turn split), `PlanIntraTurn` (ID-verified closed tool-step split),
   `Render` / `RenderBounded` (compactor-budget-bounded transcript preserving saved
   artifact references), `EvictStaleToolResultsOpts`, `CountTurns`.

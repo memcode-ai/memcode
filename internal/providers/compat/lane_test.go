@@ -7,7 +7,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // TestReasoningEffortMapping locks the Effort→reasoning_effort policy: ordinary turns reason at

@@ -4,7 +4,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // Background results (a report-back agent finished, a background shell exited) are

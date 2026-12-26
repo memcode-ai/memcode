@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	compat "github.com/memcode-ai/memcode/internal/providers/compat"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // reqPing is a minimal request for signed-out failure checks.

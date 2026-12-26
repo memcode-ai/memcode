@@ -4,8 +4,8 @@ import (
 	"io"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // /effort sets the session's thinking effort on memcode's universal scale.

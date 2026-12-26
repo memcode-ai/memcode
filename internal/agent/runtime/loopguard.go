@@ -9,8 +9,8 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // loopguard.go — pathological-loop detection. Execution has NO cumulative

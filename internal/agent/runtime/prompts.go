@@ -12,8 +12,8 @@ import (
 	stdruntime "runtime"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/doctrine"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // promptSpec selects a doctrine-composed system prompt: the mode, the locally

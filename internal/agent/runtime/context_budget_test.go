@@ -12,14 +12,14 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/agent/compaction"
+	"github.com/memcode-ai/memcode/engine/compaction"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/config"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/store"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func openTestStore(t *testing.T) store.Store {

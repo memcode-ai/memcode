@@ -21,9 +21,9 @@ import (
 	"sync"
 
 	"github.com/memcode-ai/memcode/catalog"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 type driver struct {

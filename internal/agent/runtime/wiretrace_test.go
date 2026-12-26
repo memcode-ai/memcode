@@ -4,8 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // TestWireRecord: the trace captures the three things today's bugs each needed — the tools

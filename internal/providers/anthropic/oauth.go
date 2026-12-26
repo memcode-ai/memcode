@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // oauth.go — the Claude Code compatibility mode. A Claude Pro/Max subscription

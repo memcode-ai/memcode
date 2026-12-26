@@ -3,9 +3,9 @@ package runtime
 import (
 	"encoding/json"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/checkpoint"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Checkpoint/rewind glue (see internal/checkpoint): every turn opens a

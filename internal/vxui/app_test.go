@@ -16,6 +16,7 @@ import (
 	"github.com/memcode-ai/vaxis/ui"
 	"github.com/memcode-ai/vaxis/ui/uitest"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/config"
@@ -25,7 +26,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/theme"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // recBackend is a headless ui.Backend that records scrollback appends, so a test can drive a

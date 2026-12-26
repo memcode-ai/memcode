@@ -6,9 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/agent/compaction"
+	"github.com/memcode-ai/memcode/engine/compaction"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/plan"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func evictFixture(turns int) []wire.Message {

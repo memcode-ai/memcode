@@ -14,9 +14,9 @@ import (
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/store"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/skills"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func defNames(defs []wire.ToolDef) map[string]wire.ToolDef {

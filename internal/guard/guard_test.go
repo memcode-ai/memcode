@@ -66,11 +66,11 @@ func isStdlib(p string) bool {
 // carry zero third-party dependencies so every consumer (the gateway included)
 // pays nothing to speak it.
 func TestWireIsStdlibOnly(t *testing.T) {
-	for _, p := range deps(t, modulePrefix+"/internal/wire") {
-		if isStdlib(p) || p == modulePrefix+"/internal/wire" {
+	for _, p := range deps(t, modulePrefix+"/engine/wire") {
+		if isStdlib(p) || p == modulePrefix+"/engine/wire" {
 			continue
 		}
-		t.Errorf("internal/wire must be stdlib-only, but transitively depends on %q", p)
+		t.Errorf("engine/wire must be stdlib-only, but transitively depends on %q", p)
 	}
 }
 
@@ -90,7 +90,7 @@ func TestCatalogIsStdlibOnly(t *testing.T) {
 func TestSideChannelClientStaysThin(t *testing.T) {
 	allowed := map[string]bool{
 		modulePrefix + "/internal/cloudclient": true,
-		modulePrefix + "/internal/wire":        true,
+		modulePrefix + "/engine/wire":          true,
 		modulePrefix + "/catalog":              true,
 	}
 	for _, p := range deps(t, modulePrefix+"/internal/cloudclient") {

@@ -3,7 +3,7 @@ package anthropic
 import (
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 func searchToolReq() wire.Request {

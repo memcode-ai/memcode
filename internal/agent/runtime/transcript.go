@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/plan"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/atomicfile"
@@ -19,7 +20,6 @@ import (
 	detachedjobs "github.com/memcode-ai/memcode/internal/jobs"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Transcript persistence — the byte-for-byte provider message history, saved at

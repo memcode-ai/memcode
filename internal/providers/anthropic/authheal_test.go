@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // fakeTokens is a live token source: Token serves cur; Rejected swaps to next.

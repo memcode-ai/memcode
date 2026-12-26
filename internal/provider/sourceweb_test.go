@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // Web search/fetch follow the execution binding onto its source: a Claude

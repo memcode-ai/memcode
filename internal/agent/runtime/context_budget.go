@@ -12,13 +12,13 @@ import (
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
-	"github.com/memcode-ai/memcode/internal/agent/compaction"
+	"github.com/memcode-ai/memcode/engine/compaction"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/config"
 	detachedjobs "github.com/memcode-ai/memcode/internal/jobs"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // ContextPolicy defines the graduated, model-aware context management ladder

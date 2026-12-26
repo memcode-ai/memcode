@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // composeLocal fills the two system halves of a request that still carries the

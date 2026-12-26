@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/hooks"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // User hooks integration (see internal/hooks): pre_tool_use can VETO a tool

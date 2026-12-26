@@ -13,12 +13,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/structure"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // defaultReaders caps concurrency so a big monorepo doesn't spawn a hundred

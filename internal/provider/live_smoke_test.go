@@ -9,9 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/provider"
 	compat "github.com/memcode-ai/memcode/internal/providers/compat"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // TestLiveGatewayCompatSmoke runs ONE real streamed turn against the deployed

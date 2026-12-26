@@ -5,9 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/taskdetect"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Noticing that work should become a durable capability happens AFTER the turn,

@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/memcode-ai/memcode/catalog"
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // ShortModel maps a model id back to its short alias for display (the inverse of

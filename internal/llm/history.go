@@ -4,7 +4,7 @@ import (
 	"strings"
 
 	"github.com/memcode-ai/memcode/catalog"
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // scrubForeignThinking drops thinking/redacted_thinking blocks FOREIGN to the

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/llm"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // The adaptive-reasoning tool: the model matches thinking depth to task

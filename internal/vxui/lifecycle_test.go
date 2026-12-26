@@ -12,6 +12,7 @@ import (
 	vaxis "github.com/memcode-ai/vaxis"
 	"github.com/memcode-ai/vaxis/ui"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/runtime"
 	"github.com/memcode-ai/memcode/internal/llm"
@@ -19,7 +20,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/theme"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // lifecycleProvider answers each call with the next scripted result.

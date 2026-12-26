@@ -6,9 +6,9 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/predict"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 var predictCmd = &cobra.Command{

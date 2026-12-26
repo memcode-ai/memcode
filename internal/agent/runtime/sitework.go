@@ -11,12 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/sitelook"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/websites"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // A website worker is a sub-agent rooted at a site's folder (websites

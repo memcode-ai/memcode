@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 func flaky(t *testing.T, failures int, status int, body string) (*httptest.Server, *int64) {

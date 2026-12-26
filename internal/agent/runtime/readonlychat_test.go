@@ -7,9 +7,9 @@ import (
 
 	"github.com/memcode-ai/memcode/internal/sandbox/sandboxtest"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // TestChatReadOnlyDeniesMutation locks the hard "nothing may mutate" guarantee of the

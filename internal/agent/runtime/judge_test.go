@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/doctor"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 var judgeTestTool = wire.ToolDef{Name: "record_test", InputSchema: map[string]any{"type": "object"}}

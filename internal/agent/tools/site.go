@@ -1,6 +1,6 @@
 package tools
 
-import "github.com/memcode-ai/memcode/internal/wire"
+import "github.com/memcode-ai/memcode/engine/wire"
 
 // Site is the website worker's own tool: it SEES pages (look, inspect), adds
 // packages through the dependency policy, and runs the production-build

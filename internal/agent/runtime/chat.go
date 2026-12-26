@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/focus"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/mood"
@@ -24,7 +25,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/skills"
 	"github.com/memcode-ai/memcode/internal/structure"
 	"github.com/memcode-ai/memcode/internal/todos"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // ChatState holds the evolving state of an interactive session — the system

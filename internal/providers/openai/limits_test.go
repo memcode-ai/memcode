@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Codex subscription exhaustion: HTTP 429 usage_limit_reached with resets_at.

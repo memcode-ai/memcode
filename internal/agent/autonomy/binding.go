@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/provider"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // NewBoundRunner builds the runner an unattended run executes on: exactly

@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 func TestBoundRunnerUsesSelectedModelForEveryPurpose(t *testing.T) {

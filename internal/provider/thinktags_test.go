@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 func TestThinkTagFilterSplitsAcrossChunks(t *testing.T) {

@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // timeoutErr is a minimal net.Error whose Timeout() reports true — the shape

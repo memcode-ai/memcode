@@ -17,11 +17,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/providers/anthropic"
 	"github.com/memcode-ai/memcode/internal/providers/gemini"
 	"github.com/memcode-ai/memcode/internal/providers/openai"
 	"github.com/memcode-ai/memcode/internal/providers/provcore"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // nativeDefaults maps each native host to the base the vendor SDK would use

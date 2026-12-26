@@ -9,11 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/mcp"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // This file is the SESSION side of MCP: lifecycle (connect at session start, close at end),

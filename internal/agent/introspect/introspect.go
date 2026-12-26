@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/acceptance"
 	"github.com/memcode-ai/memcode/internal/agent/focus"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
@@ -38,7 +39,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/store"
 	"github.com/memcode-ai/memcode/internal/structure"
 	"github.com/memcode-ai/memcode/internal/textutil"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // Redactor is the redaction seam (runtime's *secrets.Redactor satisfies it).

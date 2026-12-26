@@ -4,7 +4,7 @@
 // and secrets are structurally out of reach (nothing here touches the .env).
 package tools
 
-import "github.com/memcode-ai/memcode/internal/wire"
+import "github.com/memcode-ai/memcode/engine/wire"
 
 const (
 	GwOverview = "gw_overview" // full current state: channels, projects, agents, schedules, pending pairings

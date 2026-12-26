@@ -3,7 +3,7 @@ package provider
 import (
 	"strings"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // thinkTagFilter moves inline <thinking>…</thinking> spans (Amazon Nova

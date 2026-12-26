@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 const responsesModel = "openai.gpt-6-luna"

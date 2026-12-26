@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // fakeAPIErr is a synthetic vendor API error the test extractor recognizes.

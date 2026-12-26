@@ -9,7 +9,7 @@ import (
 
 	vaxis "github.com/memcode-ai/vaxis"
 
-	"github.com/memcode-ai/memcode/internal/wire"
+	"github.com/memcode-ai/memcode/engine/wire"
 )
 
 // bindingRecorder answers like the plan fake and records the binding every

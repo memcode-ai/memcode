@@ -15,12 +15,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/bedrock"
 	"github.com/memcode-ai/memcode/internal/cloudclient"
 	"github.com/memcode-ai/memcode/internal/doctrine"
 	compat "github.com/memcode-ai/memcode/internal/providers/compat"
 	memcodeprov "github.com/memcode-ai/memcode/internal/providers/memcode"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 // composeDoctrine renders a legacy-shaped side call (Mode stamped, doctrine

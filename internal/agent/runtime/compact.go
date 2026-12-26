@@ -18,11 +18,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/memcode-ai/memcode/internal/agent/compaction"
+	"github.com/memcode-ai/memcode/engine/compaction"
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/events"
 	"github.com/memcode-ai/memcode/internal/llm"
 	"github.com/memcode-ai/memcode/internal/sessionlog"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 const (

@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/agent/tools"
 	"github.com/memcode-ai/memcode/internal/sleep"
-	"github.com/memcode-ai/memcode/internal/wire"
 )
 
 func attachFakeSleep(s *Session) *sleep.FakeInhibitor {
