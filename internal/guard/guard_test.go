@@ -74,6 +74,17 @@ func TestWireIsStdlibOnly(t *testing.T) {
 	}
 }
 
+// TestEngineLoopIsProductNeutral: every product hosts the same loop, so it may
+// know nothing about any of them. What a product decides arrives through Host.
+func TestEngineLoopIsProductNeutral(t *testing.T) {
+	for _, p := range deps(t, modulePrefix+"/engine") {
+		if isStdlib(p) || p == modulePrefix+"/engine" || p == modulePrefix+"/engine/wire" {
+			continue
+		}
+		t.Errorf("engine may use only the stdlib and engine/wire, but depends on %q", p)
+	}
+}
+
 // TestCatalogIsStdlibOnly: model facts are data + lookups, nothing more.
 func TestCatalogIsStdlibOnly(t *testing.T) {
 	for _, p := range deps(t, modulePrefix+"/catalog") {

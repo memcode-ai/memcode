@@ -250,7 +250,7 @@ and a `suspended.json` marker are saved in the session directory; reopening the 
 There is no tool-call or iteration cap on chat, auto, allow-all, plan execution,
 sub-agents or jobs: work runs until it is complete, the user interrupts, an unrecoverable
 error or a needed decision stops it, or a usage limit suspends it. Pathological loops are
-detected by evidence (`agent/runtime/loopguard.go`): the identical call returning the
+detected by evidence (`engine/loopguard.go`): the identical call returning the
 identical result 6 times, the identical failing call 4 times, or 40 batches that only
 cycle through already-seen (call, result) pairs. The first detection nudges the model;
 the second stops the turn. The guard is context-aware: a successful edit or patch resets
