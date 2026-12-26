@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,11 +19,21 @@ func TestAgentThroughTheGateway(t *testing.T) {
 	calls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			Model string `json:"model"`
+			Model   string `json:"model"`
+			Billing string `json:"memcode_billing"`
+			Binding struct {
+				Model, Source, Billing, Credential string
+			} `json:"memcode_binding"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer run-key" || body.Model != "chosen" {
 			t.Errorf("path=%s auth=%q model=%q", r.URL.Path, r.Header.Get("Authorization"), body.Model)
+		}
+		// The gateway refuses a turn not bound to this model, key and payer.
+		sum := sha256.Sum256([]byte("run-key"))
+		b := body.Binding
+		if body.Billing != "byok_only" || b.Billing != "byok_only" || b.Model != "chosen" || b.Source != "gateway" || b.Credential != "key:"+hex.EncodeToString(sum[:8]) {
+			t.Errorf("billing=%q binding=%+v", body.Billing, b)
 		}
 		calls++
 		msg := `{"role":"assistant","content":"all done"}`
@@ -37,7 +49,7 @@ func TestAgentThroughTheGateway(t *testing.T) {
 
 	ran := false
 	a := &engine.Agent{
-		Model:   struct{ engine.Model }{New(srv.URL, "run-key")}, // non-streaming
+		Model:   struct{ engine.Model }{New(srv.URL, "run-key", OwnKey)}, // non-streaming
 		Request: wire.Request{Model: "chosen"},
 		Tools: []engine.Tool{{Def: wire.ToolDef{Name: "now", InputSchema: map[string]any{"type": "object"}}, ReadOnly: true,
 			Run: func(context.Context, json.RawMessage) (string, error) { ran = true; return "noon", nil }}},
