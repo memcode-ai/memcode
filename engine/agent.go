@@ -38,6 +38,13 @@ type Model interface {
 	Complete(ctx context.Context, req wire.Request) (wire.Response, error)
 }
 
+// StreamingModel is a Model that reports a reply as it arrives. An Agent streams
+// when its model can and someone is listening.
+type StreamingModel interface {
+	Model
+	Stream(ctx context.Context, req wire.Request, h wire.StreamHandler) (wire.Response, error)
+}
+
 // Tool is one capability offered to the model.
 type Tool struct {
 	Def wire.ToolDef
@@ -125,6 +132,11 @@ func (h *agentHost) Call(ctx context.Context, messages *[]wire.Message) (wire.Re
 	req.Tools = make([]wire.ToolDef, len(h.a.Tools))
 	for i, t := range h.a.Tools {
 		req.Tools[i] = t.Def
+	}
+	if s, ok := h.a.Model.(StreamingModel); ok && h.a.Events != nil {
+		return s.Stream(ctx, req, wire.StreamHandler{
+			Text: func(delta string) { h.a.event(AgentEvent{Kind: "text", Text: delta}) },
+		})
 	}
 	resp, err := h.a.Model.Complete(ctx, req)
 	if err == nil && resp.Text() != "" {
