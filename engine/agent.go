@@ -72,6 +72,8 @@ type AgentEvent struct {
 	Text string
 	Tool string
 	ID   string // the tool call
+	// Input is the call's arguments, on a "tool" or "held" event.
+	Input json.RawMessage
 }
 
 // Result is how a run ended.
@@ -196,13 +198,13 @@ func (a *Agent) run(ctx context.Context, u wire.Block) wire.Block {
 		if err != nil {
 			return errorResult(u, "not run: could not ask for approval: "+err.Error())
 		}
-		a.event(AgentEvent{Kind: "held", Tool: u.Name, ID: u.ID})
+		a.event(AgentEvent{Kind: "held", Tool: u.Name, ID: u.ID, Input: u.Input})
 		return wire.Block{Type: "tool_result", ToolUseID: u.ID, Content: receipt}
 	default:
 		a.event(AgentEvent{Kind: "refused", Tool: u.Name, ID: u.ID})
 		return errorResult(u, "not run: this is not permitted")
 	}
-	a.event(AgentEvent{Kind: "tool", Tool: u.Name, ID: u.ID})
+	a.event(AgentEvent{Kind: "tool", Tool: u.Name, ID: u.ID, Input: u.Input})
 	out, err := t.call(ctx, u.Input)
 	if err != nil {
 		a.event(AgentEvent{Kind: "result", Tool: u.Name, ID: u.ID, Text: err.Error()})
