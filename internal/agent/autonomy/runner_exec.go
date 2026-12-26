@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine"
 	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/continuation"
 	"github.com/memcode-ai/memcode/internal/browser/broker"
@@ -197,91 +198,131 @@ func (e *Executive) RunOnce(ctx context.Context) (RunOutcome, error) {
 	return out, nil
 }
 
-// loop runs the bounded tool-call loop over a message history. Shared by
-// RunOnce and resume: resume re-enters with the saved transcript plus the
-// answered tool_result appended.
+// loop runs one wake's bounded run of the engine loop over a message history.
+// Shared by RunOnce and resume, which re-enters with the saved transcript plus
+// the answered tool_result appended.
 func (e *Executive) loop(ctx context.Context, runID string, policyDoc DelegationPolicy, policyHash string, msgs []wire.Message, tools []wire.ToolDef) RunOutcome {
 	if e.MaxSteps <= 0 {
 		e.MaxSteps = 8
 	}
-	var out RunOutcome
-	out.RunID = runID
-	out.Status = "completed"
-	for step := 0; step < e.MaxSteps; step++ {
-		resp, err := e.Runner.Complete(ctx, llm.MainLoop, wire.Request{
-			Mode:     "autonomous",
-			Facts:    map[string]string{"state": e.stateSummary(policyDoc)},
-			Messages: msgs,
-			Tools:    tools,
-		})
-		if err != nil {
-			out.Status = "failed"
-			out.Report = "model error: " + err.Error()
-			_ = e.Store.UpdateRunStatus(ctx, runID, "failed", json.RawMessage(fmt.Sprintf(`{%q:%q}`, "error", out.Report)))
-			return out
-		}
-		assistant := wire.Message{Role: "assistant", Blocks: resp.Blocks}
-		msgs = append(msgs, assistant)
+	turn := &engine.Turn{}
+	h := &wakeHost{e: e, turn: turn, runID: runID, policy: policyDoc, policyHash: policyHash, tools: tools}
+	h.out = RunOutcome{RunID: runID, Status: "completed"}
+	// Every failure is already recorded in the outcome by the host.
+	_, _ = turn.Run(ctx, h, &msgs)
+	return h.out
+}
 
-		// Partition tool calls; detect a suspension (must be sole tool use).
-		var calls []wire.Block
-		var text strings.Builder
+// wakeHost is the executive's side of the engine loop: policy-gated tools, a
+// step budget per wake, and suspension to ask a human.
+type wakeHost struct {
+	e          *Executive
+	turn       *engine.Turn
+	runID      string
+	policy     DelegationPolicy
+	policyHash string
+	tools      []wire.ToolDef
+
+	out       RunOutcome
+	suspended bool
+	reported  bool
+}
+
+var _ engine.Host = (*wakeHost)(nil)
+
+func (h *wakeHost) Call(ctx context.Context, messages *[]wire.Message) (wire.Response, error) {
+	resp, err := h.e.Runner.Complete(ctx, llm.MainLoop, wire.Request{
+		Mode:     "autonomous",
+		Facts:    map[string]string{"state": h.e.stateSummary(h.policy)},
+		Messages: *messages,
+		Tools:    h.tools,
+	})
+	// A reply that did not stop for tools has ended the turn: a tool call in it
+	// (cut off at the output limit, say) is not run.
+	if err == nil && resp.StopReason != "tool_use" {
+		var kept []wire.Block
 		for _, b := range resp.Blocks {
-			if b.Type == "tool_use" {
-				calls = append(calls, b)
-			}
-			if b.Type == "text" {
-				text.WriteString(b.Text)
+			if b.Type != "tool_use" {
+				kept = append(kept, b)
 			}
 		}
-		if resp.StopReason != "tool_use" || len(calls) == 0 {
-			// Model ended the turn with text.
-			out.Report = strings.TrimSpace(text.String())
-			break
+		resp.Blocks = kept
+	}
+	return resp, err
+}
+
+func (h *wakeHost) Compact(context.Context, *[]wire.Message) (string, bool) { return "", false }
+
+func (h *wakeHost) Failed(ctx context.Context, err error) error {
+	h.fail(ctx, "model error: "+err.Error())
+	return nil
+}
+
+func (h *wakeHost) fail(ctx context.Context, report string) {
+	h.out.Status = "failed"
+	h.out.Report = report
+	_ = h.e.Store.UpdateRunStatus(ctx, h.runID, "failed", json.RawMessage(fmt.Sprintf(`{%q:%q}`, "error", report)))
+}
+
+func (h *wakeHost) Steer() (string, func([]wire.Message)) { return "", nil }
+
+func (h *wakeHost) Finish(_ context.Context, _ *[]wire.Message, resp wire.Response) (bool, bool, error) {
+	h.out.Report = strings.TrimSpace(resp.Text())
+	return false, true, nil
+}
+
+func (h *wakeHost) Execute(ctx context.Context, messages []wire.Message, calls []wire.Block) ([]wire.Block, bool, error) {
+	var results []wire.Block
+	for _, c := range calls {
+		res, susp, err := h.e.execTool(ctx, h.runID, h.policy, h.policyHash, c, messages)
+		if err != nil {
+			results = append(results, wire.Block{Type: "tool_result", ToolUseID: c.ID, Content: "error: " + err.Error(), IsError: true})
+			continue
 		}
-		// Handle each tool call, collecting results.
-		var results []wire.Block
-		suspended := false
-		reported := false
-		for _, c := range calls {
-			res, susp, err := e.execTool(ctx, runID, policyDoc, policyHash, c, msgs)
-			if err != nil {
-				results = append(results, wire.Block{Type: "tool_result", ToolUseID: c.ID, Content: "error: " + err.Error(), IsError: true})
+		if susp != nil {
+			// Suspension must be the sole tool use; execTool persisted the exact
+			// continuation.
+			if len(calls) != 1 {
+				results = append(results, wire.Block{Type: "tool_result", ToolUseID: c.ID, Content: "ask_user must be the only tool call in a response", IsError: true})
 				continue
 			}
-			if susp != nil {
-				// Suspension must be the sole tool use; persist exact continuation.
-				if len(calls) != 1 {
-					results = append(results, wire.Block{Type: "tool_result", ToolUseID: c.ID, Content: "ask_user must be the only tool call in a response", IsError: true})
-					continue
-				}
-				out.Status = "suspended"
-				out.InteractionID = susp.ID
-				out.Report = "waiting for human: " + susp.Question
-				suspended = true
-				break
-			}
-			if res.report != "" {
-				out.Report = res.report
-				reported = true
-			}
-			if res.nextWake != nil {
-				out.NextWakeAt = res.nextWake
-			}
-			results = append(results, wire.Block{Type: "tool_result", ToolUseID: c.ID, Content: res.content})
-		}
-		if suspended {
-			_ = e.Store.UpdateRunStatus(ctx, runID, "waiting", json.RawMessage(fmt.Sprintf(`{"interaction_id":%q}`, out.InteractionID)))
-			return out
-		}
-		// report ends the wake: its summary is the run's report.
-		if reported {
+			h.suspended = true
+			h.out.Status = "suspended"
+			h.out.InteractionID = susp.ID
+			h.out.Report = "waiting for human: " + susp.Question
 			break
 		}
-		msgs = append(msgs, wire.Message{Role: "user", Blocks: results})
+		if res.report != "" {
+			h.out.Report = res.report
+			h.reported = true
+		}
+		if res.nextWake != nil {
+			h.out.NextWakeAt = res.nextWake
+		}
+		results = append(results, wire.Block{Type: "tool_result", ToolUseID: c.ID, Content: res.content})
 	}
-	return out
+	return results, false, nil
 }
+
+func (h *wakeHost) Executed(context.Context, []wire.Message, wire.Response) error { return nil }
+
+func (h *wakeHost) Stalled(why string, stop bool) error {
+	if stop {
+		h.fail(context.Background(), "stopped: "+why)
+	}
+	return nil
+}
+
+// Continue ends the wake on a question, a report, or the step budget.
+func (h *wakeHost) Continue(ctx context.Context, _ *[]wire.Message) (bool, bool, error) {
+	if h.suspended {
+		_ = h.e.Store.UpdateRunStatus(ctx, h.runID, "waiting", json.RawMessage(fmt.Sprintf(`{"interaction_id":%q}`, h.out.InteractionID)))
+		return true, false, nil
+	}
+	return h.reported || h.turn.Iteration >= h.e.MaxSteps, true, nil
+}
+
+func (h *wakeHost) Notify(engine.Event) {}
 
 func nonzero(v, d int) int {
 	if v == 0 {
