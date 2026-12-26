@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine"
 	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/edit"
 	"github.com/memcode-ai/memcode/internal/agent/input"
@@ -26,8 +27,6 @@ import (
 	"github.com/memcode-ai/memcode/internal/provider"
 	"github.com/memcode-ai/memcode/internal/statedir"
 	"github.com/memcode-ai/memcode/internal/textutil"
-
-	"sync"
 
 	"github.com/memcode-ai/memcode/internal/repofiles"
 	"github.com/memcode-ai/memcode/internal/sandbox"
@@ -82,93 +81,62 @@ func (r toolResult) text() string {
 	return b.String()
 }
 
-// executeBatch runs all of a turn's tool calls and returns their results in the
-// model's original order (tool_use[i] → tool_result[i]). Read-only calls run
-// CONCURRENTLY (the model already emits several per turn — see isParallelSafe),
-// capped by a semaphore; mutating calls run serially inline. Session state the
-// concurrent calls touch (output, counters) is mutex-guarded; the store is
-// already safe for concurrent use.
+// executeBatch runs a turn's tool calls through the engine dispatcher with the
+// session's checkpoints, stop handling and sleep tracking. Session state that
+// concurrent calls touch (output, counters) is mutex-guarded.
 func (s *Session) executeBatch(ctx context.Context, uses []wire.Block) []wire.Block {
-	results := make([]wire.Block, len(uses))
-	result := func(toolCtx context.Context, i int, u wire.Block) {
-		tr := s.execute(toolCtx, u)
-		// Assemble the tool_result block: use ContentBlocks (structured) when the
-		// handler returned blocks, else fall back to flat Content (backwards compat).
-		rb := wire.Block{Type: "tool_result", ToolUseID: u.ID, IsError: tr.isError}
-		if len(tr.blocks) > 0 {
-			rb.ContentBlocks = tr.blocks
-			// Also set Content for display paths that only read the flat string —
-			// the text blocks' concatenated text, so markers/previews still work.
-			rb.Content = tr.text()
-		} else {
-			rb.Content = ""
-		}
-		results[i] = rb
-	}
-	sem := make(chan struct{}, maxParallelTools)
-	var wg sync.WaitGroup
 	if !s.readOnly {
 		stopCancel := context.AfterFunc(ctx, func() { _ = s.CancelActiveExplores() })
 		defer stopCancel()
 	}
-	batchDispCtx, endBatchDisp := s.BeginSleepWork(ctx, "tool-batch")
-	for i, u := range uses {
-		// Honor an interrupt MID-BATCH: when the user denies one action and chooses to
-		// stop/redirect, the remaining tool calls in the same assistant turn must NOT
-		// run — otherwise denying edit #1 still silently applies edits #2, #3 (the
-		// "I said no but it kept editing" bug). Every tool_use still needs a paired
-		// tool_result, so the skipped ones get a benign one rather than being dropped.
-		if s.turn.interrupted || s.turn.redirected || ctx.Err() != nil {
-			skip := "skipped — you stopped this turn"
-			if s.turn.redirected && !s.turn.interrupted {
-				skip = "skipped — the user redirected; see their instruction on the denied action above"
-			}
-			results[i] = wire.Block{Type: "tool_result", ToolUseID: u.ID, Content: skip, IsError: true}
-			continue
-		}
-		if !isParallelSafe(u.Name) {
-			if err := s.beforeSideEffectingTool(u); err != nil {
-				s.turn.interrupted = true
-				s.turn.fatalErr = fmt.Errorf("checkpoint before %s (%s): %w", u.Name, u.ID, err)
-				msg := "aborted: pre-dispatch checkpoint failed before executing side-effecting tool"
-				results[i] = wire.Block{Type: "tool_result", ToolUseID: u.ID, Content: msg, ContentBlocks: []wire.Block{wire.TextBlock(msg)}, IsError: true}
-				continue
-			}
-			toolCtx, endTool := s.BeginSleepWork(batchDispCtx, "tool:"+u.Name)
-			result(toolCtx, i, u) // mutating tool: serial, in place
-			endTool()
-			if err := s.afterToolResult(u, results[i], true); err != nil {
-				s.turn.interrupted = true
-				s.turn.fatalErr = fmt.Errorf("checkpoint after %s (%s): %w", u.Name, u.ID, err)
-			}
-			continue
-		}
-		toolCtx, endTool := s.BeginSleepWork(ctx, "tool:"+u.Name)
-		wg.Add(1)
-		go func(toolCtx context.Context, endTool func(), i int, u wire.Block) {
-			defer wg.Done()
-			defer endTool()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-toolCtx.Done():
-				msg := "cancelled before execution: " + toolCtx.Err().Error()
-				results[i] = wire.Block{
-					Type:          "tool_result",
-					ToolUseID:     u.ID,
-					Content:       msg,
-					ContentBlocks: []wire.Block{wire.TextBlock(msg)},
-					IsError:       true,
-				}
-				return
-			}
-			result(toolCtx, i, u)
-			_ = s.afterToolResult(u, results[i], false)
-		}(toolCtx, endTool, i, u)
+	ctx, endBatch := s.BeginSleepWork(ctx, "tool-batch")
+	defer endBatch()
+	// A failed checkpoint ends the turn: what ran can no longer be recorded.
+	abort := func(when string, u wire.Block, err error) {
+		s.turn.interrupted = true
+		s.turn.fatalErr = fmt.Errorf("checkpoint %s %s (%s): %w", when, u.Name, u.ID, err)
 	}
-	endBatchDisp()
-	wg.Wait()
-	return results
+	return engine.Dispatcher{
+		Parallel: isParallelSafe,
+		Limit:    maxParallelTools,
+		Run: func(toolCtx context.Context, u wire.Block) wire.Block {
+			tr := s.execute(toolCtx, u)
+			// Structured blocks when the handler returned them, with their text
+			// also in Content for display paths that read only the flat string.
+			rb := wire.Block{Type: "tool_result", ToolUseID: u.ID, IsError: tr.isError}
+			if len(tr.blocks) > 0 {
+				rb.ContentBlocks = tr.blocks
+				rb.Content = tr.text()
+			}
+			return rb
+		},
+		// Every tool call after the user stops or redirects is skipped, so
+		// denying one edit never silently applies the next.
+		Skip: func() (string, bool) {
+			switch {
+			case s.turn.redirected && !s.turn.interrupted:
+				return "skipped — the user redirected; see their instruction on the denied action above", true
+			case s.turn.interrupted || ctx.Err() != nil:
+				return "skipped — you stopped this turn", true
+			}
+			return "", false
+		},
+		Before: func(u wire.Block) error {
+			err := s.beforeSideEffectingTool(u)
+			if err != nil {
+				abort("before", u, err)
+			}
+			return err
+		},
+		After: func(u, result wire.Block, serial bool) {
+			if err := s.afterToolResult(u, result, serial); err != nil && serial {
+				abort("after", u, err)
+			}
+		},
+		Track: func(parent context.Context, name string) (context.Context, func()) {
+			return s.BeginSleepWork(parent, "tool:"+name)
+		},
+	}.Dispatch(ctx, uses)
 }
 
 // isParallelSafe reports whether a tool has no side effects and can run
