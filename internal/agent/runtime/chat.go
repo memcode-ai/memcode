@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine"
 	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/focus"
 	"github.com/memcode-ai/memcode/internal/agent/input"
@@ -633,12 +634,12 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 				s.printf("  ⚠ recovery reconciliation: %s\n", rec.Summary())
 				ub = append(ub, wire.TextBlock(rec.PromptNote(s.sessionID, s.planCtl.Revision(), s.todosSnapshot())))
 			}
-			st.messages = appendUserTurn(st.messages, ub)
+			st.messages = engine.AppendUserTurn(st.messages, ub)
 			if !b.Internal && b.Text != applyExecuteInstruction {
 				s.logUser(b)
 			}
 		} else {
-			st.messages = appendUserTurn(st.messages, []wire.Block{wire.TextBlock(ResumeAfterLimitInstruction)})
+			st.messages = engine.AppendUserTurn(st.messages, []wire.Block{wire.TextBlock(ResumeAfterLimitInstruction)})
 		}
 		st.applyStarted = true
 		st.recoveredApply, st.recoveredExecution = false, nil
@@ -722,7 +723,7 @@ func (s *Session) runTurn(ctx context.Context, st *ChatState, b input.Bundle) {
 			"  ⊙ new task: moved %d earlier tool output(s) out of context (~%dK → ~%dK tokens; re-readable)",
 			res.Evicted, res.TokensBefore/1000, res.TokensAfter/1000)))
 	}
-	st.messages = appendUserTurn(st.messages, userBlocks)
+	st.messages = engine.AppendUserTurn(st.messages, userBlocks)
 	if !b.Internal && b.Text != ResumeAfterLimitInstruction && b.Text != applyExecuteInstruction {
 		s.logUser(b) // episodic memory: what the user actually asked, in order
 	}
@@ -1154,19 +1155,6 @@ func (s *Session) printTurnError(ctx context.Context, err error) {
 		s.emit(ctx, events.KindNote, map[string]any{"note": "turn_error", "raw": raw})
 	}
 	s.printf("\n■ %s\n", msg)
-}
-
-// appendUserTurn adds a user turn. A history that already ends on a user
-// message (a turn interrupted or suspended right after its tool results) gets
-// the new blocks merged into it, so roles keep alternating for providers that
-// require it.
-func appendUserTurn(msgs []wire.Message, blocks []wire.Block) []wire.Message {
-	if n := len(msgs); n > 0 && msgs[n-1].Role == "user" {
-		merged := append(append([]wire.Block(nil), msgs[n-1].Blocks...), blocks...)
-		msgs[n-1] = wire.Message{Role: "user", Blocks: merged}
-		return msgs
-	}
-	return append(msgs, wire.Message{Role: "user", Blocks: blocks})
 }
 
 // LastTurnFailed reports whether the last turn ended on an error — returned

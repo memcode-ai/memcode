@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine"
 	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
 	"github.com/memcode-ai/memcode/internal/events"
@@ -219,7 +220,7 @@ func (s *Session) foldPendingSteers(messages *[]wire.Message, announce bool) []s
 	}
 	s.recordSteerConstraint(steers)
 	note := buildSteerNote(steers)
-	*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: note}})
+	*messages = engine.AppendUserTurn(*messages, []wire.Block{{Type: "text", Text: note}})
 	if announce {
 		s.printf("%s\n", metaStyle.Render("  ↳ steering — folding your note into this task"))
 	}
@@ -269,7 +270,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 	}
 	s.turnRunning.Store(true)
 	defer s.turnRunning.Store(false)
-	committedOut := 0       // output tokens from completed model calls this turn (live ↓ counter)
 	s.turn = newTurnState() // fresh per-turn loop state (heal/stall rounds, gather, editedPaths, servedLine, interrupted)
 	s.planCtl.BeginTurn()   // a presented plan goes back to Researching — no plan rendered YET this turn
 	// The phase THIS turn started in. execute_plan moves the machine Presented→Applying
@@ -277,7 +277,6 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 	// APPLY turn starts with Phase()==Applying already (not Planning), so it is immune to
 	// the break by construction — it must NOT bail after one tool batch.
 	startPhase := s.planCtl.Phase()
-	overflowRetries := 0 // reactive compact-and-retry budget (per turn)
 	// FOCUS DECAY: entering a new turn, clear the previous turns' stale tool
 	// dumps once the transcript is heavy — before they're re-sent another N times.
 	s.evictOnTurnStart(messages)
@@ -303,371 +302,14 @@ func (s *Session) runLoop(ctx context.Context, sys promptSpec, messages *[]wire.
 	}()
 	// No iteration or tool-call budget: the loop runs until the work is done,
 	// the user stops it, an unrecoverable error or a needed decision ends it,
-	// or a usage limit suspends it. Stalls are caught by evidence (loopguard.go).
-	for iterations = 1; ; iterations++ {
-		// A mid-turn EnterPlan flips planCtl.Active, but `sys` was captured at turn start
-		// (pre-plan, Mode "exec"/"chat"). Re-tag it to "plan" so the REST of this turn both
-		// composes the plan doctrine AND routes as a plan turn — without this the next call
-		// goes out as a non-plan high-effort turn and the gateway escalates it to Opus. Done
-		// once (after the swap sys.mode == "plan"); finishPlan/reflectGate then see it too.
-		if pol := s.analysisPolicy(ctx); pol != nil {
-			if sys.mode != pol.Mode {
-				sys = sys.withMode(pol.Mode)
-			}
-		}
-		// Thinking depth is the user's choice (/effort), the same on every turn
-		// and in plan mode. Nothing raises it on its own: not a hard-looking
-		// message, not a self-heal round, not planning. The model can still
-		// adjust its own depth within a turn through the reasoning tool.
-		eff := s.turnEffort
-		// Budget the output so thinking (which shares max_tokens) can't starve the tool calls.
-		// Deep effort = the largest hidden reasoning → give it the full plan-sized ceiling;
-		// it's a CEILING, not a target, so the model still stops when done.
-		maxTok := mainMaxTokens
-		if deepEffort(eff) {
-			maxTok = planMaxTokens
-		}
-		resp, err := s.completeManaged(ctx, s.purpose, sys.request(wire.Request{
-			Messages: *messages, Tools: s.toolDefsFor(ctx),
-			Effort: eff, MaxTokens: maxTok,
-		}), messages, committedOut, s.analysisPolicy(ctx) != nil, true) // suppress prose while gathering in analytical mode
-		if err != nil {
-			if ctx.Err() != nil { // the user cancelled this turn
-				s.printf("\n■ interrupted.\n")
-				return iterations, false, nil
-			}
-			// Reactive overflow handling: the prompt overflowed the bound model's
-			// window. Compact HARD at this safe boundary — the last model call didn't append
-			// anything, so *messages still ends on a complete turn — and retry, including in
-			// plan/research modes (proactive mid-turn eviction stays off there for cache
-			// stability, but an actual window overflow must compact rather than crash).
-			if errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries {
-				overflowRetries++
-				if line, ok := s.recoverContextOverflow(ctx, messages); ok {
-					s.printf("%s\n", metaStyle.Render("  ⊙ context overflow — "+line+"; retrying"))
-					continue
-				}
-			}
-			// Transient transport failures (a cut or silent stream) were already
-			// retried on the SAME call inside complete(); retrying here as well
-			// multiplied the attempts (and the minutes on "Thinking…").
-
-			// Credits exhausted: a user-action error, not a transient one. Surface
-			// a friendly message and stop the turn — no retry (buying credits is
-			// not something the loop can fix). The gateway returned 402 with code
-			// "insufficient_credits"; the client mapped it to the sentinel. The
-			// error is CONSUMED (a return would double-print as a raw "error:").
-			if errors.Is(err, wire.ErrInsufficientCredit) {
-				s.turnFailed.Store(true)
-				s.printf("\n■ %s\n", metaStyle.Render("Credits exhausted — add your own API keys with /apikeys, or manage your plan and credits at https://memcode.ai/account/billing"))
-				return iterations, false, nil
-			}
-			// Subscription mandatory (2026-07-26): the gateway refuses every LLM
-			// call for an unsubscribed org, BYOK included. User-action error —
-			// consumed, no retry.
-			if errors.Is(err, wire.ErrSubscriptionRequired) {
-				s.turnFailed.Store(true)
-				s.printf("\n■ %s\n", metaStyle.Render("Subscription required — choose a plan at https://memcode.ai/account/billing"))
-				return iterations, false, nil
-			}
-			// Negative balance paused the hosted lane (2026-08-20: a billing
-			// lock never blocks the user's own keys — the gateway keeps BYOK
-			// serving via LimitToKeyed). Consumed, no retry.
-			if errors.Is(err, wire.ErrAccountLocked) {
-				s.turnFailed.Store(true)
-				s.printf("\n■ %s\n", metaStyle.Render("Balance negative — hosted models paused. Settle it at https://memcode.ai/account/billing, or keep working on your own keys with /apikeys"))
-				return iterations, false, nil
-			}
-			// The turn died on the user's OWN provider key. The session is bound
-			// to that credential, so the turn stops: nothing reissues it on
-			// memcode credits. Choosing credits is a new selection (/model).
-			if errors.Is(err, wire.ErrByokKeyFailed) {
-				s.turnFailed.Store(true)
-				s.printf("\n■ %s\n", metaStyle.Render("Your API key was rejected — fix or remove it with /apikeys"))
-				return iterations, false, nil
-			}
-			// A subscription/exported key hit its usage window. The turn stops:
-			// the session is bound to that lane, and serving it on other
-			// credentials (the gateway) would break the binding.
-			// Reaching here means it could NOT be waited out: no reliable reset
-			// time (spent credits, quota) or a reset that kept not arriving.
-			// Stop and say so — never guess a reset, never switch credentials.
-			var quotaExh *provider.ErrQuotaExhausted
-			if errors.As(err, &quotaExh) {
-				s.turnFailed.Store(true)
-				why := "execution stopped"
-				if quotaExh.Suspendable() {
-					why = "execution stopped: the provider kept refusing past its reported reset"
-				}
-				s.printf("\n■ %s\n", metaStyle.Render(quotaExh.Notice(time.Local)+" — "+why))
-				return iterations, false, nil
-			}
-			// Token rejected (401): the SESSION is signed out (expired or revoked
-			// key). Disconnect the provider so the front-end's signed-out gate
-			// takes over (no more doomed dispatches), and say what fixes it.
-			// ONE friendly line — the error is consumed here (returning it would
-			// double-print as a raw "error:" too).
-			if errors.Is(err, wire.ErrUnauthorized) {
-				s.ClearCredentials()
-				s.turnFailed.Store(true)
-				s.printf("\n○ %s\n", metaStyle.Render("Signed out — your saved login is no longer valid. Run /login to reconnect."))
-				return iterations, false, nil
-			}
-			return iterations, false, err
-		}
-		// This is the MAIN conversation call (full message history) — its input size
-		// is the current context fill, which the footer's "ctx N%" meter reads. Only
-		// set it here, not on classify/reflect calls (their tiny prompts would make the
-		// meter flicker).
-		s.recordServed(func(v *servedState) { v.ctxTokens = resp.TotalInput() })
-		committedOut += resp.OutputTokens
-		if txt := strings.TrimSpace(resp.Text()); txt != "" {
-			s.lastText = txt
-			cp := txt
-			s.latestText.Store(&cp)
-		}
-		uses := resp.ToolUses()
-		// Tool-call-leak self-heal: a GLM-family model on streaming endpoints sometimes emits
-		// its tool call as TEXT ("<tool_call>NAME<arg_key>…") instead of a parsed tool_use —
-		// an upstream streaming-parser bug (vLLM #42400/#39757/#36857), worse near the context
-		// limit. The loop then sees zero tool_uses and dead-ends. Detect it, show the model its
-		// own failed turn, and ask it to re-issue a REAL call — bounded so a persistent leak
-		// can't spin. (Mitigation; the cures are non-streamed tool turns + smaller context.)
-		if len(uses) == 0 && s.turn.toolLeakRounds < maxToolLeakRounds {
-			if name := detectLeakedToolCall(resp.Text()); name != "" {
-				s.turn.toolLeakRounds++
-				s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ %q arrived as text, not a tool call — asking the model to re-issue it (round %d)", name, s.turn.toolLeakRounds)))
-				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
-				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: toolLeakNudge}}})
-				continue
-			}
-		}
-		if len(uses) == 0 {
-			// Deliver any pending steering that arrived during the in-flight call
-			// BEFORE finalizing an obsolete no-tool reply or plan synthesis.
-			if steers := s.stageAvailableSteers(); len(steers) > 0 {
-				s.recordSteerConstraint(steers)
-				note := buildSteerNote(steers)
-				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
-				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
-				s.printf("%s\n", metaStyle.Render("  ↳ steering — received your update before finishing; continuing"))
-				for _, st := range steers {
-					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
-				}
-				if s.conversational {
-					_ = s.persistTranscript(&ChatState{messages: *messages})
-				}
-				continue
-			}
-			if s.analysisPolicy(ctx) == nil {
-				// CONTRACT CONTINUATION (apply): an approved plan's completion is a STATE the
-				// runtime owns — every contract step done, or an explicit stop put to the user
-				// via ask_user — never an inference from the model pausing for prose. A no-tool
-				// response mid-contract is just a pause: the loop keeps driving the next
-				// pending step. Progress-bounded, not round-bounded: a continuation that
-				// doesn't change the todo state counts toward maxApplyContinuations (so a
-				// model that can't advance still terminates); real progress resets the bound.
-				if s.planCtl.IsApplying() {
-					cur := s.todosSnapshot() // todos are mutated cross-thread (DeferWhilePlanning)
-					rem := classifyRemaining(cur, s.RunningJobs())
-					if rem.actionable == 0 && rem.blocked+rem.waiting > 0 {
-						// Nothing the model can do now: the rest waits on the user or on
-						// background work that wakes the session when it finishes. Go idle.
-						s.printf("%s\n", metaStyle.Render(fmt.Sprintf(
-							"  ⓘ plan paused: %d step(s) awaiting you, %d awaiting background work", rem.blocked, rem.waiting)))
-						s.emit(ctx, events.KindNote, map[string]any{"note": "apply_paused", "blocked": rem.blocked, "waiting": rem.waiting})
-					}
-					if pending := rem.actionable; pending > 0 {
-						if sig := todoSig(cur); sig != s.turn.lastTodoSig {
-							s.turn.lastTodoSig, s.turn.applyConts = sig, 0
-						}
-						if s.turn.applyConts < maxApplyContinuations {
-							s.turn.applyConts++
-							s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ %d plan step(s) pending — continuing", pending)))
-							*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
-							*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: applyContinue}}})
-							s.emit(ctx, events.KindNote, map[string]any{"note": "apply_continuation", "pending": pending})
-							continue
-						}
-						s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⚠ apply ended with %d step(s) still pending — the model stopped advancing", pending)))
-					}
-				}
-				// COMPLETION GATE: don't let the agent declare done on top of a file it
-				// broke. If anything it edited no longer parses, nudge it to fix forward
-				// and keep looping. Bounded (healRounds) so an unfixable error can't spin.
-				if nudge := s.brokenEditNudge(); nudge != "" && s.turn.healRounds < maxHealRounds {
-					if s.turn.healRounds == 0 {
-						s.turn.firstBreak = nudge // the failure evidence, before repair rewrites it
-					}
-					s.turn.healRounds++
-					s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ self-check — an edited file doesn't parse; fixing before finishing (round %d)", s.turn.healRounds)))
-					*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
-					*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: nudge}}})
-					continue
-				} else if nudge == "" && s.turn.healRounds > 0 && !s.turn.lessonDone {
-					// The agent broke its own edits and REPAIRED them this turn — the
-					// one moment failure and fix are both known. Distill the strategy
-					// lesson (async; the turn doesn't wait on it).
-					s.turn.lessonDone = true
-					s.distillLesson(resp.Text())
-				}
-				// The turn is finishing. Note, asynchronously and invisibly, whether
-				// the work it did looks like a standing job — evidence only; nothing
-				// is shown and nothing is asked, because a turn belongs to the thing
-				// the user actually requested.
-				s.noteTaskShape(s.lastUserText, resp.Text())
-				// A no-tools, no-TEXT response must NOT silently end the turn (the "sat on
-				// idle" hang): surface it so the user sees something happened and can resend,
-				// instead of an empty turn that looks like a freeze.
-				if strings.TrimSpace(resp.Text()) == "" {
-					// STALL net: an empty turn while todos remain is not "done" — it's a stall
-					// (the model degraded, often after over-gathering — the SDK-migration
-					// failure). Nudge it to resume the next pending step rather than silently
-					// completing with work unfinished. Bounded so a truly stuck turn still ends.
-					if pending := classifyRemaining(s.todosSnapshot(), s.RunningJobs()).actionable; pending > 0 && s.turn.stallRounds < maxStallRounds {
-						s.turn.stallRounds++
-						s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ⓘ stalled with %d task(s) pending — resuming (round %d)", pending, s.turn.stallRounds)))
-						// resp.Blocks is EMPTY on the stall path (no text, no tools). Appending an
-						// empty assistant message poisons history — the API rejects a message with
-						// no content on the NEXT turn (400). Use a placeholder so alternation holds.
-						*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
-						*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: stallNudge}}})
-						s.emit(ctx, events.KindNote, map[string]any{"note": "transaction_stalled_resume", "pending": pending})
-						continue
-					}
-					s.printf("\n%s\n", metaStyle.Render("(the model returned an empty turn — nothing to show; try resending or rephrasing)"))
-				}
-				// Keep the final text answer in the conversation history. Without this,
-				// a tool-less response (the common case — the agent just replies in prose)
-				// vanished from history, so the NEXT turn saw the prior question as
-				// unanswered and re-answered it (e.g. re-describing a pasted screenshot
-				// when later asked to "kill the shell"). Tool turns already append at the
-				// bottom of the loop; the final text turn must too.
-				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
-				s.recordTurn(resp.Text(), nil) // final assistant message → episodic log
-				return iterations, true, nil
-			}
-			// EXECUTIVE REFLECTION: the planner stopped — does it actually have enough?
-			// Structured triage of the remaining unknowns decides: research more
-			// (tool-answerable), ask the user (user-only), or synthesize. Honor the model's
-			// OWN verdict: as long as it says it needs more research, let it — a big task
-			// legitimately wants many rounds, and forcing synthesis early just yields a plan
-			// it can't write. No round cap: research ends when the reflection judges the
-			// evidence sufficient; a model that only repeats itself is stopped by the
-			// loop guard, never by a counter.
-			pol := s.analysisPolicy(ctx)
-			if pol.Mode == "research" {
-				s.toolLine(true, "Reflect", "research", "", false)
-				s.toolResult([]string{"Reviewing evidence and conclusions"})
-			}
-			refl := s.reflectGate(ctx, messages, &committedOut, pol.ReflectionMode)
-			if refl.wantsMoreResearch() {
-				var round int
-				var msg string
-				if s.planCtl.Planning() {
-					round = s.planCtl.NoteReflect()
-					msg = fmt.Sprintf("  ⓘ reflecting — gathering more before planning (round %d)", round)
-				} else {
-					s.turn.researchReflectRounds++
-					round = s.turn.researchReflectRounds
-					msg = fmt.Sprintf("  ⓘ reflecting — gathering more evidence (round %d)", round)
-				}
-				s.printf("%s\n", metaStyle.Render(msg))
-				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
-				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: refl.researchNudge()}}})
-				continue
-			}
-			return s.finishPlan(ctx, sys, messages, committedOut, iterations, refl, pol)
-		}
-		*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
-		// Read-only calls in this turn run concurrently; mutating ones stay serial.
-		// (Hooked: user pre_tool_use hooks can veto a call — see hooks.go.)
-		checkpointApply := s.conversational && s.planCtl.IsApplying()
-		if err := s.beginApplyBatch(*messages, uses); err != nil {
-			*messages = (*messages)[:len(*messages)-1]
-			return iterations, false, fmt.Errorf("checkpoint before tool dispatch: %w", err)
-		}
-		batchStart := time.Now()
-		results := s.executeBatchHooked(ctx, uses)
-		bc := batchContext{dur: time.Since(batchStart), mutated: changedState(uses, results), now: time.Now()}
-		*messages = append(*messages, wire.Message{Role: "user", Blocks: results})
-		s.clearApplyBatch()
-		if checkpointApply && s.turn.fatalErr == nil {
-			if err := s.persistTranscript(&ChatState{messages: *messages}); err != nil {
-				return iterations, false, fmt.Errorf("checkpoint after tool dispatch: %w", err)
-			}
-		}
-		s.recordTurn(resp.Text(), uses) // episodic log: assistant text + meaningful actions
-
-		// Stall evidence, not a call count: identical calls with identical
-		// results (judged by elapsed time when each one waited), a repeating
-		// failure, or a cycle with no new result — reset by any state change.
-		switch verdict, why := s.turn.loops.observeCtx(uses, results, bc); verdict {
-		case loopNudge:
-			s.printf("%s\n", metaStyle.Render("  ⓘ possible loop — "+why+"; asking the model to change approach"))
-			*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: loopNudgeText(why)}})
-			s.emit(ctx, events.KindNote, map[string]any{"note": "loop_nudge", "why": why})
-		case loopStop:
-			s.turnFailed.Store(true)
-			s.printf("\n■ %s\n", metaStyle.Render("stopped: "+why+" — this is a loop, not progress. Completed work is kept; resend with new direction to continue."))
-			s.emit(ctx, events.KindNote, map[string]any{"note": "loop_stopped", "why": why})
-			return iterations, false, nil
-		}
-
-		// A delegated worker hit a terminal failure — it cannot succeed on a retry,
-		// so end the turn with the real cause instead of looping on it.
-		if s.turn.fatalErr != nil {
-			return iterations, false, s.turn.fatalErr
-		}
-
-		// execute_plan fired this batch: ExitPlan just flipped the state machine into the
-		// apply phase (Active→false, Applying→true). END the plan turn NOW — the chained
-		// apply turn (runTurn's Applying branch) is the SINGLE sanctioned execution, run
-		// from a clean context on the apply contract. Without this break the loop continues
-		// with Active=false, so it falls through to the NORMAL branch with mutating tools
-		// unlocked, the model obeys execute_plan's "implement the steps now" result, and the
-		// work runs HERE too — then AGAIN in the chained apply turn (the double-execution /
-		// re-verify-after-execute bug). The tool-result already told the model what's next.
-		// Gate on the start phase: the break is the Planning→Applying EDGE, not the apply
-		// turn itself (which STARTS in Applying — it must NOT bail after one batch).
-		if startPhase.Planning() && s.planCtl.IsApplying() {
-			return iterations, true, nil
-		}
-		if s.hasStagedResume() {
-			return iterations, true, nil
-		}
-
-		// SAFE BOUNDARY for mid-turn steering: tool_use/tool_result are now paired and the
-		// next model call hasn't started. Stage buffered steers into *messages now; they
-		// are marked dispatched only when completeOnce sends a provider request carrying them.
-		s.foldPendingSteers(messages, true)
-
-		// SAME safe boundary: results of background work this agent started (a report-back
-		// agent or background shell finished mid-turn) join the running turn as runtime
-		// events instead of waiting behind it in the user's input queue.
-		if n := s.foldBackground(messages); n > 0 {
-			s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ↳ background work finished — folding %d result(s) into this turn", n)))
-		}
-
-		// Keep the footer's live projected context utilization up to date immediately
-		// after appending tool outputs, steers, and background results; pre-dispatch
-		// pruning/compaction runs via completeManaged right before the next model call.
-		s.refreshLiveProjection(*messages)
-
-		// The user chose to stop this turn (interrupt from an approval prompt).
-		if s.turn.interrupted {
-			s.turn.interrupted = false
-			s.printf("\n■ stopped this turn at your request.\n")
-			return iterations, false, nil
-		}
-		// The user denied an action and typed a redirection: the denial (carrying
-		// their feedback) is already in this batch's tool_results, so CONTINUE — the
-		// next model call reads the feedback and responds, instead of the turn
-		// terminating with it unread. Clear the one-shot flag.
-		if s.turn.redirected {
-			s.turn.redirected = false
-		}
+	// or a usage limit suspends it. Stalls are caught by the engine's loop guard.
+	turn := &engine.Turn{Guard: &s.turn.loops}
+	host := &chatHost{s: s, sys: sys, startPhase: startPhase, turn: turn}
+	completed, err = turn.Run(ctx, host, messages)
+	if host.iterations != 0 {
+		return host.iterations, completed, err
 	}
+	return turn.Iteration, completed, err
 }
 
 // unknown is one open question the executive surfaced while reflecting.
@@ -1270,68 +912,16 @@ func (s *Session) draftPlan(ctx context.Context, sys promptSpec, messages *[]wir
 		stopCancel := context.AfterFunc(ctx, func() { _ = s.CancelActiveExplores() })
 		defer stopCancel()
 	}
-	var resp wire.Response
-	overflowRetries := 0
-	// No routing hint rides this call any more. It used to carry the turn's risk
-	// signal so the plan-WRITING call landed on the same tier as the research
-	// loop — a real inversion bug when it didn't. Both now run on the pinned
-	// model, which is the same model either way, so there is nothing to keep in
-	// sync.
-	for ; ; (*iterations)++ {
-		req := wire.Request{Messages: *messages, Tools: s.toolDefsFor(ctx), Effort: s.effortOverride, MaxTokens: planMaxTokens}
-		var err error
-		resp, err = s.completeManaged(ctx, llm.Synth, sys.withFact("nudge", "wrapup").request(req), messages, *committedOut, false, true) // stream
-		if err != nil {
-			if ctx.Err() == nil && errors.Is(err, wire.ErrContextOverflow) && overflowRetries < maxOverflowRetries {
-				overflowRetries++
-				if line, ok := s.recoverContextOverflow(ctx, messages); ok {
-					s.printf("%s\n", metaStyle.Render("  ⊙ context overflow — "+line+"; retrying"))
-					continue
-				}
-			}
-			return resp, "", err
-		}
-		*committedOut += resp.OutputTokens
-		uses := resp.ToolUses()
-		if len(uses) == 0 {
-			if steers := s.stageAvailableSteers(); len(steers) > 0 {
-				s.recordSteerConstraint(steers)
-				note := buildSteerNote(steers)
-				*messages = append(*messages, wire.Message{Role: "assistant", Blocks: nonEmptyAssistant(resp.Blocks)})
-				*messages = append(*messages, wire.Message{Role: "user", Blocks: []wire.Block{{Type: "text", Text: note}}})
-				s.printf("%s\n", metaStyle.Render("  ↳ steering — updating plan with your latest instructions"))
-				for _, st := range steers {
-					s.slog.Load().Append(sessionlog.Record{Kind: sessionlog.KindUserMessage, Text: st})
-				}
-				continue
-			}
-			return resp, strings.TrimSpace(resp.Text()), nil // prose, no tool call → this is the plan
-		}
-		// A final read, an investigation, or a clarifying ask_user — execute and loop rather than
-		// forcing a stall (the model said it needs this before it can write/revise the plan).
-		*messages = append(*messages, wire.Message{Role: "assistant", Blocks: resp.Blocks})
-		batchStart := time.Now()
-		results := s.executeBatchHooked(ctx, uses)
-		bc := batchContext{dur: time.Since(batchStart), mutated: changedState(uses, results), now: time.Now()}
-		*messages = append(*messages, wire.Message{Role: "user", Blocks: results})
-		s.recordTurn(resp.Text(), uses)
-		if n := s.foldBackground(messages); n > 0 {
-			s.printf("%s\n", metaStyle.Render(fmt.Sprintf("  ↳ background work finished — folding %d result(s) into plan", n)))
-		}
-		switch verdict, why := s.turn.loops.observeCtx(uses, results, bc); verdict {
-		case loopNudge:
-			*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: loopNudgeText(why)}})
-		case loopStop:
-			s.turnFailed.Store(true)
-			return resp, "", fmt.Errorf("stopped while writing the plan: %s — a loop, not progress", why)
-		}
-
-		// A delegated worker hit a terminal failure — it cannot succeed on a retry,
-		// so end the turn with the real cause instead of looping on it.
-		if s.turn.fatalErr != nil {
-			return resp, "", s.turn.fatalErr
-		}
+	// Planning research and the plan-writing call run on the same pinned model,
+	// so no routing hint rides this call.
+	turn := &engine.Turn{Guard: &s.turn.loops, Iteration: *iterations}
+	host := &draftHost{s: s, sys: sys, committedOut: committedOut}
+	_, err := turn.Run(ctx, host, messages)
+	*iterations = turn.Iteration
+	if err != nil {
+		return host.resp, "", err
 	}
+	return host.resp, host.plan, nil
 }
 
 // completeManaged runs the shared pre-dispatch context-budget check over req +
@@ -1432,9 +1022,9 @@ func (s *Session) completeWithMessages(ctx context.Context, purpose llm.Purpose,
 			if steers := s.stageAvailableSteers(); len(steers) > 0 {
 				s.recordSteerConstraint(steers)
 				note := buildSteerNote(steers)
-				req.Messages = appendUserTurn(req.Messages, []wire.Block{{Type: "text", Text: note}})
+				req.Messages = engine.AppendUserTurn(req.Messages, []wire.Block{{Type: "text", Text: note}})
 				if messages != nil {
-					*messages = appendUserTurn(*messages, []wire.Block{{Type: "text", Text: note}})
+					*messages = engine.AppendUserTurn(*messages, []wire.Block{{Type: "text", Text: note}})
 					if s.conversational {
 						_ = s.persistTranscript(&ChatState{messages: *messages})
 					}
@@ -1571,20 +1161,6 @@ func (s *Session) completeWithMessages(ctx context.Context, purpose llm.Purpose,
 func leaksToolCallText(s string) bool {
 	l := strings.ToLower(s)
 	return strings.Contains(l, "minimax[>") || strings.Contains(l, "<minimax:tool_call")
-}
-
-// nonEmptyAssistant guarantees an assistant message has renderable content: an empty
-// or all-blank-text block set (the stall / empty-turn case) is replaced with a single
-// placeholder text block. A message with no content is rejected by the provider API on
-// the NEXT turn ("all messages must have non-empty content"), so an empty assistant
-// turn left in history would 400 the whole rest of the conversation.
-func nonEmptyAssistant(blocks []wire.Block) []wire.Block {
-	for _, b := range blocks {
-		if b.Type != "text" || strings.TrimSpace(b.Text) != "" {
-			return blocks // has a tool_use/thinking block or real text
-		}
-	}
-	return []wire.Block{{Type: "text", Text: "(no output)"}}
 }
 
 // captureToolCallLeak writes a LOCAL diagnostic when a response leaks tool-call markup as text.

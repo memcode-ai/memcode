@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/memcode-ai/memcode/engine"
 	"github.com/memcode-ai/memcode/engine/wire"
 	"github.com/memcode-ai/memcode/internal/agent/input"
 	"github.com/memcode-ai/memcode/internal/agent/permissions"
@@ -504,7 +505,7 @@ func TestRepetitiveLoopIsDetectedAndStopped(t *testing.T) {
 	if completed || err != nil {
 		t.Fatalf("completed=%v err=%v", completed, err)
 	}
-	if prov.calls > 2*identicalRepeatLimit+1 {
+	if prov.calls > 2*engine.IdenticalRepeatLimit+1 {
 		t.Fatalf("loop ran %d calls before stopping", prov.calls)
 	}
 	o := out.String()
@@ -513,42 +514,14 @@ func TestRepetitiveLoopIsDetectedAndStopped(t *testing.T) {
 	}
 }
 
-// The guard tolerates productive repetition: a command polled until its
-// output changes, and a fix-test cycle whose results differ, never trip it.
-func TestLoopGuardAllowsProductiveRepetition(t *testing.T) {
-	var g loopGuard
-	use := []wire.Block{{Type: "tool_use", Name: "bash", Input: json.RawMessage(`{"command":"go test ./..."}`)}}
-	for i := 0; i < 500; i++ {
-		res := []wire.Block{{Type: "tool_result", Content: fmt.Sprintf("FAIL: %d remaining", 500-i), IsError: true}}
-		if v, why := g.observe(use, res); v != loopOK {
-			t.Fatalf("iteration %d tripped: %s", i, why)
-		}
-	}
-}
-
-// A repeating failure (same call, same error) is caught well before the old caps.
-func TestLoopGuardRepeatedFailure(t *testing.T) {
-	var g loopGuard
-	use := []wire.Block{{Type: "tool_use", Name: "edit_file", Input: json.RawMessage(`{"path":"x","old_string":"nope"}`)}}
-	res := []wire.Block{{Type: "tool_result", Content: "old_string not found", IsError: true}}
-	var verdicts []loopVerdict
-	for i := 0; i < 2*failedRepeatLimit; i++ {
-		v, _ := g.observe(use, res)
-		verdicts = append(verdicts, v)
-	}
-	if verdicts[failedRepeatLimit-1] != loopNudge || verdicts[2*failedRepeatLimit-1] != loopStop {
-		t.Fatalf("verdicts = %v", verdicts)
-	}
-}
-
 func TestAppendUserTurnMergesTrailingUser(t *testing.T) {
 	msgs := []wire.Message{{Role: "user", Blocks: []wire.Block{{Type: "tool_result", ToolUseID: "a"}}}}
-	msgs = appendUserTurn(msgs, []wire.Block{wire.TextBlock("continue")})
+	msgs = engine.AppendUserTurn(msgs, []wire.Block{wire.TextBlock("continue")})
 	if len(msgs) != 1 || len(msgs[0].Blocks) != 2 {
 		t.Fatalf("got %+v", msgs)
 	}
 	msgs = append(msgs, wire.Message{Role: "assistant", Blocks: []wire.Block{wire.TextBlock("ok")}})
-	msgs = appendUserTurn(msgs, []wire.Block{wire.TextBlock("next")})
+	msgs = engine.AppendUserTurn(msgs, []wire.Block{wire.TextBlock("next")})
 	if len(msgs) != 3 {
 		t.Fatalf("got %d messages", len(msgs))
 	}
@@ -581,66 +554,6 @@ func TestResearchRunsPastFormerRoundBudget(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Research synthesis") {
 		t.Fatalf("no synthesis:\n%s", out.String())
-	}
-}
-
-// Monitoring is judged by elapsed time: a slow check (a poll, a build, a
-// test run) that returns the same output 200 times inside 25 minutes is
-// waiting, not looping. Only after a long unchanged span is it nudged, then
-// stopped.
-func TestLoopGuardPollingIsTimeBased(t *testing.T) {
-	var g loopGuard
-	use := []wire.Block{{Type: "tool_use", ID: "p", Name: "bash", Input: json.RawMessage(`{"command":"sleep 7; gh run view 42 --json status"}`)}}
-	res := []wire.Block{{Type: "tool_result", ToolUseID: "p", Content: `{"status":"in_progress"}`}}
-	now := time.Now()
-	for i := 0; i < 200; i++ {
-		now = now.Add(7 * time.Second)
-		if v, why := g.observeCtx(use, res, batchContext{dur: 7 * time.Second, now: now}); v != loopOK {
-			t.Fatalf("poll %d (%.0f min) flagged: %s", i, now.Sub(now.Add(-time.Duration(i)*7*time.Second)).Minutes(), why)
-		}
-	}
-	now = now.Add(pollNudgeAfter)
-	if v, _ := g.observeCtx(use, res, batchContext{dur: 7 * time.Second, now: now}); v != loopNudge {
-		t.Fatalf("unchanged for >30m: verdict %v, want nudge", v)
-	}
-	now = now.Add(pollStopAfter)
-	if v, _ := g.observeCtx(use, res, batchContext{dur: 7 * time.Second, now: now}); v != loopStop {
-		t.Fatalf("unchanged for >2h after the nudge: verdict %v, want stop", v)
-	}
-}
-
-// Fast identical calls (no waiting) are still a spin and are caught quickly.
-func TestLoopGuardFastSpinIsCaught(t *testing.T) {
-	var g loopGuard
-	use := []wire.Block{{Type: "tool_use", ID: "r", Name: "read_file", Input: json.RawMessage(`{"path":"a"}`)}}
-	res := []wire.Block{{Type: "tool_result", ToolUseID: "r", Content: "same"}}
-	var got []loopVerdict
-	now := time.Now()
-	for i := 0; i < 2*identicalRepeatLimit; i++ {
-		now = now.Add(50 * time.Millisecond)
-		v, _ := g.observeCtx(use, res, batchContext{dur: 20 * time.Millisecond, now: now})
-		got = append(got, v)
-	}
-	if got[identicalRepeatLimit-1] != loopNudge || got[2*identicalRepeatLimit-1] != loopStop {
-		t.Fatalf("verdicts = %v", got)
-	}
-}
-
-// Verification after a state change is not a repeat: test → edit → test with
-// the same failing output (a fix that didn't take yet) never trips the guard.
-func TestLoopGuardStateChangeResetsEvidence(t *testing.T) {
-	var g loopGuard
-	test := []wire.Block{{Type: "tool_use", ID: "t", Name: "bash", Input: json.RawMessage(`{"command":"go test ./..."}`)}}
-	fail := []wire.Block{{Type: "tool_result", ToolUseID: "t", Content: "FAIL TestX", IsError: true}}
-	for i := 0; i < 50; i++ {
-		edit := []wire.Block{{Type: "tool_use", ID: "e", Name: tools.EditFile, Input: json.RawMessage(fmt.Sprintf(`{"path":"x.go","old_string":"a%d","new_string":"a%d"}`, i, i+1))}}
-		editOK := []wire.Block{{Type: "tool_result", ToolUseID: "e", Content: "ok"}}
-		if v, why := g.observeCtx(edit, editOK, batchContext{mutated: changedState(edit, editOK)}); v != loopOK {
-			t.Fatalf("edit %d flagged: %s", i, why)
-		}
-		if v, why := g.observeCtx(test, fail, batchContext{}); v != loopOK {
-			t.Fatalf("re-test %d after an edit flagged: %s", i, why)
-		}
 	}
 }
 

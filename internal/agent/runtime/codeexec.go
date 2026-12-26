@@ -193,7 +193,7 @@ func (s *Session) codeExec(ctx context.Context, input json.RawMessage) toolResul
 	// Read-proxy nudge: a one-call script that prints ~everything it bridged is a
 	// plain read wearing a subprocess — the direct tool is cheaper AND its output
 	// stays cache-resident/evictable. (The audit session did this 35/35 times.)
-	// Advisory only, the established nudge pattern (stallNudge/toolLeakNudge).
+	// Advisory only, the established nudge pattern (the stall and leaked-tool-call nudges).
 	if res.calls == 1 && res.bridgedBytes > 4096 && len(out) >= res.bridgedBytes*8/10 {
 		text += "\n\n[note: this script made one tool call and printed nearly all of its output — call that tool directly next time; mcp_code_exec pays off only when the script returns a REDUCTION of what it reads]"
 	}

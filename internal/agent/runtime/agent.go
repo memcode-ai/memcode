@@ -27,7 +27,7 @@ import (
 // and the first-class `agent` tool. Before this they were three bespoke bodies; now they differ
 // only by the AgentSpec they pass. The engine is assembled from the existing primitives —
 // New(...) + runner.Fork() (shared ledger, auto spend attribution) and the readOnly tool gate.
-// There is no iteration budget: a sub-agent runs until its task is done (loopguard.go stops stalls).
+// There is no iteration budget: a sub-agent runs until its task is done (the engine loop guard stops stalls).
 //
 // AgentTier (Fast | Strong) is DELETED. It selected which model LANE a sub-agent
 // ran on, via a routing hint that escalated it to a stronger tier. A delegated
